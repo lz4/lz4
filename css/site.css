@@ -368,10 +368,11 @@ th { text-align: left; }
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 14px;
-  margin-top: 10px;
+  margin-top: 14px;
 }
+.chart-machine { margin-bottom: 10px; }
 .chart-machine select { width: auto; }
-.pipeline-machine select { margin-bottom: 10px; }
+.pipeline-machine select { margin-bottom: 0; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .chart-legend-item {
   display: inline-flex;
@@ -389,8 +390,26 @@ th { text-align: left; }
 .chart-legend-item.off svg { opacity: 0.3; }
 .chart-env { font-size: 13px; color: #6b6a65; }
 .chart-table-lz4 td { font-weight: 700; }
-.chart-table { font-size: 13px; }
+.chart-table-ref td { color: #6b6a65; }
+.chart-table { font-size: 13px; margin-bottom: 12px; }
 .chart-table td:nth-child(n+3), .chart-table th:nth-child(n+3) { text-align: right; }
+.chart-bar-cell { white-space: nowrap; }
+@media (min-width: 768px) { .chart-bar-cell { min-width: 120px; } }
+.chart-bar-track {
+  display: block;
+  height: 4px;
+  margin-top: 3px;
+  background: #eeeae3;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.chart-bar {
+  display: block;
+  height: 100%;
+  background: #a9bfe6;
+  border-radius: 2px;
+}
+.chart-table-lz4 .chart-bar { background: #2a78d6; }
 
 /* "LZ4 is used by" cards */
 .usedby {

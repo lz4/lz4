@@ -64,6 +64,17 @@
     return function (v) { return r0 + (Math.log(v) - l0) / (l1 - l0) * (r1 - r0); };
   };
 
+  /* ticks from 0 to beyond max, at most n steps of a round size (1, 2, 2.5 or 5 x 10^k) */
+  var linearTicks = function (max, n) {
+    var base = Math.pow(10, Math.floor(Math.log(max / n) / Math.LN10));
+    var multipliers = [ 1, 2, 2.5, 5, 10 ], step = 0, values = [ 0 ];
+    for (var i = 0; i < multipliers.length && !step; i++) {
+      if (max / (base * multipliers[i]) <= n) step = base * multipliers[i];
+    }
+    while (values[values.length - 1] < max) values.push(values[values.length - 1] + step);
+    return values;
+  };
+
   /* a menu of the runs of a benchmark, when there are several : onSelect(run) is called when one is chosen */
   var machineMenu = function (place, runs, onSelect) {
     if (runs.length < 2) return;
@@ -83,11 +94,16 @@
   var buttonGroup = function (labels, selected, onSelect) {
     var group = html("div", { "class": "btn-group btn-group-sm", role: "group" });
     labels.forEach(function (label, i) {
-      var button = html("button", { type: "button", "class": "btn " + (i === selected ? "btn-primary" : "btn-default") }, group);
+      var button = html("button", { type: "button", "class": "btn " + (i === selected ? "btn-primary" : "btn-default"),
+                                    "aria-pressed": i === selected ? "true" : "false" }, group);
       button.innerHTML = label;
       button.addEventListener("click", function () {
-        Array.prototype.forEach.call(group.children, function (b) { b.className = "btn btn-default"; });
+        Array.prototype.forEach.call(group.children, function (b) {
+          b.className = "btn btn-default";
+          b.setAttribute("aria-pressed", "false");
+        });
         button.className = "btn btn-primary";
+        button.setAttribute("aria-pressed", "true");
         onSelect(i);
       });
     });
@@ -139,41 +155,52 @@
   var ScatterChart = function (box, metric, onHover) {
     this.box = box; this.metric = metric; this.onHover = onHover;
   };
-  ScatterChart.prototype.draw = function (rows, all) {   /* all : rows of all runs, which set the axes */
-    var self = this, key = this.metric === "compression" ? "cSpeed" : "dSpeed";
+  ScatterChart.prototype.draw = function (rows, all, scale) {   /* all : rows of all runs, which set the axes */
+    var self = this, key = this.metric === "compression" ? "cSpeed" : "dSpeed", isLog = scale === "log";
     var box = this.box;
     box.innerHTML = "";
     var width = box.clientWidth, height = Math.max(300, Math.min(460, Math.round(width * 0.72)));
-    var m = { left: 46, right: 14, top: 12, bottom: 44 };
+    var m = { left: 46, right: isLog ? 14 : 26, top: 12, bottom: 44 };
     var svg = el("svg", { width: width, height: height, viewBox: "0 0 " + width + " " + height, role: "img",
                           "aria-label": "Compression ratio vs " + this.metric + " speed, for each compressor and level" }, box);
 
     var memcpy = rows.filter(function (r) { return r.family === "memcpy"; })[0];
     var points = rows.filter(function (r) { return r.family !== "memcpy" && familyOf(r.family); });
-    var speeds = all.map(function (r) { return r[key]; });
-    var xMin = Math.min.apply(null, speeds) / 1.4, xMax = Math.max.apply(null, speeds) * 1.25;
     var yMax = Math.ceil((Math.max.apply(null, all.map(function (r) { return r.ratio; })) + 0.1) * 2) / 2;
-    var x = logScale(xMin, xMax, m.left, width - m.right), y = linScale(1, yMax, height - m.bottom, m.top);
+    var y = linScale(1, yMax, height - m.bottom, m.top);
+    var x, xTicks;
+    if (isLog) {
+      var speeds = all.map(function (r) { return r[key]; });
+      var xMin = Math.min.apply(null, speeds) / 1.4, xMax = Math.max.apply(null, speeds) * 1.25;
+      x = logScale(xMin, xMax, m.left, width - m.right);
+      var pxPerDecade = (width - m.left - m.right) / (Math.log(xMax / xMin) / Math.LN10);
+      xTicks = logTicks(xMin, xMax, pxPerDecade);
+    } else {
+      var compSpeeds = all.filter(function (r) { return r.family !== "memcpy" && familyOf(r.family); }).map(function (r) { return r[key]; });
+      var maxSpeed = Math.max.apply(null, compSpeeds);
+      xTicks = linearTicks(maxSpeed, Math.max(3, Math.floor((width - m.left - m.right) / 75)));
+      x = linScale(0, xTicks[xTicks.length - 1], m.left, width - m.right);
+    }
 
     /* grid and axes */
     var grid = el("g", { "class": "chart-grid" }, svg);
-    var pxPerDecade = (width - m.left - m.right) / (Math.log(xMax / xMin) / Math.LN10);
-    logTicks(xMin, xMax, pxPerDecade).forEach(function (v) {
+    xTicks.forEach(function (v) {
       el("line", { x1: x(v), x2: x(v), y1: m.top, y2: height - m.bottom }, grid);
-      text(grid, x(v), height - m.bottom + 16, formatSpeed(v, true), { "class": "chart-tick", "text-anchor": "middle" });
+      text(grid, x(v), height - m.bottom + 16, v === 0 ? "0" : formatSpeed(v, true), { "class": "chart-tick", "text-anchor": "middle" });
     });
     for (var r = 1; r <= yMax + 1e-9; r += 0.5) {
       el("line", { x1: m.left, x2: width - m.right, y1: y(r), y2: y(r) }, grid);
       text(grid, m.left - 6, y(r) + 4, r.toFixed(1), { "class": "chart-tick", "text-anchor": "end" });
     }
     el("line", { "class": "chart-axis", x1: m.left, x2: width - m.right, y1: height - m.bottom, y2: height - m.bottom }, svg);
-    text(svg, (m.left + width - m.right) / 2, height - 8, (this.metric === "compression" ? "Compression" : "Decompression") + " speed (log scale)",
+    text(svg, (m.left + width - m.right) / 2, height - 8,
+         (this.metric === "compression" ? "Compression" : "Decompression") + " speed" + (isLog ? " (log scale)" : ""),
          { "class": "chart-axis-title", "text-anchor": "middle" });
     text(svg, 0, 0, "Compression ratio", { "class": "chart-axis-title", "text-anchor": "middle",
                                            transform: "translate(12," + (m.top + height - m.bottom) / 2 + ") rotate(-90)" });
 
-    /* memcpy : the speed of a plain memory copy */
-    if (memcpy) {
+    /* memcpy : the speed of a plain memory copy (shown on the log scale ; off-scale on linear) */
+    if (isLog && memcpy) {
       el("line", { "class": "chart-ref", x1: x(memcpy[key]), x2: x(memcpy[key]), y1: m.top, y2: height - m.bottom }, svg);
       text(svg, x(memcpy[key]) - 4, m.top + 10, "memcpy", { "class": "chart-ref-label", "text-anchor": "end" });
     }
@@ -228,7 +255,7 @@
     this.tip.style.top = Math.max(0, top) + "px";
   };
 
-  var lzbench = { runs: [], rows: [], charts: [] };   /* runs : { machine, date, dir, rows, env } */
+  var lzbench = { runs: [], rows: [], charts: [], scale: "linear" };   /* runs : { machine, date, dir, rows, env } */
 
   var drawLegend = function (place) {
     place.innerHTML = "";
@@ -250,7 +277,10 @@
   };
 
   /* the run's environment, from env.txt */
-  var describeRun = function (env) {
+  var describeRun = function (run) {
+    var env = run.env;
+    var files = "All measurements: <a href=\"" + run.dir + "/lzbench.csv\">lzbench.csv</a>, system: <a href=\"" + run.dir + "/env.txt\">env.txt</a>.";
+    if (!env) return files;
     var compiler = (env.compilers || "").split(" ; ")[0];
     compiler = /clang/.test(compiler) ? "clang " + (/clang version ([\d.]+)/.exec(compiler) || [ "", "" ])[1]
                                       : "gcc " + (/\) (\d+(\.\d+)*)/.exec(compiler) || [ "", "" ])[1];
@@ -260,31 +290,41 @@
     var ownBuild = /^lz4 only : \S/.test(env.jcc || "");   /* lz4 with the options of its own build */
     return "Measured on " + env.date + ", on " + cpu + ", " + system + ", with " + lzb + " compiled by " + compiler +
            (ownBuild ? " (lz4 with the options of its own build)" : "") +
-           ". Single thread, Silesia corpus as a tar, fastest of iterations lasting at least 1 s (compression) and 2 s (decompression)." +
-           " Script: <a href=\"https://github.com/lz4/lz4/blob/gh-pages/bench/bench-lzbench.sh\">bench-lzbench.sh</a>.";
+           ". Single thread, Silesia corpus as a tar, fastest of iterations lasting at least 1 s (compression) and 2 s (decompression). " +
+           files + " Script: <a href=\"https://github.com/lz4/lz4/blob/gh-pages/bench/bench-lzbench.sh\">bench-lzbench.sh</a>.";
   };
 
   /* a selection, the rows of lz4's README table (see readme-table.md in bench-lzbench.sh), by compression speed */
   var selection = [ "lz4 -1", "lzo1x -1", "quicklz -1", "snappy", "zstd -1", "lzf -1", "zlib-ng -1", "zlib -1", "lz4 -9", "zlib -6" ];
-  var drawTable = function (place, run) {
-    var rows = lzbench.rows.filter(function (r) { return selection.indexOf(r.name) >= 0; })
-                           .sort(function (a, b) { return b.cSpeed - a.cSpeed; });
-    rows = lzbench.rows.filter(function (r) { return r.family === "memcpy"; }).concat(rows);
+  var speedBarCell = function (speed, maxSpeed) {
+    var pct = Math.max(2, Math.round(speed / maxSpeed * 100));
+    return "<td class=\"chart-bar-cell\">" + formatSpeed(speed) +
+           "<span class=\"chart-bar-track\" aria-hidden=\"true\"><span class=\"chart-bar\" style=\"width:" + pct + "%\"></span></span></td>";
+  };
+  var drawTable = function (place) {
+    var comps = lzbench.rows.filter(function (r) { return selection.indexOf(r.name) >= 0; })
+                            .sort(function (a, b) { return b.cSpeed - a.cSpeed; });
+    var maxC = Math.max.apply(null, comps.map(function (r) { return r.cSpeed; }));
+    var maxD = Math.max.apply(null, comps.map(function (r) { return r.dSpeed; }));
+    var rows = lzbench.rows.filter(function (r) { return r.family === "memcpy"; }).concat(comps);
     var t = "<table class=\"table table-condensed chart-table\"><thead><tr><th>Compressor</th><th></th><th>Ratio</th>" +
             "<th>Compression</th><th>Decompression</th></tr></thead><tbody>";
     rows.forEach(function (r) {
-      t += "<tr" + (r.family === "LZ4" ? " class=\"chart-table-lz4\"" : "") + "><td>" + r.name + "</td><td>" +
-           (r.version ? r.family + " " + r.version : "") + "</td><td>" + r.ratio.toFixed(3) + "</td><td>" +
-           formatSpeed(r.cSpeed) + "</td><td>" + formatSpeed(r.dSpeed) + "</td></tr>";
+      var isRef = r.family === "memcpy";
+      var cls = r.family === "LZ4" ? " class=\"chart-table-lz4\"" : isRef ? " class=\"chart-table-ref\"" : "";
+      t += "<tr" + cls + "><td>" + r.name + "</td><td>" +
+           (r.version ? r.family + " " + r.version : "") + "</td><td>" + r.ratio.toFixed(3) + "</td>" +
+           (isRef ? "<td class=\"chart-bar-cell\">" + formatSpeed(r.cSpeed) + "</td><td class=\"chart-bar-cell\">" + formatSpeed(r.dSpeed) + "</td>"
+                  : speedBarCell(r.cSpeed, maxC) + speedBarCell(r.dSpeed, maxD)) +
+           "</tr>";
     });
-    place.innerHTML = t + "</tbody></table>" +
-      "<p class=\"chart-env\">All measurements: <a href=\"" + run.dir + "/lzbench.csv\">lzbench.csv</a>, system: <a href=\"" + run.dir + "/env.txt\">env.txt</a>.</p>";
+    place.innerHTML = t + "</tbody></table>";
   };
 
   var drawLzbench = function () {
     var all = [];
     lzbench.runs.forEach(function (run) { all = all.concat(run.rows); });
-    lzbench.charts.forEach(function (c) { c.draw(lzbench.rows, all); });
+    lzbench.charts.forEach(function (c) { c.draw(lzbench.rows, all, lzbench.scale); });
   };
 
   var loadRun = function (run) {
@@ -300,29 +340,34 @@
 
   var showRun = function (run, root) {
     lzbench.rows = run.rows;
+    drawTable(root.querySelector(".chart-table-place"));
     drawLegend(root.querySelector(".chart-legend"));
     drawLzbench();
-    root.querySelector(".chart-env").innerHTML = run.env ? describeRun(run.env) : "";
-    drawTable(root.querySelector(".chart-table-place"), run);
+    root.querySelector(".chart-env").innerHTML = describeRun(run);
   };
 
   var setupLzbench = function (root, runs) {
     root.innerHTML =
-      "<div class=\"chart-controls\"><div class=\"chart-machine\"></div><div class=\"chart-legend\"></div></div>" +
+      "<div class=\"chart-machine\"></div>" +
+      "<div class=\"chart-table-place\"></div>" +
+      "<div class=\"chart-controls\"><div class=\"chart-scale\"></div><div class=\"chart-legend\"></div></div>" +
       "<div class=\"row\">" +
       "<div class=\"col-md-6\"><h4 class=\"chart-title\">Ratio vs decompression speed <small>farther up and right is better</small></h4>" +
       "<div class=\"chart-box\" data-metric=\"decompression\"></div></div>" +
       "<div class=\"col-md-6\"><h4 class=\"chart-title\">Ratio vs compression speed <small>farther up and right is better</small></h4>" +
       "<div class=\"chart-box\" data-metric=\"compression\"></div></div>" +
       "</div>" +
-      "<p class=\"chart-env\"></p>" +
-      "<div class=\"chart-table-place\"></div>";
+      "<p class=\"chart-env\"></p>";
     var onHover = function (row, from) {
       lzbench.charts.forEach(function (c) { c.highlight(row, c === from); });
     };
     Array.prototype.forEach.call(root.querySelectorAll(".chart-box"), function (box) {
       lzbench.charts.push(new ScatterChart(box, box.getAttribute("data-metric"), onHover));
     });
+    root.querySelector(".chart-scale").appendChild(buttonGroup([ "Linear", "Log" ], 0, function (i) {
+      lzbench.scale = i === 0 ? "linear" : "log";
+      drawLzbench();
+    }));
     lzbench.runs = runs;
     machineMenu(root.querySelector(".chart-machine"), runs, function (run) { showRun(run, root); });
     return Promise.all(runs.map(loadRun)).then(function () { showRun(runs[0], root); });
@@ -338,17 +383,6 @@
   var isSingleThreadVariant = function (command) { return / (-T1|-p 1)$/.test(command); };
   var hasSingleThreadVariant = function (command) {
     return pipeline.some(function (p) { return isSingleThreadVariant(p.compressor) && p.compressor.replace(/ (-T1|-p 1)$/, "") === command; });
-  };
-
-  /* ticks from 0 to beyond max, at most n steps of a round size (1, 2, 2.5 or 5 x 10^k) */
-  var linearTicks = function (max, n) {
-    var base = Math.pow(10, Math.floor(Math.log(max / n) / Math.LN10));
-    var multipliers = [ 1, 2, 2.5, 5, 10 ], step = 0, values = [ 0 ];
-    for (var i = 0; i < multipliers.length && !step; i++) {
-      if (max / (base * multipliers[i]) <= n) step = base * multipliers[i];
-    }
-    while (values[values.length - 1] < max) values.push(values[values.length - 1] + step);
-    return values;
   };
 
   var drawPipeline = function (scenarioName) {
