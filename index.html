@@ -15,7 +15,7 @@
     <nav class="navbar">
       <div class="container-fluid">
         <div class="navbar-header">
-          <button type="button" class="navbar-toggle collapsed" data-toggle="collapse" data-target="#navbar-menu">
+          <button type="button" class="navbar-toggle collapsed" data-toggle="collapse" data-target="#navbar-menu" aria-expanded="false" aria-controls="navbar-menu">
             <span class="sr-only">Toggle navigation</span>
             <span class="icon-bar"></span>
             <span class="icon-bar"></span>
@@ -49,48 +49,49 @@
       </div>
     </nav>
 
-    <a name="summary"></a>
+    <main>
     <div class="container">
       <div class="page-header text-justify">
         <h1>LZ4</h1>
         <a class="star-btn" href="https://github.com/lz4/lz4"><span class="star-face"><svg aria-hidden="true"><use href="#gh"/></svg>Star</span></a>
         <p>
-        LZ4 is a lossless compression algorithm, providing compression speed > 500 MB/s per core (>0.15 Bytes/cycle).
+        LZ4 is a lossless compression algorithm, providing compression speed &gt; 500 MB/s per core (&gt;0.15 Bytes/cycle).
         It features an extremely fast decoder, with speed in multiple GB/s per core (~1 Byte/cycle).
         A high compression derivative, called LZ4_HC, is available, trading customizable CPU time for compression ratio.
         LZ4 library is provided as open source software using a BSD license.
+        </p>
       </div>
     </div>
 
 
 
     <div class="container" id="content">
-<p><a name="benchmarks"></a></p>
-<h2>Benchmarks</h2>
+<h2 id="benchmarks">Benchmarks</h2>
 <p>The library, in memory, measured by <a href="https://github.com/inikep/lzbench">lzbench</a> from @inikep,
 with other compressors, at their levels.</p>
-<div id="lzbench-charts" class="bench-section"></div>
+<div id="lzbench-charts" class="bench-section">
+  <noscript><p class="chart-fallback">Interactive benchmark charts require JavaScript. Raw measurements are available in <a href="results/index.csv">results/index.csv</a>.</p></noscript>
+</div>
 
-<p><a name="pipelines"></a></p>
-<h3>Command line pipelines</h3>
+<h3 id="pipelines">Command line pipelines</h3>
 <p>These benchmarks measure the command lines themselves, on the same system,
 in pipelines where a link of limited speed, a storage device or a network, separates stages running at the same time.</p>
 <div class="bench-section">
 <div class="chart-machine pipeline-machine"></div>
-<ul class="nav nav-tabs">
-  <li class="active"><a href="#tab-1" data-toggle="tab">Reading static content<br/>from storage</a></li>
-  <li               ><a href="#tab-2" data-toggle="tab">Transferring dynamic content<br/>over the network</a></li>
+<ul class="nav nav-tabs" role="tablist">
+  <li class="active" role="presentation"><a href="#tab-1" data-toggle="tab" role="tab" aria-selected="true" aria-controls="tab-1">Reading static content<br/>from storage</a></li>
+  <li                role="presentation"><a href="#tab-2" data-toggle="tab" role="tab" aria-selected="false" aria-controls="tab-2">Transferring dynamic content<br/>over the network</a></li>
 </ul>
 <div class="tab-content">
-  <div id="tab-1" class="tab-pane container-fluid active">
+  <div id="tab-1" class="tab-pane container-fluid active" role="tabpanel">
     <div class="row">
-      <div class="col-md-4 text-justify">
-        <h2>Reading static content</h2>
+      <div class="col-md-4">
+        <h4 class="tab-heading">Reading static content</h4>
         <p>
         Static content, such as an OS kernel or video game assets, is compressed once, then read from storage,
         and decompressed while it is read.
         </p>
-        <p>Each bar measures, for instance for <code>lz4 -9</code> :</p>
+        <p>Each bar measures, for instance for <code>lz4 -9</code>:</p>
 <pre>lz4 -9 -c silesia.tar &gt; f.lz4
 LINK &lt; f.lz4 | lz4 -d -c &gt; /dev/null</pre>
         <p>
@@ -102,14 +103,16 @@ LINK &lt; f.lz4 | lz4 -d -c &gt; /dev/null</pre>
       <div class="col-md-8">
         <div class="benchmark-links" data-scenario="read"></div>
         <h4 class="chart-title benchmark-title" data-scenario="read"></h4>
-        <div class="benchmark-chart" data-scenario="read"></div>
+        <div class="benchmark-chart" data-scenario="read">
+          <noscript><p class="chart-fallback">Pipeline charts require JavaScript. Raw measurements are listed in <a href="results/index.csv">results/index.csv</a>.</p></noscript>
+        </div>
       </div>
     </div>
   </div>
-  <div id="tab-2" class="tab-pane container-fluid">
+  <div id="tab-2" class="tab-pane container-fluid" role="tabpanel">
     <div class="row">
-      <div class="col-md-4 text-justify">
-        <h2>Transferring dynamic content</h2>
+      <div class="col-md-4">
+        <h4 class="tab-heading">Transferring dynamic content</h4>
         <p>
         Dynamic content, such as network packets, RPCs or database replication, is compressed, sent over the network,
         and decompressed, the three at the same time.
@@ -117,9 +120,9 @@ LINK &lt; f.lz4 | lz4 -d -c &gt; /dev/null</pre>
         <p>
         <strong>Default settings, or a single compression thread.</strong>
         <span class="pipeline-threads"></span>
-        A single thread : <code>lz4 -T1</code>, <code>zstd -T1</code>, <code>pigz -p 1</code>.
+        A single thread: <code>lz4 -T1</code>, <code>zstd -T1</code>, <code>pigz -p 1</code>.
         </p>
-        <p>Each bar measures, for instance for <code>lz4 -1</code> :</p>
+        <p>Each bar measures, for instance for <code>lz4 -1</code>:</p>
 <pre>lz4 -1 -c &lt; silesia.tar | LINK |
 lz4 -d -c &gt; /dev/null</pre>
         <p>
@@ -131,7 +134,9 @@ lz4 -d -c &gt; /dev/null</pre>
       <div class="col-md-8">
         <div class="benchmark-links" data-scenario="transfer"></div>
         <h4 class="chart-title benchmark-title" data-scenario="transfer"></h4>
-        <div class="benchmark-chart" data-scenario="transfer"></div>
+        <div class="benchmark-chart" data-scenario="transfer">
+          <noscript><p class="chart-fallback">Pipeline charts require JavaScript. Raw measurements are listed in <a href="results/index.csv">results/index.csv</a>.</p></noscript>
+        </div>
       </div>
     </div>
   </div>
@@ -142,9 +147,7 @@ lz4 -d -c &gt; /dev/null</pre>
 <h2>Documentation</h2>
 <p>The LZ4 block compression format is detailed within <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Block_format.md">lz4_Block_format</a>.</p>
 <p>To stream data of any size, or to compress files, use the frame format, detailed in <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Frame_format.md">lz4_Frame_format</a>.</p>
-<p><br/>
-<a name="interoperable-lz4"></a></p>
-<h2>Interoperable LZ4 ports and bindings</h2>
+<h2 id="interoperable-lz4">Interoperable LZ4 ports and bindings</h2>
 <p>The following versions are provided for languages beyond the C reference version.
 They are in conformance with the LZ4 <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Block_format.md">block</a> and <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Frame_format.md">frame</a> specifications, and are therefore interoperable.</p>
 <table class="table table-striped table-bordered">
@@ -173,10 +176,8 @@ They are in conformance with the LZ4 <a href="https://github.com/lz4/lz4/blob/re
 <tr><td><strong>VA Smalltalk</strong></td><td>Instantiations</td><td><a href="https://www.instantiations.com/vast-support/documentation/91/pr/compression2.html#pID0E0LB0FA">https://www.instantiations.com/vast-support/documentation/91/pr/compression2.html#pID0E0LB0FA</a></td></tr>
 </tbody>
 </table>
-<p><br/>
-<a name="lz4-clis"></a></p>
-<h2>Compatible CLI versions</h2>
-<p>Here are a few compatible alternatives to lz4 command line utility :</p>
+<h2 id="lz4-clis">Compatible CLI versions</h2>
+<p>Here are a few compatible alternatives to the lz4 command line utility:</p>
 <table class="table table-striped table-bordered">
 <thead>
 <tr><th>Name</th><th>Author</th><th>URL</th></tr>
@@ -188,9 +189,7 @@ They are in conformance with the LZ4 <a href="https://github.com/lz4/lz4/blob/re
 <tr><td><strong>lz4ultra</strong></td><td>Emmanuel Marty</td><td><a href="https://github.com/emmanuel-marty/lz4ultra">https://github.com/emmanuel-marty/lz4ultra</a></td></tr>
 </tbody>
 </table>
-<p><br/>
-<a name="customs-lz4"></a></p>
-<h2>Custom LZ4 implementations</h2>
+<h2 id="customs-lz4">Custom LZ4 implementations</h2>
 <p>The following versions compress data blocks with the LZ4 compression algorithm in various programming languages.
 They use the <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Block_format.md">block</a> compression format, and deal with metadata (like <code>compressed_size</code>) in various custom ways (or none at all, letting the caller deal with it).
 Consequently, they are not interoperable with LZ4 command line utility, nor (generally) between themselves.</p>
@@ -204,9 +203,7 @@ Consequently, they are not interoperable with LZ4 command line utility, nor (gen
 <tr><td><strong>PHP</strong></td><td>Kamijo</td><td><a href="https://github.com/kjdev/php-ext-lz4">https://github.com/kjdev/php-ext-lz4</a></td></tr>
 </tbody>
 </table>
-<p><br/>
-<a name="decoders"></a></p>
-<h2>Compact decoders</h2>
+<h2 id="decoders">Compact decoders</h2>
 <p>Decoders only, often written in assembly, for small or old processors and other environments.</p>
 <table class="table table-striped table-bordered">
 <thead>
@@ -229,86 +226,86 @@ Consequently, they are not interoperable with LZ4 command line utility, nor (gen
 <tr><td><strong>Lua</strong></td><td>Scott Lembcke</td><td><a href="https://github.com/slembcke/mini-lz4">https://github.com/slembcke/mini-lz4</a></td></tr>
 <tr><td><strong>PHP</strong> (port)</td><td>Stephan J. Müller</td><td><a href="https://heap.ch/blog/2019/05/18/lz4-decompression/">https://heap.ch/blog/2019/05/18/lz4-decompression/</a></td></tr>
 <tr><td><strong>Tcl</strong></td><td>D. Bohdan</td><td><a href="https://wiki.tcl-lang.org/page/LZ4">https://wiki.tcl-lang.org/page/LZ4</a></td></tr>
-<tr><td><strong>jsonlz4</strong></td><td>Avi Halachmi</td><td><a href="https://github.com/avih/dejsonlz4">https://github.com/avih/dejsonlz4</a> : custom Mozilla LZ4 format</td></tr>
+<tr><td><strong>jsonlz4</strong></td><td>Avi Halachmi</td><td><a href="https://github.com/avih/dejsonlz4">https://github.com/avih/dejsonlz4</a> (custom Mozilla LZ4 format)</td></tr>
 </tbody>
 </table>
-<p><br/>
-<a name="references"></a></p>
-<h2>LZ4 is used by</h2>
-<p>A sample : each entry links to a source showing how LZ4 is used.</p>
+<h2 id="references">LZ4 is used by</h2>
+<p>A sample: each entry links to a source showing how LZ4 is used.</p>
 <div class="usedby">
 <div class="usedby-card">
 <h3>Operating systems</h3>
-<div class="usedby-entry"><img alt="" src="images/logo50/linux.png"><div><a class="usedby-name" href="https://github.com/torvalds/linux/tree/v6.12/lib/lz4">Linux</a><small>kernel image, <a href="https://docs.kernel.org/admin-guide/blockdev/zram.html">zram</a> and zswap, <a href="https://docs.kernel.org/filesystems/squashfs.html">SquashFS</a> and EROFS, dm-vdo</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/android.png"><div><a class="usedby-name" href="https://source.android.com/docs/core/architecture/kernel/erofs">Android</a><small>system partitions in EROFS, compressed with LZ4 HC by default</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/apple.png"><div><a class="usedby-name" href="https://developer.apple.com/documentation/compression/compression_lz4">macOS, iOS</a><small>system Compression API (<code>COMPRESSION_LZ4</code>)</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/freebsd.png"><div><a class="usedby-name" href="https://docs.freebsd.org/en/books/handbook/zfs/">FreeBSD</a><small>ZFS : <code>compression=on</code> selects LZ4</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/illumos.png"><div><a class="usedby-name" href="https://illumos.org/man/7/zpool-features">illumos</a><small>where LZ4 entered ZFS (<code>lz4_compress</code> feature)</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/hammer.png"><div><a class="usedby-name" href="https://man.dragonflybsd.org/?command=hammer2&amp;section=8">DragonFly BSD</a><small>HAMMER2 compresses with LZ4 by default</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/zephyros.png"><div><a class="usedby-name" href="https://docs.zephyrproject.org/latest/develop/manifest/external/lz4.html">Zephyr</a><small>LZ4 module of the embedded real-time OS</small></div></div>
+<p class="usedby-why">Kernels, filesystems, and system libraries.</p>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/linux.png"><div><a class="usedby-name" href="https://github.com/torvalds/linux/tree/v6.12/lib/lz4">Linux</a><small>kernel image, <a href="https://docs.kernel.org/admin-guide/blockdev/zram.html">zram</a> and zswap, <a href="https://docs.kernel.org/filesystems/squashfs.html">SquashFS</a> and EROFS, dm-vdo</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/android.png"><div><a class="usedby-name" href="https://source.android.com/docs/core/architecture/kernel/erofs">Android</a><small>system partitions in EROFS, compressed with LZ4 HC by default</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/apple.png"><div><a class="usedby-name" href="https://developer.apple.com/documentation/compression/compression_lz4">macOS, iOS</a><small>system Compression API (<code>COMPRESSION_LZ4</code>)</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/freebsd.png"><div><a class="usedby-name" href="https://docs.freebsd.org/en/books/handbook/zfs/">FreeBSD</a><small>ZFS: <code>compression=on</code> selects LZ4</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/illumos.png"><div><a class="usedby-name" href="https://illumos.org/man/7/zpool-features">illumos</a><small>where LZ4 entered ZFS (<code>lz4_compress</code> feature)</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/hammer.png"><div><a class="usedby-name" href="https://man.dragonflybsd.org/?command=hammer2&amp;section=8">DragonFly BSD</a><small>HAMMER2 compresses with LZ4 by default</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/zephyros.png"><div><a class="usedby-name" href="https://docs.zephyrproject.org/latest/develop/manifest/external/lz4.html">Zephyr</a><small>LZ4 module of the embedded real-time OS</small></div></div>
 </div>
 <div class="usedby-card">
 <h3>Memory and disks</h3>
 <p class="usedby-why">Fast enough to stay always on.</p>
-<div class="usedby-entry"><img alt="" src="images/logo50/openzfs.png"><div><a class="usedby-name" href="https://openzfs.github.io/openzfs-docs/man/master/7/zfsprops.7.html">OpenZFS</a><small>default algorithm of <code>compression=on</code></small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/marvell.png"><div><a class="usedby-name" href="https://investor.marvell.com/news-events/press-releases/detail/1037/adding-and-replacing-marvell-unveils-second-generation-structera-x-industry-first-six-channel-cxl-3-2-memory-expanders-for-ai-inference">Marvell Structera X</a><small>inline LZ4 compression in a CXL memory expander</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/zeropoint.png"><div><a class="usedby-name" href="https://www.zeropoint-tech.com/products/zerostorage">ZeroPoint ZeroStorage</a><small>LZ4 in SSD controllers, transparent to the file system</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/hhvm.png"><div><a class="usedby-name" href="https://github.com/meta/hhvm/blob/2bb8db3c1678754eb8f426949f32ccfcf4ba1360/hphp/hack/src/heap/hh_shared.c#L1253">HHVM</a><small>shared heap of the Hack type checker, LZ4-compressed</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/openzfs.png"><div><a class="usedby-name" href="https://openzfs.github.io/openzfs-docs/man/master/7/zfsprops.7.html">OpenZFS</a><small>default algorithm of <code>compression=on</code></small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/marvell.png"><div><a class="usedby-name" href="https://investor.marvell.com/news-events/press-releases/detail/1037/adding-and-replacing-marvell-unveils-second-generation-structera-x-industry-first-six-channel-cxl-3-2-memory-expanders-for-ai-inference">Marvell Structera X</a><small>inline LZ4 compression in a CXL memory expander</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/zeropoint.png"><div><a class="usedby-name" href="https://www.zeropoint-tech.com/products/zerostorage">ZeroPoint ZeroStorage</a><small>LZ4 in SSD controllers, transparent to the file system</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/hhvm.png"><div><a class="usedby-name" href="https://github.com/meta/hhvm/blob/2bb8db3c1678754eb8f426949f32ccfcf4ba1360/hphp/hack/src/heap/hh_shared.c#L1253">HHVM</a><small>shared heap of the Hack type checker, LZ4-compressed</small></div></div>
 </div>
 <div class="usedby-card">
 <h3>Boot and loading</h3>
 <p class="usedby-why">Decompression speed shortens load times.</p>
-<div class="usedby-entry"><img alt="" src="images/logo50/coreboot.png"><div><a class="usedby-name" href="https://github.com/coreboot/coreboot/blob/26.09/src/Kconfig">coreboot</a><small>romstage and verstage compressed with LZ4</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/grub.png"><div><a class="usedby-name" href="https://git.savannah.gnu.org/cgit/grub.git/tree/grub-core/fs/zfs/zfs.c?h=grub-2.14">GRUB</a><small>reads LZ4-compressed ZFS pools</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/unity.png"><div><a class="usedby-name" href="https://docs.unity3d.com/Manual/assetbundles-compression-format.html">Unity</a><small>caches AssetBundles in LZ4</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/switch.png"><div><a class="usedby-name" href="https://support.nintendo.com/jp/switch/intellectual-property/switch-family/switch.html">Nintendo Switch</a><small>LZ4 in the system software notices</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/hitman3.png"><div><a class="usedby-name" href="https://www.pcgamer.com/how-hitman-3s-devs-shrank-the-entire-trilogys-install-size-by-over-80gb/">Hitman 3</a><small>“almost everything in the game runs through” LZ4</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/firefox.png"><div><a class="usedby-name" href="https://github.com/mozilla-firefox/firefox/blob/893a7ba9f78f4680d50b1485c3b703bbfddda940/toolkit/mozapps/extensions/AddonManagerStartup.cpp#L204">Firefox</a><small>add-on startup data stored LZ4-compressed</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/coreboot.png"><div><a class="usedby-name" href="https://github.com/coreboot/coreboot/blob/26.09/src/Kconfig">coreboot</a><small>romstage and verstage compressed with LZ4</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/grub.png"><div><a class="usedby-name" href="https://git.savannah.gnu.org/cgit/grub.git/tree/grub-core/fs/zfs/zfs.c?h=grub-2.14">GRUB</a><small>reads LZ4-compressed ZFS pools</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/unity.png"><div><a class="usedby-name" href="https://docs.unity3d.com/Manual/assetbundles-compression-format.html">Unity</a><small>caches AssetBundles in LZ4</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/switch.png"><div><a class="usedby-name" href="https://support.nintendo.com/jp/switch/intellectual-property/switch-family/switch.html">Nintendo Switch</a><small>LZ4 in the system software notices</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/hitman3.png"><div><a class="usedby-name" href="https://www.pcgamer.com/how-hitman-3s-devs-shrank-the-entire-trilogys-install-size-by-over-80gb/">Hitman 3</a><small>“almost everything in the game runs through” LZ4</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/firefox.png"><div><a class="usedby-name" href="https://github.com/mozilla-firefox/firefox/blob/893a7ba9f78f4680d50b1485c3b703bbfddda940/toolkit/mozapps/extensions/AddonManagerStartup.cpp#L204">Firefox</a><small>add-on startup data stored LZ4-compressed</small></div></div>
 </div>
 <div class="usedby-card">
 <h3>Network and streams</h3>
 <p class="usedby-why">Compression at network speed.</p>
-<div class="usedby-entry"><img alt="" src="images/logo50/kafka.png"><div><a class="usedby-name" href="https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_compression.type">Kafka</a><small><code>compression.type=lz4</code> for messages</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/spark.png"><div><a class="usedby-name" href="https://spark.apache.org/docs/latest/configuration.html#compression-and-serialization">Spark</a><small>default codec of shuffle and broadcast data</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/huggingface.png"><div><a class="usedby-name" href="https://huggingface.co/docs/xet/xorb">Hugging Face Xet</a><small>model and dataset chunks in LZ4 frames</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/suricata.png"><div><a class="usedby-name" href="https://docs.suricata.io/en/latest/configuration/suricata-yaml.html#packet-log-pcap-log">Suricata</a><small>packet logs (<code>pcap-log</code>) compressed with LZ4</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/wireshark.png"><div><a class="usedby-name" href="https://www.wireshark.org/docs/relnotes/wireshark-4.4.0.html#_new_and_updated_features">Wireshark</a><small>capture files in LZ4, with fast random access</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/kafka.png"><div><a class="usedby-name" href="https://kafka.apache.org/44/configuration/topic-configs/#topicconfigs_compression.type">Kafka</a><small><code>compression.type=lz4</code> for messages</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/spark.png"><div><a class="usedby-name" href="https://spark.apache.org/docs/latest/configuration.html#compression-and-serialization">Spark</a><small>default codec of shuffle and broadcast data</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/huggingface.png"><div><a class="usedby-name" href="https://huggingface.co/docs/xet/xorb">Hugging Face Xet</a><small>model and dataset chunks in LZ4 frames</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/suricata.png"><div><a class="usedby-name" href="https://docs.suricata.io/en/latest/configuration/suricata-yaml.html#packet-log-pcap-log">Suricata</a><small>packet logs (<code>pcap-log</code>) compressed with LZ4</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/wireshark.png"><div><a class="usedby-name" href="https://www.wireshark.org/docs/relnotes/wireshark-4.4.0.html#_new_and_updated_features">Wireshark</a><small>capture files in LZ4, with fast random access</small></div></div>
 </div>
 <div class="usedby-card">
 <h3>Databases</h3>
 <p class="usedby-why">Compressed blocks read back fast.</p>
-<div class="usedby-entry"><img alt="" src="images/logo50/postgresql.png"><div><a class="usedby-name" href="https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-DEFAULT-TOAST-COMPRESSION">PostgreSQL</a><small>TOAST compression, LZ4 by default since v19</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/mysql.png"><div><a class="usedby-name" href="https://dev.mysql.com/doc/refman/8.4/en/innodb-page-compression.html">MySQL</a><small>InnoDB page compression</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/rocksdb.png"><div><a class="usedby-name" href="https://github.com/meta/rocksdb/wiki/Compression">RocksDB</a><small>block compression, LZ4 recommended</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/cassandra.png"><div><a class="usedby-name" href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compression.html">Cassandra</a><small>default compressor</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/clickhouse.png"><div><a class="usedby-name" href="https://clickhouse.com/docs/sql-reference/statements/create/table">ClickHouse</a><small>default column compression (self-managed)</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/postgresql.png"><div><a class="usedby-name" href="https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-DEFAULT-TOAST-COMPRESSION">PostgreSQL</a><small>TOAST compression, LZ4 by default since v19</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/mysql.png"><div><a class="usedby-name" href="https://dev.mysql.com/doc/refman/8.4/en/innodb-page-compression.html">MySQL</a><small>InnoDB page compression</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/rocksdb.png"><div><a class="usedby-name" href="https://github.com/meta/rocksdb/wiki/Compression">RocksDB</a><small>block compression, LZ4 recommended</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/cassandra.png"><div><a class="usedby-name" href="https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compression.html">Cassandra</a><small>default compressor</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/clickhouse.png"><div><a class="usedby-name" href="https://clickhouse.com/docs/sql-reference/statements/create/table">ClickHouse</a><small>default column compression (self-managed)</small></div></div>
 </div>
 <div class="usedby-card">
 <h3>File formats</h3>
 <p class="usedby-why">Stored compressed, decoded on read.</p>
-<div class="usedby-entry"><img alt="" src="images/logo50/parquet.png"><div><a class="usedby-name" href="https://github.com/apache/parquet-format/blob/master/Compression.md">Parquet</a><small><code>LZ4_RAW</code> codec</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/arrow.png"><div><a class="usedby-name" href="https://arrow.apache.org/docs/format/Columnar.html">Arrow</a><small>IPC buffers in LZ4 frames</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/lucene.png"><div><a class="usedby-name" href="https://lucene.apache.org/core/10_5_0/core/org/apache/lucene/codecs/lucene90/Lucene90StoredFieldsFormat.html">Lucene</a><small>stored fields LZ4-compressed by default</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/freedesktop.png"><div><a class="usedby-name" href="https://systemd.io/JOURNAL_FILE_FORMAT/">systemd</a><small>journal compressed with LZ4</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/svn.png"><div><a class="usedby-name" href="https://subversion.apache.org/docs/release-notes/1.10.html">Subversion</a><small>LZ4 by default in repositories since 1.10</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/parquet.png"><div><a class="usedby-name" href="https://github.com/apache/parquet-format/blob/master/Compression.md">Parquet</a><small><code>LZ4_RAW</code> codec</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/arrow.png"><div><a class="usedby-name" href="https://arrow.apache.org/docs/format/Columnar.html">Arrow</a><small>IPC buffers in LZ4 frames</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/lucene.png"><div><a class="usedby-name" href="https://lucene.apache.org/core/10_5_0/core/org/apache/lucene/codecs/lucene90/Lucene90StoredFieldsFormat.html">Lucene</a><small>stored fields LZ4-compressed by default</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/freedesktop.png"><div><a class="usedby-name" href="https://systemd.io/JOURNAL_FILE_FORMAT/">systemd</a><small>journal compressed with LZ4</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/svn.png"><div><a class="usedby-name" href="https://subversion.apache.org/docs/release-notes/1.10.html">Subversion</a><small>LZ4 by default in repositories since 1.10</small></div></div>
 </div>
 <div class="usedby-card">
 <h3>Backup</h3>
 <p class="usedby-why">Throughput.</p>
-<div class="usedby-entry"><img alt="" src="images/logo50/borgbackup.png"><div><a class="usedby-name" href="https://borgbackup.readthedocs.io/en/stable/usage/help.html">BorgBackup</a><small>LZ4 by default</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/pgbackrest.png"><div><a class="usedby-name" href="https://pgbackrest.org/configuration.html#section-general/option-compress-type">pgBackRest</a><small><code>compress-type=lz4</code></small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/borgbackup.png"><div><a class="usedby-name" href="https://borgbackup.readthedocs.io/en/stable/usage/help.html">BorgBackup</a><small>LZ4 by default</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/pgbackrest.png"><div><a class="usedby-name" href="https://pgbackrest.org/configuration.html#section-general/option-compress-type">pgBackRest</a><small><code>compress-type=lz4</code></small></div></div>
 </div>
 <div class="usedby-card">
 <h3>Accelerators</h3>
 <p class="usedby-why">Offload the CPU.</p>
-<div class="usedby-entry"><img alt="" src="images/logo50/intel.png"><div><a class="usedby-name" href="https://github.com/intel/QATzip/blob/v2.0.0/README.md">Intel QAT</a><small>LZ4 offloaded to QAT (QATzip, Gen4 and later)</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/nvidia.png"><div><a class="usedby-name" href="https://docs.nvidia.com/cuda/nvcomp/">NVIDIA nvCOMP</a><small>LZ4 on GPUs</small></div></div>
-<div class="usedby-entry"><img alt="" src="images/logo50/cast.png"><div><a class="usedby-name" href="https://www.cast-inc.com/compression/lossless-data-compression">CAST</a><small>LZ4 compression IP core</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/intel.png"><div><a class="usedby-name" href="https://github.com/intel/QATzip/blob/v2.0.0/README.md">Intel QAT</a><small>LZ4 offloaded to QAT (QATzip, Gen4 and later)</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/nvidia.png"><div><a class="usedby-name" href="https://docs.nvidia.com/cuda/nvcomp/">NVIDIA nvCOMP</a><small>LZ4 on GPUs</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/cast.png"><div><a class="usedby-name" href="https://www.cast-inc.com/compression/lossless-data-compression">CAST</a><small>LZ4 compression IP core</small></div></div>
 </div>
 </div>
 
 <p class="usedby-note">The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License.</p>
     </div>
+    </main>
 
     <!-- Mobile menu, Index menu and tabs (data-toggle attributes) -->
     <script>
@@ -318,6 +315,14 @@ Consequently, they are not interoperable with LZ4 command line utility, nor (gen
           m.classList.remove("open");
           m.querySelector("[data-toggle]").setAttribute("aria-expanded", "false");
         });
+      };
+      var closeNav = function () {
+        var menu = document.getElementById("navbar-menu");
+        var btn = document.querySelector("[data-toggle=collapse]");
+        if (menu && menu.classList.contains("in")) {
+          menu.classList.remove("in");
+          if (btn) { btn.classList.add("collapsed"); btn.setAttribute("aria-expanded", "false"); }
+        }
       };
       document.addEventListener("click", function (e) {
         var toggle = e.target.closest("[data-toggle]");
@@ -337,13 +342,20 @@ Consequently, they are not interoperable with LZ4 command line utility, nor (gen
         } else if (kind === "tab") {
           e.preventDefault();
           var tab = toggle.parentNode, pane = document.querySelector(toggle.getAttribute("href"));
-          [ tab, pane ].forEach(function (el) {
-            Array.prototype.forEach.call(el.parentNode.children, function (sibling) { sibling.classList.remove("active"); });
-            el.classList.add("active");
+          Array.prototype.forEach.call(tab.parentNode.children, function (sibling) {
+            sibling.classList.remove("active");
+            var link = sibling.querySelector("[role=tab]");
+            if (link) link.setAttribute("aria-selected", "false");
           });
+          tab.classList.add("active");
+          toggle.setAttribute("aria-selected", "true");
+          Array.prototype.forEach.call(pane.parentNode.children, function (sibling) { sibling.classList.remove("active"); });
+          pane.classList.add("active");
+        } else if (e.target.closest("#navbar-menu a")) {
+          closeNav();
         }
       });
-      document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeMenus(); });
+      document.addEventListener("keydown", function (e) { if (e.key === "Escape") { closeMenus(); closeNav(); } });
     })();
     </script>
 

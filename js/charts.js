@@ -261,7 +261,7 @@
     return "Measured on " + env.date + ", on " + cpu + ", " + system + ", with " + lzb + " compiled by " + compiler +
            (ownBuild ? " (lz4 with the options of its own build)" : "") +
            ". Single thread, Silesia corpus as a tar, fastest of iterations lasting at least 1 s (compression) and 2 s (decompression)." +
-           " Script : <a href=\"https://github.com/lz4/lz4/blob/gh-pages/bench/bench-lzbench.sh\">bench-lzbench.sh</a>.";
+           " Script: <a href=\"https://github.com/lz4/lz4/blob/gh-pages/bench/bench-lzbench.sh\">bench-lzbench.sh</a>.";
   };
 
   /* a selection, the rows of lz4's README table (see readme-table.md in bench-lzbench.sh), by compression speed */
@@ -278,7 +278,7 @@
            formatSpeed(r.cSpeed) + "</td><td>" + formatSpeed(r.dSpeed) + "</td></tr>";
     });
     place.innerHTML = t + "</tbody></table>" +
-      "<p class=\"chart-env\">All measurements : <a href=\"" + run.dir + "/lzbench.csv\">lzbench.csv</a>, system : <a href=\"" + run.dir + "/env.txt\">env.txt</a>.</p>";
+      "<p class=\"chart-env\">All measurements: <a href=\"" + run.dir + "/lzbench.csv\">lzbench.csv</a>, system: <a href=\"" + run.dir + "/env.txt\">env.txt</a>.</p>";
   };
 
   var drawLzbench = function () {
@@ -361,7 +361,7 @@
     if (!rows.length) return;
     var box = document.querySelector(".benchmark-chart[data-scenario=" + scenarioName + "]");
     var title = document.querySelector(".benchmark-title[data-scenario=" + scenarioName + "]");
-    title.innerHTML = scenario.selected + " (" + formatSpeed(rows[0].linkSpeed, true) + ") <small>measured speed, MB/s of original data : higher is better</small>";
+    title.innerHTML = scenario.selected + " (" + formatSpeed(rows[0].linkSpeed, true) + ") <small>measured speed, MB/s of original data: higher is better</small>";
     box.innerHTML = "";
     var barH = 22, gap = 7, m = { top: 4, bottom: 26, right: 70 };
     var width = box.clientWidth, height = m.top + rows.length * (barH + gap) + m.bottom;
@@ -382,7 +382,7 @@
       var top = m.top + i * (barH + gap), color = p.compressor === "no compression" ? "#c3c2b7" : /^lz4/.test(p.compressor) ? "#2a78d6" : "#a9bfe6";
       labels[i].setAttribute("x", left - 8); labels[i].setAttribute("y", top + barH / 2 + 4);
       var bar = el("rect", { x: left, y: top, width: Math.max(1, x(p.speed) - left), height: barH, rx: 3, fill: color }, svg);
-      el("title", {}, bar).textContent = p.compressor + " : " + formatSpeed(p.speed);
+      el("title", {}, bar).textContent = p.compressor + ": " + formatSpeed(p.speed);
       text(svg, x(p.speed) + 5, top + barH / 2 + 4, formatSpeed(p.speed), { "class": "chart-value" });
     });
     el("line", { "class": "chart-axis", x1: left, x2: left, y1: m.top, y2: height - m.bottom }, svg);
@@ -397,8 +397,8 @@
     Object.keys(versions).forEach(function (prog) { list.push(prog + " " + versions[prog]); });
     var where = [ cpuName(env), (env.system || "").split(", kernel")[0] ].filter(Boolean).join(", ");
     return (env.date ? "Measured on " + env.date + (where ? ", on " + where : "") + ". " : "") +
-           (list.length ? "Versions : " + list.join(", ") + ". " : "") +
-           "All measurements : <a href=\"" + run.dir + "/pipeline.csv\">pipeline.csv</a>, system : <a href=\"" + run.dir + "/env.txt\">env.txt</a>.";
+           (list.length ? "Versions: " + list.join(", ") + ". " : "") +
+           "All measurements: <a href=\"" + run.dir + "/pipeline.csv\">pipeline.csv</a>, system: <a href=\"" + run.dir + "/env.txt\">env.txt</a>.";
   };
 
   /* default compression threads of the run, from env.txt ("threads : lz4 6, zstd 2, pigz 8 ...") */
@@ -459,7 +459,7 @@
 
   /* charts are drawn at the width of their container : redraw them when the width changes.
    * Not the height : mobile browsers change it when the address bar hides, while scrolling.
-   * Hidden tabs have no width : their charts are drawn when the tab is shown. */
+   * Redraw on tab switch too, in case the window width changed while a tab was hidden. */
   var drawAll = function () {
     drawLzbench();
     Object.keys(scenarios).forEach(function (s) { if (scenarios[s].selected) drawPipeline(s); });
@@ -477,10 +477,19 @@
     });
   };
 
+  var showLoadError = function () {
+    var msg = "<p class=\"chart-fallback\">Could not load benchmark data. Raw results are available in <a href=\"results/index.csv\">results/index.csv</a>.</p>";
+    var root = document.getElementById("lzbench-charts");
+    if (root && !root.querySelector("svg")) root.innerHTML = msg;
+    Array.prototype.forEach.call(document.querySelectorAll(".benchmark-chart"), function (box) {
+      if (!box.querySelector("svg")) box.innerHTML = msg;
+    });
+  };
+
   getText("results/index.csv").then(function (str) {
     var runs = parseCsv(str).map(function (r) { return { benchmark: r.benchmark, machine: r.machine, date: r.date, dir: "results/" + r.dir }; });
     var runsOf = function (benchmark) { return runs.filter(function (r) { return r.benchmark === benchmark; }); };
     var root = document.getElementById("lzbench-charts");
     return Promise.all([ root ? setupLzbench(root, runsOf("lzbench")) : null, setupPipeline(runsOf("pipeline")) ]);
-  }).then(redrawOnResize);
+  }).then(redrawOnResize).catch(showLoadError);
 })();
