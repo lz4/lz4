@@ -53,9 +53,22 @@ def fetch(url):
         err = r.stderr.strip().splitlines()[-1] if r.returncode else ""
         return code, final, ("yes" if re.search(r"lz4", text, re.I) else "no"), err
 
+GH_TOKEN = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, env=ENV).stdout.strip()
+
 def gh(path):
     r = subprocess.run(["gh", "api", path], capture_output=True, text=True, env=ENV)
-    return json.loads(r.stdout) if r.returncode == 0 else None
+    if r.returncode == 0:
+        return json.loads(r.stdout)
+    if GH_TOKEN:
+        r2 = subprocess.run(
+            ["curl", "-sS", "-L", "--max-time", "20",
+             "-H", "Authorization: Bearer " + GH_TOKEN,
+             "-H", "Accept: application/vnd.github+json",
+             "https://api.github.com/" + path],
+            capture_output=True, text=True, env=ENV)
+        if r2.returncode == 0 and r2.stdout.strip().startswith(("{", "[")):
+            return json.loads(r2.stdout)
+    return None
 
 def activity(url):
     """last activity of the project (repository or package registry) : (date, stars, note)"""

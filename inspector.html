@@ -221,6 +221,9 @@
             <button type="button" class="eco-tab" data-preset="json">JSON log</button>
             <button type="button" class="eco-tab" data-preset="rle">Overlap / RLE</button>
             <button type="button" class="eco-tab" data-preset="http">HTTP headers</button>
+            <button type="button" class="eco-tab" data-preset="noise">Incompressible</button>
+            <button type="button" class="eco-tab" id="load-file-btn" title="Read up to 64 KB locally in your browser">Load file (&le;64 KB)&hellip;</button>
+            <input type="file" id="file-input" hidden>
           </div>
           <button type="button" class="copy-btn" id="copy-link" style="margin-left:auto" title="Copy permalink with current input">copy link</button>
         </div>
@@ -254,7 +257,7 @@
         </div>
 
         <div class="insp-pane">
-          <h3>Sequences <span class="muted">(click a row to pin highlight)</span></h3>
+          <h3>Sequences <span id="seq-note" class="muted">(click a row to pin highlight)</span></h3>
           <div class="table-scroll">
             <table class="table seq-table">
               <thead>
@@ -480,6 +483,14 @@
       }
 
       /* ===== UI ===== */
+      function makeNoise(len) {
+        var s = "", x = 0x12345678;
+        for (var i = 0; i < len; i++) {
+          x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+          s += String.fromCharCode(33 + ((x >>> 0) % 94));
+        }
+        return s;
+      }
       var PRESETS = {
         phrase: "LZ4 is fast. LZ4 is very fast. LZ4 decompression is even faster than LZ4 compression!",
         json: '{"ts":"2026-11-28T10:00:01Z","level":"info","service":"ingest","codec":"lz4","bytes":4096}\n' +
@@ -487,7 +498,8 @@
               '{"ts":"2026-11-28T10:00:03Z","level":"info","service":"ingest","codec":"lz4","bytes":4096}',
         rle: "A".repeat(48) + "0123".repeat(16) + "END!!",
         http: "GET /results/index.csv HTTP/1.1\r\nHost: lz4.org\r\nAccept-Encoding: gzip, lz4\r\n\r\n" +
-              "GET /results/lzbench/index.csv HTTP/1.1\r\nHost: lz4.org\r\nAccept-Encoding: gzip, lz4\r\n\r\n"
+              "GET /results/lzbench/index.csv HTTP/1.1\r\nHost: lz4.org\r\nAccept-Encoding: gzip, lz4\r\n\r\n",
+        noise: makeNoise(256)
       };
 
       var inputEl = document.getElementById("insp-input");
@@ -496,7 +508,10 @@
       var paneHex = document.getElementById("pane-hex");
       var paneSeq = document.getElementById("pane-seq");
       var outNote = document.getElementById("out-note");
+      var seqNote = document.getElementById("seq-note");
       var presetBar = document.getElementById("preset-bar");
+      var loadFileBtn = document.getElementById("load-file-btn");
+      var fileInput = document.getElementById("file-input");
       var copyHexBtn = document.getElementById("copy-hex");
       var copyLinkBtn = document.getElementById("copy-link");
       var modeBtns = Array.prototype.slice.call(document.querySelectorAll("[data-mode]"));
@@ -505,6 +520,7 @@
       var pinnedSeq = -1;
       var currentState = null;
       var currentHex = "";
+      var loadedFile = null; /* { name, bytes, totalSize } when a local file is inspected */
       var enc = new TextEncoder();
 
       function hex2(b) { return (b < 16 ? "0" : "") + b.toString(16); }
@@ -564,7 +580,7 @@
         var blk, origBytes = null;
         try {
           if (mode === "encode") {
-            origBytes = enc.encode(inputEl.value);
+            origBytes = loadedFile ? loadedFile.bytes : enc.encode(inputEl.value);
             blk = encodeBlock(origBytes);
           } else {
             blk = parseHex(inputEl.value);
@@ -585,7 +601,15 @@
         var ratio = blk.length ? (dec.length / blk.length).toFixed(2) : "—";
         var delta = dec.length ? (((blk.length - dec.length) / dec.length) * 100).toFixed(1) : "0.0";
         var sign = Number(delta) > 0 ? "+" : "";
+        var fileTag = "";
+        if (loadedFile && mode === "encode") {
+          var safeName = loadedFile.name.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+          var trunc = loadedFile.totalSize > loadedFile.bytes.length
+            ? " (first " + loadedFile.bytes.length + " of " + loadedFile.totalSize + " B)" : "";
+          fileTag = "<span>File: <strong>" + safeName + "</strong>" + trunc + "</span>";
+        }
         summaryEl.innerHTML =
+          fileTag +
           "<span>Uncompressed: <strong>" + dec.length + " B</strong></span>" +
           "<span>LZ4 block: <strong>" + blk.length + " B</strong> (" + ratio + "&times;, " + sign + delta + "%)</span>" +
           "<span>Sequences: <strong>" + currentState.sequences.length + "</strong></span>" +
@@ -628,9 +652,14 @@
         }
         paneHex.appendChild(hexFrag);
 
-        /* Render sequence rows */
+        /* Render sequence rows (capped at 500 rows for snappy DOM on 64 KB files) */
+        var SEQ_LIMIT = 500;
+        var totalSeq = currentState.sequences.length;
+        seqNote.textContent = totalSeq > SEQ_LIMIT
+          ? "(showing first " + SEQ_LIMIT + " of " + totalSeq + " sequences — click a row to pin highlight)"
+          : "(click a row to pin highlight)";
         var rowFrag = document.createDocumentFragment();
-        currentState.sequences.forEach(function (sq) {
+        currentState.sequences.slice(0, SEQ_LIMIT).forEach(function (sq) {
           var tr = document.createElement("tr");
           tr.dataset.s = sq.index;
           var hi = sq.token >> 4, lo = sq.token & 0x0f;
@@ -680,11 +709,10 @@
         btn.addEventListener("click", function () {
           var next = btn.getAttribute("data-mode");
           if (next === mode) return;
+          loadedFile = null;
           if (next === "decode" && currentHex) inputEl.value = currentHex;
           else if (next === "encode") inputEl.value = PRESETS.phrase;
-          mode = next;
-          modeBtns.forEach(function (b) { b.classList.toggle("btn-primary", b === btn); });
-          presetBar.hidden = (mode !== "encode");
+          setMode(next);
           render();
         });
       });
@@ -692,11 +720,41 @@
       presetBar.addEventListener("click", function (e) {
         var btn = e.target.closest("[data-preset]");
         if (!btn) return;
+        loadedFile = null;
         inputEl.value = PRESETS[btn.getAttribute("data-preset")] || "";
         render();
       });
 
-      inputEl.addEventListener("input", render);
+      function loadLocalFile(file) {
+        if (!file) return;
+        var MAX_FILE = 65536;
+        var slice = file.slice(0, MAX_FILE);
+        var reader = new FileReader();
+        reader.onload = function () {
+          setMode("encode");
+          loadedFile = { name: file.name, bytes: new Uint8Array(reader.result), totalSize: file.size };
+          inputEl.value = "[Binary/local file loaded: " + file.name + " (" + loadedFile.bytes.length + " B) — type here or click a preset to return to text mode]";
+          render();
+        };
+        reader.readAsArrayBuffer(slice);
+      }
+
+      if (loadFileBtn && fileInput) {
+        loadFileBtn.addEventListener("click", function () { fileInput.value = ""; fileInput.click(); });
+        fileInput.addEventListener("change", function () { if (fileInput.files && fileInput.files[0]) loadLocalFile(fileInput.files[0]); });
+      }
+      inputEl.addEventListener("dragover", function (e) { e.preventDefault(); });
+      inputEl.addEventListener("drop", function (e) {
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+          e.preventDefault();
+          loadLocalFile(e.dataTransfer.files[0]);
+        }
+      });
+
+      inputEl.addEventListener("input", function () {
+        loadedFile = null;
+        render();
+      });
 
       copyHexBtn.addEventListener("click", function () {
         if (!currentHex || !navigator.clipboard) return;
@@ -714,7 +772,7 @@
       }
 
       copyLinkBtn.addEventListener("click", function () {
-        var hash = mode === "encode"
+        var hash = (mode === "encode" && !loadedFile)
           ? "#text=" + encodeURIComponent(inputEl.value)
           : "#hex=" + (currentHex ? currentHex.replace(/\s+/g, "") : inputEl.value.replace(/[^0-9a-fA-F]/g, ""));
         var url = location.origin + location.pathname + hash;
