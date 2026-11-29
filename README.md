@@ -84,6 +84,19 @@ once vcpkg itself is installed (see its documentation):
 
 The LZ4 port in vcpkg is kept up to date by Microsoft team members and community contributors. If the version is out of date, please [create an issue or pull request](https://github.com/Microsoft/vcpkg) on the vcpkg repository.
 
+### Packaging status
+
+Most distributions are bundled with a package manager
+which allows easy installation of both the `liblz4` library
+and the `lz4` command line interface.
+
+<details>
+<summary>Packaging status across distributions (Repology)</summary>
+
+[![Packaging status](https://repology.org/badge/vertical-allrepos/lz4.svg?columns=4&exclude_unsupported=1)](https://repology.org/project/lz4/versions)
+
+</details>
+
 Documentation
 -------------------------
 
@@ -131,14 +144,6 @@ A curated list of ports, bindings, compatible CLIs, and compact decoders is main
 [LZ4 Homepage]: https://lz4.org/#ecosystem
 [ecosystem.json]: https://lz4.org/ecosystem.json
 [llms.txt]: https://lz4.org/llms.txt
-
-### Packaging status
-
-Most distributions are bundled with a package manager
-which allows easy installation of both the `liblz4` library
-and the `lz4` command line interface.
-
-[![Packaging status](https://repology.org/badge/vertical-allrepos/lz4.svg?columns=4&exclude_unsupported=1)](https://repology.org/project/lz4/versions)
 
 
 ### Special Thanks
