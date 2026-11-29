@@ -1,0 +1,24 @@
+name: Check lz4.org
+
+on:
+  push:
+    branches: [gh-pages]
+  pull_request:
+    branches: [gh-pages]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify generated files are up to date
+        run: python3 scripts/build.py --check
+      - name: Verify ecosystem data and local logo assets
+        run: python3 bench/audit-ecosystem.py --check-local data/ecosystem.json
+      - name: Check JavaScript and sitemap syntax
+        run: |
+          node --check js/charts.js
+          python3 -c 'import xml.etree.ElementTree as ET; ET.parse("sitemap.xml")'
