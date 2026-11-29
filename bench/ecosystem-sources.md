@@ -131,3 +131,9 @@ Verdict : S = strong (official doc/code, active), W = weak, D = discontinued/dor
 | Entry | Cat. | V | Source | Evidence | Notes |
 |---|---|---|---|---|---|
 | U-Boot | Boot | S | https://github.com/u-boot/u-boot/blob/master/lib/lz4_wrapper.c | `CONFIG_LZ4` ("Enable LZ4 decompression support") in `lib/Kconfig` and `lib/lz4_wrapper.c` | decompresses LZ4-compressed kernels and FIT images |
+
+## Backup (checked 2026-11-28)
+
+| Entry | Cat. | V | Source | Evidence | Notes |
+|---|---|---|---|---|---|
+| Veeam | Backup | S | https://helpcenter.veeam.com/docs/backup/vsphere/compression_deduplication.html | `Optimal` (`Lz4`): "This compression level is the recommended compression level. It provides the best ratio between compression and performance, the lowest backup proxy CPU usage" | Veeam Backup & Replication |

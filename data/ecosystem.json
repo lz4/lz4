@@ -626,11 +626,31 @@
           "summary": "LZ4 by default"
         },
         {
+          "name": "Veeam",
+          "url": "https://helpcenter.veeam.com/docs/backup/vsphere/compression_deduplication.html",
+          "logo": "images/logo50/veeam.png",
+          "summary": "recommended (Optimal) compression level in Backup & Replication",
+          "summary_html": "recommended (<code>Optimal</code>) compression level in Backup &amp; Replication"
+        },
+        {
+          "name": "Bareos",
+          "url": "https://docs.bareos.org/Configuration/Director.html#config-Dir_Fileset_Include_Options_Compression",
+          "logo": "images/logo50/bareos.png",
+          "summary": "open-source backup, recommends LZ4"
+        },
+        {
+          "name": "Percona XtraBackup",
+          "url": "https://docs.percona.com/percona-xtrabackup/8.4/create-compressed-backup.html#lz4",
+          "logo": "images/logo50/percona.png",
+          "summary": "MySQL hot backup (--compress=lz4)",
+          "summary_html": "MySQL hot backup (<code>--compress=lz4</code>)"
+        },
+        {
           "name": "pgBackRest",
           "url": "https://pgbackrest.org/configuration.html#section-general/option-compress-type",
           "logo": "images/logo50/pgbackrest.png",
-          "summary": "compress-type=lz4",
-          "summary_html": "<code>compress-type=lz4</code>"
+          "summary": "PostgreSQL backup (compress-type=lz4)",
+          "summary_html": "PostgreSQL backup (<code>compress-type=lz4</code>)"
         }
       ]
     },
