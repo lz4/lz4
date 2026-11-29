@@ -208,9 +208,10 @@ def build_llms_txt(data, benchmarks):
         add(f"- **{item['lang']}** — [{item['name']}]({item['url']}){meta_str} by {item['author']}{install_str}")
     add("")
 
-    add("## Machine-readable catalog")
+    add("## Machine-readable catalog and tools")
     add("")
     add("- [Full ecosystem JSON](https://lz4.org/ecosystem.json): Interoperable ports/bindings, compatible CLIs, custom block implementations, compact assembly/tiny decoders, and notable production users.")
+    add("- [LZ4 Block Format Inspector](https://lz4.org/inspector.html): Interactive client-side encoder, hex dissector, and teaching reference for the LZ4 block wire format.")
     add("")
 
     return "\n".join(lines)

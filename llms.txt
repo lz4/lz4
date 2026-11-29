@@ -81,6 +81,7 @@ These implementations conform to both the LZ4 block and frame specifications and
 - **Rust** — [lzzzz](https://github.com/picoHz/lzzzz) (binding) by picoHz — `cargo add lzzzz`
 - **VA Smalltalk** — [VAST Compression](https://www.instantiations.com/vast-support/documentation/91/pr/compression2.html#pID0E0LB0FA) by Instantiations
 
-## Machine-readable catalog
+## Machine-readable catalog and tools
 
 - [Full ecosystem JSON](https://lz4.org/ecosystem.json): Interoperable ports/bindings, compatible CLIs, custom block implementations, compact assembly/tiny decoders, and notable production users.
+- [LZ4 Block Format Inspector](https://lz4.org/inspector.html): Interactive client-side encoder, hex dissector, and teaching reference for the LZ4 block wire format.
