@@ -294,7 +294,7 @@
       "target": "ARM Cortex",
       "kind": "assembly",
       "author": "Jens Bauer",
-      "url": "https://developer.arm.com/community/developer/ip-products/processors/b/processors-ip-blog/posts/lz4-decompression-routine-for-cortex-m0-and-later"
+      "url": "https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/lz4-decompression-routine-for-cortex-m0-and-later"
     },
     {
       "target": "arm64",
