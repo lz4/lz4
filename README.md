@@ -87,7 +87,8 @@ The LZ4 port in vcpkg is kept up to date by Microsoft team members and community
 Documentation
 -------------------------
 
-The raw LZ4 block compression format is detailed within [lz4_Block_format].
+The raw LZ4 block compression format is detailed within [lz4_Block_format]
+(and can be explored interactively with the [Block Format Inspector]).
 
 Arbitrarily long files or data streams are compressed using multiple blocks,
 for streaming requirements. These blocks are organized into a frame,
@@ -95,13 +96,27 @@ defined in [lz4_Frame_format].
 Interoperable versions of LZ4 must also respect the frame format.
 
 The library API is documented in its headers:
-[lz4.h] (block API), [lz4hc.h] (high compression) and [lz4frame.h] (frame API).
+[lz4frame.h] (frame API, recommended default for files and interoperable streams),
+[lz4file.h] (`FILE*` helpers),
+[lz4.h] (raw block API — use `LZ4_decompress_safe`, not deprecated `LZ4_decompress_fast*`),
+and [lz4hc.h] (high compression).
+Working C code samples are available in [examples/]
+(see [frameCompress.c], [fileCompress.c], [simple_buffer.c], and [streaming_api_basics.md]).
+Command-line usage is documented in [lz4(1)].
 
 [lz4_Block_format]: doc/lz4_Block_format.md
+[Block Format Inspector]: https://lz4.org/inspector.html
 [lz4_Frame_format]: doc/lz4_Frame_format.md
 [lz4.h]: lib/lz4.h
 [lz4hc.h]: lib/lz4hc.h
 [lz4frame.h]: lib/lz4frame.h
+[lz4file.h]: lib/lz4file.h
+[examples/]: examples/README.md
+[frameCompress.c]: examples/frameCompress.c
+[fileCompress.c]: examples/fileCompress.c
+[simple_buffer.c]: examples/simple_buffer.c
+[streaming_api_basics.md]: examples/streaming_api_basics.md
+[lz4(1)]: programs/lz4.1.md
 
 
 Other source versions
@@ -109,10 +124,13 @@ Other source versions
 
 Beyond the C reference source,
 many contributors have created versions of lz4 in multiple languages
-(Java, C#, Python, Perl, Ruby, etc.).
-A list of known source ports is maintained on the [LZ4 Homepage].
+(Rust, Go, Python, Java, C#, JavaScript, etc.).
+A curated list of ports, bindings, compatible CLIs, and compact decoders is maintained on the [LZ4 Homepage]
+(also available as [ecosystem.json] and [llms.txt]).
 
-[LZ4 Homepage]: https://lz4.org
+[LZ4 Homepage]: https://lz4.org/#ecosystem
+[ecosystem.json]: https://lz4.org/ecosystem.json
+[llms.txt]: https://lz4.org/llms.txt
 
 ### Packaging status
 
