@@ -53,16 +53,15 @@ def fetch(url):
         err = r.stderr.strip().splitlines()[-1] if r.returncode else ""
         return code, final, ("yes" if re.search(r"lz4", text, re.I) else "no"), err
 
-GH_TOKEN = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, env=ENV).stdout.strip()
-
 def gh(path):
     r = subprocess.run(["gh", "api", path], capture_output=True, text=True, env=ENV)
     if r.returncode == 0:
         return json.loads(r.stdout)
-    if GH_TOKEN:
+    tok = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, env=ENV).stdout.strip()
+    if tok:
         r2 = subprocess.run(
             ["curl", "-sS", "-L", "--max-time", "20",
-             "-H", "Authorization: Bearer " + GH_TOKEN,
+             "-H", "Authorization: Bearer " + tok,
              "-H", "Accept: application/vnd.github+json",
              "https://api.github.com/" + path],
             capture_output=True, text=True, env=ENV)
