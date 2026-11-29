@@ -125,3 +125,9 @@ Verdict : S = strong (official doc/code, active), W = weak, D = discontinued/dor
 |---|---|---|---|---|---|
 | PlayStation 4 | Games | S | https://www.playstation.com/en-us/oss/ps4/lz4-library/ | "LZ4 Library" open-source software notice for PS4 | linked from doc.dl.playstation.net/doc/ps4-oss/ |
 | Minecraft | Games | S | https://www.minecraft.net/en-us/article/minecraft-java-edition-1-20-5 | "lz4 uses LZ4 algorithm, which requires less CPU time to compress and decompress" | Java Edition 1.20.5 region-file compression option |
+
+## Boot and loading (checked 2026-11-28)
+
+| Entry | Cat. | V | Source | Evidence | Notes |
+|---|---|---|---|---|---|
+| U-Boot | Boot | S | https://github.com/u-boot/u-boot/blob/master/lib/lz4_wrapper.c | `CONFIG_LZ4` ("Enable LZ4 decompression support") in `lib/Kconfig` and `lib/lz4_wrapper.c` | decompresses LZ4-compressed kernels and FIT images |

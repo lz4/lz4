@@ -354,7 +354,9 @@ lz4 -d -c &gt; /dev/null</pre>
 <h3>Boot and loading</h3>
 <p class="usedby-why">Decompression speed shortens load times.</p>
 <div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/coreboot.png"><div><a class="usedby-name" href="https://github.com/coreboot/coreboot/blob/26.09/src/Kconfig">coreboot</a><small>romstage and verstage compressed with LZ4</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/uboot.png"><div><a class="usedby-name" href="https://github.com/u-boot/u-boot/blob/master/lib/lz4_wrapper.c">U-Boot</a><small>decompresses LZ4-compressed kernels and FIT images</small></div></div>
 <div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/grub.png"><div><a class="usedby-name" href="https://git.savannah.gnu.org/cgit/grub.git/tree/grub-core/fs/zfs/zfs.c?h=grub-2.14">GRUB</a><small>reads LZ4-compressed ZFS pools</small></div></div>
+<div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/emscripten.png"><div><a class="usedby-name" href="https://emscripten.org/docs/tools_reference/settings_reference.html#lz4">Emscripten</a><small>LZ4-compressed file packages (<code>-sLZ4</code>) for WebAssembly</small></div></div>
 <div class="usedby-entry"><img alt="" width="28" height="28" loading="lazy" src="images/logo50/firefox.png"><div><a class="usedby-name" href="https://github.com/mozilla-firefox/firefox/blob/893a7ba9f78f4680d50b1485c3b703bbfddda940/toolkit/mozapps/extensions/AddonManagerStartup.cpp#L204">Firefox</a><small>add-on startup data stored LZ4-compressed</small></div></div>
 </div>
 <div class="usedby-card">

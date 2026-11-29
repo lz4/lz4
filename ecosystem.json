@@ -493,9 +493,19 @@
           "summary": "romstage and verstage compressed with LZ4"
         },
         {
+          "name": "U-Boot",
+          "url": "https://github.com/u-boot/u-boot/blob/master/lib/lz4_wrapper.c",
+          "summary": "decompresses LZ4-compressed kernels and FIT images"
+        },
+        {
           "name": "GRUB",
           "url": "https://git.savannah.gnu.org/cgit/grub.git/tree/grub-core/fs/zfs/zfs.c?h=grub-2.14",
           "summary": "reads LZ4-compressed ZFS pools"
+        },
+        {
+          "name": "Emscripten",
+          "url": "https://emscripten.org/docs/tools_reference/settings_reference.html#lz4",
+          "summary": "LZ4-compressed file packages (-sLZ4) for WebAssembly"
         },
         {
           "name": "Firefox",
