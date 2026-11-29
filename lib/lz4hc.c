@@ -1762,8 +1762,21 @@ int LZ4_loadDictHC (LZ4_streamHC_t* LZ4_streamHCPtr,
     return dictSize;
 }
 
-void LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream, const LZ4_streamHC_t *dictionary_stream) {
-    working_stream->internal_donotuse.dictCtx = dictionary_stream != NULL ? &(dictionary_stream->internal_donotuse) : NULL;
+void LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream, const LZ4_streamHC_t *dictionary_stream)
+{
+    const LZ4HC_CCtx_internal* dictCtx = (dictionary_stream == NULL) ? NULL :
+        &(dictionary_stream->internal_donotuse);
+
+    /* A state without content (new, or reset since loading) is an empty dictionary, as in LZ4_attach_dictionary() :
+     * its tables don't match any buffer, so it's not attached */
+    if ((dictCtx != NULL) && (dictCtx->end == dictCtx->prefixStart)) {
+        dictCtx = NULL;
+    }
+    /* The dictionary replaces the stream history (see lz4hc.h) : drop it, as LZ4F_initStream() does */
+    if ((dictCtx != NULL) && (working_stream->internal_donotuse.prefixStart != NULL)) {
+        LZ4_resetStreamHC_fast(working_stream, working_stream->internal_donotuse.compressionLevel);
+    }
+    working_stream->internal_donotuse.dictCtx = dictCtx;
 }
 
 /* compression */
