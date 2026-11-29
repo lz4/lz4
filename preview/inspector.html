@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>LZ4 Block Format Inspector</title>
+    <meta name="description" content="Interactive byte-level inspector and dissector for the LZ4 block compression format. Runs 100% locally in the browser.">
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("lz4-theme");
+          if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
+          else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "dark";
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="stylesheet" href="css/site.css">
+    <style>
+      /* Inspector-specific styles (isolated from site.css) */
+      :root {
+        --tok-bg: #ebe5ff; --tok-fg: #4b2ca0;
+        --ext-bg: #f3e8ff; --ext-fg: #6b21a8;
+        --lit-bg: #eef2f6; --lit-fg: #24292f;
+        --off-bg: #fef0d9; --off-fg: #8f4700;
+        --mat-bg: #dcebff; --mat-fg: #0e4a9c;
+        --src-bg: #ddf4e6; --src-fg: #116329;
+      }
+      :root[data-theme="dark"] {
+        --tok-bg: rgba(163, 113, 247, 0.24); --tok-fg: #d2a8ff;
+        --ext-bg: rgba(163, 113, 247, 0.16); --ext-fg: #c297ff;
+        --lit-bg: #1f2630; --lit-fg: #d2dce6;
+        --off-bg: rgba(210, 153, 34, 0.24); --off-fg: #f0c25c;
+        --mat-bg: rgba(88, 166, 255, 0.24); --mat-fg: #8cc4ff;
+        --src-bg: rgba(46, 160, 67, 0.25); --src-fg: #6ee787;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --tok-bg: rgba(163, 113, 247, 0.24); --tok-fg: #d2a8ff;
+          --ext-bg: rgba(163, 113, 247, 0.16); --ext-fg: #c297ff;
+          --lit-bg: #1f2630; --lit-fg: #d2dce6;
+          --off-bg: rgba(210, 153, 34, 0.24); --off-fg: #f0c25c;
+          --mat-bg: rgba(88, 166, 255, 0.24); --mat-fg: #8cc4ff;
+          --src-bg: rgba(46, 160, 67, 0.25); --src-fg: #6ee787;
+        }
+      }
+
+      .insp-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 12px;
+        margin-bottom: 12px;
+      }
+      .insp-presets { display: flex; flex-wrap: wrap; gap: 4px; }
+      .insp-textarea {
+        width: 100%;
+        min-height: 92px;
+        padding: 10px 12px;
+        font-family: var(--font-mono);
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--border-strong);
+        border-radius: 3px;
+        resize: vertical;
+      }
+      .insp-summary {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 18px;
+        margin: 12px 0 18px;
+        padding: 8px 12px;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        font-variant-numeric: tabular-nums;
+        background: var(--surface-subtle);
+        border: 1px solid var(--border);
+        border-radius: 3px;
+      }
+      .insp-summary strong { color: var(--text); }
+      .insp-ok { color: var(--src-fg); }
+      .insp-err { color: var(--code-fg); }
+
+      .insp-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 20px;
+        margin-bottom: 20px;
+      }
+      @media (max-width: 900px) { .insp-grid { grid-template-columns: 1fr; } }
+      .insp-pane h3 {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 13.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--text-muted);
+        margin-bottom: 8px;
+      }
+      .insp-box {
+        padding: 10px 12px;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        line-height: 1.65;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 3px;
+        max-height: 290px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .insp-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        margin-bottom: 10px;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--text-muted);
+      }
+      .swatch {
+        display: inline-block;
+        padding: 0 5px;
+        border-radius: 2px;
+        font-weight: 600;
+      }
+      .sw-tok { background: var(--tok-bg); color: var(--tok-fg); }
+      .sw-ext { background: var(--ext-bg); color: var(--ext-fg); }
+      .sw-lit { background: var(--lit-bg); color: var(--lit-fg); }
+      .sw-off { background: var(--off-bg); color: var(--off-fg); }
+      .sw-mat { background: var(--mat-bg); color: var(--mat-fg); }
+      .sw-src { background: var(--src-bg); color: var(--src-fg); }
+
+      .in-ch { padding: 1px 0; border-radius: 2px; }
+      .in-ch.lit { background: transparent; }
+      .in-ch.mat { background: var(--mat-bg); color: var(--mat-fg); }
+      .in-ch.hl-src { background: var(--src-bg) !important; color: var(--src-fg) !important; outline: 1px dashed var(--src-fg); }
+      .in-ch.hl-dst { background: var(--mat-bg) !important; color: var(--mat-fg) !important; outline: 1px solid var(--accent); font-weight: 700; }
+      .in-ch.hl-lit { background: var(--lit-bg) !important; outline: 1px solid var(--border-strong); }
+
+      .hx {
+        display: inline-block;
+        padding: 0 3px;
+        margin: 1px 2px 1px 0;
+        border-radius: 2px;
+        cursor: pointer;
+      }
+      .hx.tok { background: var(--tok-bg); color: var(--tok-fg); font-weight: 600; }
+      .hx.lext, .hx.mext { background: var(--ext-bg); color: var(--ext-fg); }
+      .hx.lit { background: var(--lit-bg); color: var(--lit-fg); }
+      .hx.off { background: var(--off-bg); color: var(--off-fg); font-weight: 600; }
+      .hx.hl { outline: 1.5px solid var(--text); }
+
+      .seq-table { font-size: 13px; font-family: var(--font-mono); }
+      .seq-table tbody tr { cursor: pointer; }
+      .seq-table tbody tr:hover, .seq-table tbody tr.hl { background: var(--accent-soft); }
+      .seq-preview {
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--text-muted);
+      }
+      .seq-num { color: var(--text-faint); }
+    </style>
+  </head>
+  <body>
+    <svg style="display:none" aria-hidden="true">
+      <symbol id="ic-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+      <symbol id="ic-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    </svg>
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="./">LZ4</a>
+        <nav class="main-nav" aria-label="Breadcrumb">
+          <a href="./">&larr; Back to lz4.org</a>
+          <span class="nav-sep" aria-hidden="true"></span>
+          <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Block_format.md">Block format spec</a>
+        </nav>
+        <div class="header-actions">
+          <button type="button" class="icon-btn theme-btn" id="theme-toggle" aria-label="Toggle color theme" title="Toggle light/dark theme">
+            <svg class="icon-sun" aria-hidden="true"><use href="#ic-sun"/></svg>
+            <svg class="icon-moon" aria-hidden="true"><use href="#ic-moon"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="intro">
+        <div class="intro-head">
+          <h1>LZ4 Block Format Inspector</h1>
+          <span class="intro-links">100% client-side &middot; <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Block_format.md">specification</a></span>
+        </div>
+        <p class="intro-text">
+          Inspect how an LZ4 block encodes input into sequences of <code>[token, literal-length ext, literals, offset (LE16), match-length ext]</code>.
+          Hover or click any sequence or byte below to highlight its literals, match output, and back-reference source.
+        </p>
+      </section>
+
+      <section class="doc-section">
+        <div class="insp-controls">
+          <div class="btn-group" role="group" aria-label="Inspector mode">
+            <button type="button" class="btn btn-primary" data-mode="encode">Compress text</button>
+            <button type="button" class="btn" data-mode="decode">Dissect raw hex</button>
+          </div>
+          <div class="insp-presets" id="preset-bar">
+            <button type="button" class="eco-tab" data-preset="phrase">Repeated phrase</button>
+            <button type="button" class="eco-tab" data-preset="json">JSON log</button>
+            <button type="button" class="eco-tab" data-preset="rle">Overlap / RLE</button>
+            <button type="button" class="eco-tab" data-preset="http">HTTP headers</button>
+          </div>
+        </div>
+
+        <label class="sr-only" for="insp-input">Input data</label>
+        <textarea id="insp-input" class="insp-textarea" spellcheck="false"></textarea>
+
+        <div class="insp-summary" id="insp-summary"></div>
+
+        <div class="insp-legend">
+          <span><span class="swatch sw-tok">TT</span> token (high: lit, low: match&minus;4)</span>
+          <span><span class="swatch sw-ext">FF</span> length ext</span>
+          <span><span class="swatch sw-lit">LL</span> literals</span>
+          <span><span class="swatch sw-off">OO OO</span> offset (LE16)</span>
+          <span><span class="swatch sw-src">source</span> matched history</span>
+          <span><span class="swatch sw-mat">match</span> copied output</span>
+        </div>
+
+        <div class="insp-grid">
+          <div class="insp-pane">
+            <h3>Uncompressed bytes <span id="out-note" class="muted"></span></h3>
+            <div class="insp-box" id="pane-input"></div>
+          </div>
+          <div class="insp-pane">
+            <h3>
+              Compressed LZ4 block (hex)
+              <button type="button" class="copy-btn" id="copy-hex">copy hex</button>
+            </h3>
+            <div class="insp-box" id="pane-hex"></div>
+          </div>
+        </div>
+
+        <div class="insp-pane">
+          <h3>Sequences <span class="muted">(click a row to pin highlight)</span></h3>
+          <div class="table-scroll">
+            <table class="table seq-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Token</th>
+                  <th>Literals</th>
+                  <th>Offset</th>
+                  <th>Match</th>
+                  <th>Wire</th>
+                  <th>Preview</th>
+                </tr>
+              </thead>
+              <tbody id="pane-seq"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+    (function () {
+      /* Theme toggle */
+      var root = document.documentElement;
+      var themeBtn = document.getElementById("theme-toggle");
+      if (themeBtn) {
+        themeBtn.addEventListener("click", function () {
+          var next = root.dataset.theme === "dark" ? "light" : "dark";
+          root.dataset.theme = next;
+          try { localStorage.setItem("lz4-theme", next); } catch (e) {}
+        });
+      }
+
+      /* ===== Spec-compliant LZ4 Block encoder, safe decoder, and dissector =====
+       * Reference: doc/lz4_Block_format.md
+       * Constants: MINMATCH = 4, MFLIMIT = 12, LASTLITERALS = 5, MAX_DISTANCE = 65535. */
+      var MINMATCH = 4, MFLIMIT = 12, LASTLITERALS = 5, MAX_DIST = 65535;
+      var HASH_BITS = 12, HASH_SIZE = 1 << HASH_BITS;
+
+      function hash4(buf, pos) {
+        var v = (buf[pos] | (buf[pos + 1] << 8) | (buf[pos + 2] << 16) | (buf[pos + 3] << 24)) >>> 0;
+        return (Math.imul(v, 2654435761) >>> (32 - HASH_BITS));
+      }
+
+      function encodeBlock(src) {
+        var n = src.length;
+        if (n === 0) return new Uint8Array(0);
+        var out = [];
+        var emitExt = function (val) {
+          while (val >= 255) { out.push(255); val -= 255; }
+          out.push(val);
+        };
+        var emitLastLiterals = function (anchor) {
+          var litLen = n - anchor;
+          var tok = (litLen >= 15 ? 15 : litLen) << 4;
+          out.push(tok);
+          if (litLen >= 15) emitExt(litLen - 15);
+          for (var i = anchor; i < n; i++) out.push(src[i]);
+        };
+
+        if (n < MFLIMIT + 1) {
+          emitLastLiterals(0);
+          return new Uint8Array(out);
+        }
+
+        var table = new Int32Array(HASH_SIZE);
+        table.fill(-1);
+        var ip = 0, anchor = 0;
+        var mfLimit = n - MFLIMIT;
+        var matchLimit = n - LASTLITERALS;
+
+        table[hash4(src, 0)] = 0;
+        ip = 1;
+
+        while (ip <= mfLimit) {
+          var ref = -1;
+          var h = hash4(src, ip);
+          ref = table[h];
+          table[h] = ip;
+
+          if (ref >= 0 && (ip - ref) <= MAX_DIST &&
+              src[ref] === src[ip] && src[ref + 1] === src[ip + 1] &&
+              src[ref + 2] === src[ip + 2] && src[ref + 3] === src[ip + 3]) {
+            var litLen = ip - anchor;
+            var offset = ip - ref;
+            ip += MINMATCH;
+            var mRef = ref + MINMATCH;
+            while (ip < matchLimit && src[ip] === src[mRef]) { ip++; mRef++; }
+            var matchLen = (ip - (anchor + litLen)) - MINMATCH;
+
+            var tok = ((litLen >= 15 ? 15 : litLen) << 4) | (matchLen >= 15 ? 15 : matchLen);
+            out.push(tok);
+            if (litLen >= 15) emitExt(litLen - 15);
+            for (var k = anchor; k < anchor + litLen; k++) out.push(src[k]);
+            out.push(offset & 0xff, (offset >> 8) & 0xff);
+            if (matchLen >= 15) emitExt(matchLen - 15);
+
+            anchor = ip;
+            if (ip <= mfLimit) {
+              table[hash4(src, ip - 2)] = ip - 2;
+            }
+          } else {
+            ip++;
+          }
+        }
+
+        emitLastLiterals(anchor);
+        return new Uint8Array(out);
+      }
+
+      /* Safe dissector + decoder: parses compressed block into sequences & decoded bytes */
+      function dissectBlock(blk) {
+        var sequences = [];
+        var wireBytes = []; /* { byte, kind, seqIdx } */
+        var decoded = [];
+        var srcLen = blk.length;
+        var ip = 0;
+        var MAX_OUT = 256 * 1024;
+
+        while (ip < srcLen) {
+          var seqIdx = sequences.length;
+          var wireStart = ip;
+          var token = blk[ip++];
+          wireBytes.push({ b: token, k: "tok", s: seqIdx });
+
+          var litLen = token >> 4;
+          if (litLen === 15) {
+            var add;
+            do {
+              if (ip >= srcLen) throw new Error("Truncated literal length at byte " + ip);
+              add = blk[ip++];
+              wireBytes.push({ b: add, k: "lext", s: seqIdx });
+              litLen += add;
+            } while (add === 255);
+          }
+
+          if (ip + litLen > srcLen) throw new Error("Truncated literals (" + litLen + " bytes needed) at byte " + ip);
+          var litOutStart = decoded.length;
+          for (var i = 0; i < litLen; i++) {
+            var b = blk[ip++];
+            wireBytes.push({ b: b, k: "lit", s: seqIdx });
+            decoded.push(b);
+          }
+
+          /* End of block: last sequence has no offset/match */
+          if (ip === srcLen) {
+            sequences.push({
+              index: seqIdx, token: token,
+              litLen: litLen, litStart: litOutStart,
+              offset: 0, matchLen: 0, matchStart: decoded.length, srcStart: -1,
+              wireBytes: ip - wireStart
+            });
+            break;
+          }
+
+          if (ip + 2 > srcLen) throw new Error("Truncated offset at byte " + ip);
+          var oLo = blk[ip++], oHi = blk[ip++];
+          wireBytes.push({ b: oLo, k: "off", s: seqIdx });
+          wireBytes.push({ b: oHi, k: "off", s: seqIdx });
+          var offset = oLo | (oHi << 8);
+          if (offset === 0) throw new Error("Invalid offset 0 in sequence #" + seqIdx);
+          if (offset > decoded.length) throw new Error("Offset " + offset + " exceeds decoded length " + decoded.length + " in sequence #" + seqIdx);
+
+          var matchLen = (token & 0x0f) + MINMATCH;
+          if ((token & 0x0f) === 15) {
+            var mAdd;
+            do {
+              if (ip >= srcLen) throw new Error("Truncated match length at byte " + ip);
+              mAdd = blk[ip++];
+              wireBytes.push({ b: mAdd, k: "mext", s: seqIdx });
+              matchLen += mAdd;
+            } while (mAdd === 255);
+          }
+
+          if (decoded.length + matchLen > MAX_OUT) throw new Error("Decoded output exceeds inspector limit (" + MAX_OUT + " bytes)");
+          var matchOutStart = decoded.length;
+          var srcStart = decoded.length - offset;
+          for (var j = 0; j < matchLen; j++) {
+            decoded.push(decoded[srcStart + j]);
+          }
+
+          sequences.push({
+            index: seqIdx, token: token,
+            litLen: litLen, litStart: litOutStart,
+            offset: offset, matchLen: matchLen, matchStart: matchOutStart, srcStart: srcStart,
+            wireBytes: ip - wireStart
+          });
+        }
+
+        return { sequences: sequences, wireBytes: wireBytes, decoded: new Uint8Array(decoded) };
+      }
+
+      /* ===== UI ===== */
+      var PRESETS = {
+        phrase: "LZ4 is fast. LZ4 is very fast. LZ4 decompression is even faster than LZ4 compression!",
+        json: '{"ts":"2026-11-28T10:00:01Z","level":"info","service":"ingest","codec":"lz4","bytes":4096}\n' +
+              '{"ts":"2026-11-28T10:00:02Z","level":"info","service":"ingest","codec":"lz4","bytes":8192}\n' +
+              '{"ts":"2026-11-28T10:00:03Z","level":"info","service":"ingest","codec":"lz4","bytes":4096}',
+        rle: "A".repeat(48) + "0123".repeat(16) + "END!!",
+        http: "GET /results/index.csv HTTP/1.1\r\nHost: lz4.org\r\nAccept-Encoding: gzip, lz4\r\n\r\n" +
+              "GET /results/lzbench/index.csv HTTP/1.1\r\nHost: lz4.org\r\nAccept-Encoding: gzip, lz4\r\n\r\n"
+      };
+
+      var inputEl = document.getElementById("insp-input");
+      var summaryEl = document.getElementById("insp-summary");
+      var paneInput = document.getElementById("pane-input");
+      var paneHex = document.getElementById("pane-hex");
+      var paneSeq = document.getElementById("pane-seq");
+      var outNote = document.getElementById("out-note");
+      var presetBar = document.getElementById("preset-bar");
+      var copyHexBtn = document.getElementById("copy-hex");
+      var modeBtns = Array.prototype.slice.call(document.querySelectorAll("[data-mode]"));
+
+      var mode = "encode";
+      var pinnedSeq = -1;
+      var currentState = null;
+      var currentHex = "";
+      var enc = new TextEncoder();
+
+      function hex2(b) { return (b < 16 ? "0" : "") + b.toString(16); }
+      function fmtChar(b) {
+        if (b === 10) return "\u21b5\n";
+        if (b === 13) return "\u240d";
+        if (b === 9) return "\u21e5";
+        if (b >= 32 && b <= 126) return String.fromCharCode(b);
+        return "\\x" + hex2(b);
+      }
+      function fmtPreview(bytes, start, len) {
+        var s = "", lim = Math.min(len, 24);
+        for (var i = 0; i < lim; i++) {
+          var b = bytes[start + i];
+          s += (b >= 32 && b <= 126) ? String.fromCharCode(b) : (b === 10 ? "\\n" : b === 13 ? "\\r" : "\\x" + hex2(b));
+        }
+        return len > lim ? s + "\u2026" : s;
+      }
+      function parseHex(str) {
+        var clean = str.replace(/[^0-9a-fA-F]/g, "");
+        if (clean.length % 2 !== 0) throw new Error("Hex string has an odd number of nibbles");
+        var arr = new Uint8Array(clean.length / 2);
+        for (var i = 0; i < arr.length; i++) arr[i] = parseInt(clean.substr(i * 2, 2), 16);
+        return arr;
+      }
+
+      var inputSpans = [], hexSpans = [], seqRows = [];
+
+      function highlight(seqIdx) {
+        if (!currentState) return;
+        inputSpans.forEach(function (sp) { sp.classList.remove("hl-src", "hl-dst", "hl-lit"); });
+        hexSpans.forEach(function (sp) { sp.classList.toggle("hl", seqIdx >= 0 && Number(sp.dataset.s) === seqIdx); });
+        seqRows.forEach(function (tr) { tr.classList.toggle("hl", seqIdx >= 0 && Number(tr.dataset.s) === seqIdx); });
+        if (seqIdx < 0 || seqIdx >= currentState.sequences.length) return;
+        var seq = currentState.sequences[seqIdx];
+        for (var i = seq.litStart; i < seq.litStart + seq.litLen && i < inputSpans.length; i++) {
+          inputSpans[i].classList.add("hl-lit");
+        }
+        if (seq.matchLen > 0) {
+          for (var j = seq.srcStart; j < seq.srcStart + seq.matchLen && j < inputSpans.length; j++) {
+            inputSpans[j].classList.add("hl-src");
+          }
+          for (var k = seq.matchStart; k < seq.matchStart + seq.matchLen && k < inputSpans.length; k++) {
+            inputSpans[k].classList.add("hl-dst");
+          }
+        }
+      }
+
+      function render() {
+        pinnedSeq = -1;
+        paneInput.innerHTML = "";
+        paneHex.innerHTML = "";
+        paneSeq.innerHTML = "";
+        inputSpans = []; hexSpans = []; seqRows = [];
+        currentState = null; currentHex = "";
+
+        var blk, origBytes = null;
+        try {
+          if (mode === "encode") {
+            origBytes = enc.encode(inputEl.value);
+            blk = encodeBlock(origBytes);
+          } else {
+            blk = parseHex(inputEl.value);
+          }
+          currentState = dissectBlock(blk);
+        } catch (err) {
+          summaryEl.innerHTML = '<span class="insp-err">Error: ' + err.message.replace(/</g, "&lt;") + "</span>";
+          return;
+        }
+
+        var dec = currentState.decoded;
+        var roundtripOk = true;
+        if (origBytes) {
+          if (dec.length !== origBytes.length) roundtripOk = false;
+          else for (var r = 0; r < dec.length; r++) if (dec[r] !== origBytes[r]) { roundtripOk = false; break; }
+        }
+
+        var ratio = blk.length ? (dec.length / blk.length).toFixed(2) : "—";
+        var delta = dec.length ? (((blk.length - dec.length) / dec.length) * 100).toFixed(1) : "0.0";
+        var sign = Number(delta) > 0 ? "+" : "";
+        summaryEl.innerHTML =
+          "<span>Uncompressed: <strong>" + dec.length + " B</strong></span>" +
+          "<span>LZ4 block: <strong>" + blk.length + " B</strong> (" + ratio + "&times;, " + sign + delta + "%)</span>" +
+          "<span>Sequences: <strong>" + currentState.sequences.length + "</strong></span>" +
+          (origBytes ? '<span class="' + (roundtripOk ? "insp-ok" : "insp-err") + '">' + (roundtripOk ? "round-trip OK" : "round-trip MISMATCH") + "</span>" : "");
+
+        currentHex = Array.prototype.map.call(blk, hex2).join(" ");
+
+        /* Render uncompressed byte spans (capped at 4096 bytes for snappy DOM) */
+        var LIMIT = 4096;
+        outNote.textContent = dec.length > LIMIT ? "(showing first " + LIMIT + " of " + dec.length + " bytes)" : "";
+        var byteKind = new Uint8Array(Math.min(dec.length, LIMIT)); /* 0 = lit, 1 = mat */
+        var byteSeq = new Int32Array(Math.min(dec.length, LIMIT));
+        byteSeq.fill(-1);
+        currentState.sequences.forEach(function (sq) {
+          for (var a = sq.litStart; a < sq.litStart + sq.litLen && a < byteKind.length; a++) { byteKind[a] = 0; byteSeq[a] = sq.index; }
+          for (var b = sq.matchStart; b < sq.matchStart + sq.matchLen && b < byteKind.length; b++) { byteKind[b] = 1; byteSeq[b] = sq.index; }
+        });
+        var inFrag = document.createDocumentFragment();
+        for (var i = 0; i < byteKind.length; i++) {
+          var sp = document.createElement("span");
+          sp.className = "in-ch " + (byteKind[i] ? "mat" : "lit");
+          sp.dataset.s = byteSeq[i];
+          sp.textContent = fmtChar(dec[i]);
+          inFrag.appendChild(sp);
+          inputSpans.push(sp);
+        }
+        paneInput.appendChild(inFrag);
+
+        /* Render wire hex bytes */
+        var hexFrag = document.createDocumentFragment();
+        var wLim = Math.min(currentState.wireBytes.length, LIMIT);
+        for (var w = 0; w < wLim; w++) {
+          var wb = currentState.wireBytes[w];
+          var hs = document.createElement("span");
+          hs.className = "hx " + wb.k;
+          hs.dataset.s = wb.s;
+          hs.textContent = hex2(wb.b);
+          hexFrag.appendChild(hs);
+          hexSpans.push(hs);
+        }
+        paneHex.appendChild(hexFrag);
+
+        /* Render sequence rows */
+        var rowFrag = document.createDocumentFragment();
+        currentState.sequences.forEach(function (sq) {
+          var tr = document.createElement("tr");
+          tr.dataset.s = sq.index;
+          var hi = sq.token >> 4, lo = sq.token & 0x0f;
+          var matchCell = sq.matchLen ? (sq.matchLen + " B" + (sq.offset < sq.matchLen ? " (overlap)" : "")) : "&mdash;";
+          var offCell = sq.offset ? ("&minus;" + sq.offset) : "&mdash;";
+          var prev = sq.matchLen
+            ? fmtPreview(dec, sq.matchStart, sq.matchLen)
+            : fmtPreview(dec, sq.litStart, sq.litLen);
+          tr.innerHTML =
+            '<td class="seq-num">' + sq.index + "</td>" +
+            '<td><span class="swatch sw-tok">0x' + hex2(sq.token) + "</span> <span class=\"muted\">(" + hi + "," + lo + ")</span></td>" +
+            "<td>" + sq.litLen + " B</td>" +
+            "<td>" + offCell + "</td>" +
+            "<td>" + matchCell + "</td>" +
+            "<td>" + sq.wireBytes + " B</td>" +
+            '<td class="seq-preview"></td>';
+          tr.lastChild.textContent = prev;
+          rowFrag.appendChild(tr);
+          seqRows.push(tr);
+        });
+        paneSeq.appendChild(rowFrag);
+      }
+
+      /* Interactive hover & pin */
+      function bindHover(container, selector) {
+        container.addEventListener("mouseover", function (e) {
+          if (pinnedSeq >= 0) return;
+          var t = e.target.closest(selector);
+          if (t && t.dataset.s !== undefined) highlight(Number(t.dataset.s));
+        });
+        container.addEventListener("mouseleave", function () {
+          if (pinnedSeq < 0) highlight(-1);
+        });
+        container.addEventListener("click", function (e) {
+          var t = e.target.closest(selector);
+          if (!t || t.dataset.s === undefined) return;
+          var idx = Number(t.dataset.s);
+          pinnedSeq = (pinnedSeq === idx) ? -1 : idx;
+          highlight(pinnedSeq);
+        });
+      }
+      bindHover(paneInput, ".in-ch");
+      bindHover(paneHex, ".hx");
+      bindHover(paneSeq, "tr");
+
+      modeBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var next = btn.getAttribute("data-mode");
+          if (next === mode) return;
+          if (next === "decode" && currentHex) inputEl.value = currentHex;
+          else if (next === "encode") inputEl.value = PRESETS.phrase;
+          mode = next;
+          modeBtns.forEach(function (b) { b.classList.toggle("btn-primary", b === btn); });
+          presetBar.hidden = (mode !== "encode");
+          render();
+        });
+      });
+
+      presetBar.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-preset]");
+        if (!btn) return;
+        inputEl.value = PRESETS[btn.getAttribute("data-preset")] || "";
+        render();
+      });
+
+      inputEl.addEventListener("input", render);
+
+      copyHexBtn.addEventListener("click", function () {
+        if (!currentHex || !navigator.clipboard) return;
+        navigator.clipboard.writeText(currentHex).then(function () {
+          copyHexBtn.textContent = "copied";
+          copyHexBtn.classList.add("copied");
+          setTimeout(function () { copyHexBtn.textContent = "copy hex"; copyHexBtn.classList.remove("copied"); }, 1200);
+        }).catch(function () {});
+      });
+
+      /* Initial load */
+      inputEl.value = PRESETS.phrase;
+      render();
+    })();
+    </script>
+  </body>
+</html>
