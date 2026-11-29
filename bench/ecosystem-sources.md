@@ -118,3 +118,10 @@ Verdict : S = strong (official doc/code, active), W = weak, D = discontinued/dor
 | Suricata | Network | S | https://docs.suricata.io/en/latest/configuration/suricata-yaml.html#packet-log-pcap-log | pcap-log : "The pcap files can be compressed before being written to disk by setting the compression option to lz4" | lz4-level 0-16, lz4-checksum |
 | Wireshark | Network | S | https://www.wireshark.org/docs/relnotes/wireshark-4.4.0.html#_new_and_updated_features | "Capture files can be saved with LZ4 compression" ; fast random access with independent blocks (default) | tshark, editcap, mergecap, text2pcap --compress lz4 |
 | Arkime | Network | X | https://arkime.com/settings | simpleCompression : none, gzip, zstd | no lz4 |
+
+## Video games (checked 2026-11-28)
+
+| Entry | Cat. | V | Source | Evidence | Notes |
+|---|---|---|---|---|---|
+| PlayStation 4 | Games | S | https://www.playstation.com/en-us/oss/ps4/lz4-library/ | "LZ4 Library" open-source software notice for PS4 | linked from doc.dl.playstation.net/doc/ps4-oss/ |
+| Minecraft | Games | S | https://www.minecraft.net/en-us/article/minecraft-java-edition-1-20-5 | "lz4 uses LZ4 algorithm, which requires less CPU time to compress and decompress" | Java Edition 1.20.5 region-file compression option |

@@ -498,9 +498,25 @@
           "summary": "reads LZ4-compressed ZFS pools"
         },
         {
+          "name": "Firefox",
+          "url": "https://github.com/mozilla-firefox/firefox/blob/893a7ba9f78f4680d50b1485c3b703bbfddda940/toolkit/mozapps/extensions/AddonManagerStartup.cpp#L204",
+          "summary": "add-on startup data stored LZ4-compressed"
+        }
+      ]
+    },
+    {
+      "category": "Video games",
+      "why": "Fast asset loading and smaller installs.",
+      "entries": [
+        {
           "name": "Unity",
           "url": "https://docs.unity3d.com/Manual/assetbundles-compression-format.html",
           "summary": "caches AssetBundles in LZ4"
+        },
+        {
+          "name": "CRYENGINE",
+          "url": "https://www.cryengine.com/docs/static/engines/cryengine-5/categories/47316993/pages/87884191",
+          "summary": "LZ4 in the engine third-party notices"
         },
         {
           "name": "Nintendo Switch",
@@ -508,14 +524,19 @@
           "summary": "LZ4 in the system software notices"
         },
         {
+          "name": "PlayStation 4",
+          "url": "https://www.playstation.com/en-us/oss/ps4/lz4-library/",
+          "summary": "LZ4 in the system open-source notices"
+        },
+        {
+          "name": "Minecraft",
+          "url": "https://www.minecraft.net/en-us/article/minecraft-java-edition-1-20-5",
+          "summary": "optional lz4 region-file compression (Java Edition, since 1.20.5)"
+        },
+        {
           "name": "Hitman 3",
           "url": "https://www.pcgamer.com/how-hitman-3s-devs-shrank-the-entire-trilogys-install-size-by-over-80gb/",
           "summary": "“almost everything in the game runs through” LZ4"
-        },
-        {
-          "name": "Firefox",
-          "url": "https://github.com/mozilla-firefox/firefox/blob/893a7ba9f78f4680d50b1485c3b703bbfddda940/toolkit/mozapps/extensions/AddonManagerStartup.cpp#L204",
-          "summary": "add-on startup data stored LZ4-compressed"
         }
       ]
     },
