@@ -34,6 +34,7 @@
           <a href="#benchmarks">Benchmarks</a>
           <a href="#pipelines">Pipelines</a>
           <a href="#formats">Formats</a>
+          <a href="inspector.html">Inspector</a>
           <a href="#ecosystem">Ecosystem</a>
           <a href="#decoders">Decoders</a>
           <a href="#references">Used by</a>
@@ -69,6 +70,7 @@
             <a href="https://github.com/lz4/lz4">Source (GitHub)</a> &middot;
             <a href="https://github.com/lz4/lz4/releases/latest">Latest release</a> &middot;
             <a href="https://github.com/lz4/lz4/tree/release/examples">C examples</a> &middot;
+            <a href="inspector.html">Block inspector</a> &middot;
             <a href="https://github.com/lz4/lz4/blob/release/lib/LICENSE">BSD-2-Clause</a> &middot;
             <a href="../llms.txt"><code>llms.txt</code></a>
           </span>
@@ -193,8 +195,7 @@ lz4 -d -c &gt; /dev/null</pre>
                 <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Block_format.md">specification</a> &middot;
                 <a href="https://github.com/lz4/lz4/blob/release/lib/lz4.h"><code>lz4.h</code></a> &middot;
                 <a href="https://github.com/lz4/lz4/blob/release/examples/simple_buffer.c"><code>simple_buffer.c</code></a> &middot;
-                <a href="https://github.com/lz4/lz4/blob/release/examples/streaming_api_basics.md">streaming basics</a> &middot;
-                <a href="inspector.html">interactive block inspector</a>
+                <a href="https://github.com/lz4/lz4/blob/release/examples/streaming_api_basics.md">streaming basics</a>
               </span>
             </dd>
           </div>
@@ -207,6 +208,16 @@ lz4 -d -c &gt; /dev/null</pre>
                 <a href="https://github.com/lz4/lz4/blob/release/lib/lz4hc.h"><code>lz4hc.h</code></a> &middot;
                 <a href="https://github.com/lz4/lz4/blob/release/examples/streamingHC_ringBuffer.c"><code>streamingHC_ringBuffer.c</code></a> &middot;
                 <a href="https://github.com/lz4/lz4/tree/release/doc">all docs</a>
+              </span>
+            </dd>
+          </div>
+          <div class="format-row">
+            <dt>Block inspector</dt>
+            <dd>
+              Interactive browser tool to explore LZ4 compression byte by byte: encode text or dissect raw hex into sequences
+              (<code>token</code>, literals, 16-bit offset, match copy), with synchronized highlighting of back-references and overlapping RLE matches.
+              <span class="format-refs">
+                <a href="inspector.html">Open LZ4 Block Format Inspector &rarr;</a>
               </span>
             </dd>
           </div>

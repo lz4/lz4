@@ -267,6 +267,34 @@
           </div>
         </div>
       </section>
+
+      <section class="doc-section" aria-labelledby="anatomy">
+        <h2 id="anatomy">Anatomy of an LZ4 sequence</h2>
+        <p class="section-lead">
+          An LZ4 block is a flat series of sequences. Every sequence copies a run of uncompressed <strong>literals</strong>,
+          then repeats an earlier slice of already-decoded output (a <strong>match</strong>):
+        </p>
+<pre>[ Token (1 B) ] [ lit_len ext (0..N B) ] [ Literals (lit_len B) ] [ Offset (2 B, LE) ] [ match_len ext (0..N B) ]
+  hi 4b | lo 4b    if hi == 15              copied verbatim           1..65535 back        if lo == 15</pre>
+        <dl class="format-list">
+          <div class="format-row">
+            <dt>Token byte</dt>
+            <dd>Split into two 4-bit fields: the high nibble gives the literal length (<code>0..15</code>), and the low nibble encodes <code>match_length &minus; 4</code> (<code>0..15</code>), because the minimum match length is 4 bytes (<code>MINMATCH = 4</code>).</dd>
+          </div>
+          <div class="format-row">
+            <dt>Extended lengths</dt>
+            <dd>When either nibble equals <code>15</code>, additional bytes are added until a byte strictly smaller than <code>255</code> is read. For example, <code>15 + 255 + 12 = 282</code>.</dd>
+          </div>
+          <div class="format-row">
+            <dt>Back-reference &amp; RLE</dt>
+            <dd>The 16-bit little-endian <code>offset</code> points backward into already-decoded bytes (<code>1..65535</code>; <code>0</code> is invalid). When <code>offset &lt; match_length</code>, copying proceeds byte by byte as newly written bytes become part of the source — giving run-length encoding for free (try the <em>Overlap / RLE</em> preset above).</dd>
+          </div>
+          <div class="format-row">
+            <dt>End of block</dt>
+            <dd>The final sequence contains only literals (no offset or match), and the last 5 bytes of a conformant block are always literals. See <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Block_format.md"><code>lz4_Block_format.md</code></a> for the complete specification.</dd>
+          </div>
+        </dl>
+      </section>
     </main>
 
     <script>
