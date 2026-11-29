@@ -135,10 +135,10 @@
       case "diamond":       attrs = { d: "M" + x + "," + (y - s * 1.1) + "l" + s * 1.1 + "," + s * 1.1 + "l" + -s * 1.1 + "," + s * 1.1 + "l" + -s * 1.1 + "," + -s * 1.1 + "z" }; break;
       case "triangle":      attrs = { d: "M" + x + "," + (y - s * 1.1) + "l" + s * 1.1 + "," + s * 1.9 + "h" + -s * 2.2 + "z" }; break;
       case "triangle-down": attrs = { d: "M" + x + "," + (y + s * 1.1) + "l" + s * 1.1 + "," + -s * 1.9 + "h" + -s * 2.2 + "z" }; break;
-      default:              return el("circle", { cx: x, cy: y, r: s, fill: shape === "circle-open" ? "#fff" : color, stroke: shape === "circle-open" ? color : "#fff",
+      default:              return el("circle", { cx: x, cy: y, r: s, fill: shape === "circle-open" ? "var(--surface, #fff)" : color, stroke: shape === "circle-open" ? color : "var(--surface, #fff)",
                                                   "stroke-width": shape === "circle-open" ? 1.5 : 1 }, parent);
     }
-    attrs.fill = color; attrs.stroke = "#fff"; attrs["stroke-width"] = 1;
+    attrs.fill = color; attrs.stroke = "var(--surface, #fff)"; attrs["stroke-width"] = 1;
     return el("path", attrs, parent);
   };
 
@@ -413,7 +413,7 @@
       text(grid, x(v), height - m.bottom + 16, v === 0 ? "0" : formatSpeed(v, true), { "class": "chart-tick", "text-anchor": "middle" });
     });
     rows.forEach(function (p, i) {
-      var top = m.top + i * (barH + gap), color = p.compressor === "no compression" ? "#c3c2b7" : /^lz4/.test(p.compressor) ? "#2a78d6" : "#a9bfe6";
+      var top = m.top + i * (barH + gap), color = p.compressor === "no compression" ? "var(--bar-ref, #c3c2b7)" : /^lz4/.test(p.compressor) ? "var(--bar-lz4, #2a78d6)" : "var(--bar-other, #a9bfe6)";
       labels[i].setAttribute("x", left - 8); labels[i].setAttribute("y", top + barH / 2 + 4);
       var bar = el("rect", { x: left, y: top, width: Math.max(1, x(p.speed) - left), height: barH, rx: 3, fill: color }, svg);
       el("title", {}, bar).textContent = p.compressor + ": " + formatSpeed(p.speed);
