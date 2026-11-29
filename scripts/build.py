@@ -158,14 +158,12 @@ def build_llms_txt(data, benchmarks):
     add(f"- [Security policy]({RAW_BASE}/SECURITY.md): Reporting security issues")
     add("")
 
-    # Benchmarks summary pulled directly from results/
     lz_runs = benchmarks.get("lzbench", [])
     pl_runs = benchmarks.get("pipeline", [])
     if lz_runs or pl_runs:
         add("## Measured benchmarks (single-thread in-memory and pipelines)")
         add("")
         if lz_runs:
-            # Prefer the most recent lzbench run by date
             latest = sorted(lz_runs, key=lambda r: r["date"], reverse=True)[0]
             env = latest["env"]
             by_name = {r["name"]: r for r in latest["rows"]}
@@ -210,114 +208,149 @@ def build_llms_txt(data, benchmarks):
         add(f"- **{item['lang']}** — [{item['name']}]({item['url']}){meta_str} by {item['author']}{install_str}")
     add("")
 
-    add("## Machine-readable catalog")
+    add("## Machine-readable catalog and tools")
     add("")
     add("- [Full ecosystem JSON](https://lz4.org/ecosystem.json): Interoperable ports/bindings, compatible CLIs, custom block implementations, compact assembly/tiny decoders, and notable production users.")
+    add("- [LZ4 Block Format Inspector](https://lz4.org/inspector.html): Interactive client-side encoder, hex dissector, and teaching reference for the LZ4 block wire format.")
     add("")
 
     return "\n".join(lines)
 
 
+def kind_text(kind, note=""):
+    if kind == "port":
+        return "port"
+    if kind == "binding":
+        return f"C binding ({esc(note)})" if note else "C binding"
+    if kind == "hybrid":
+        return esc(note) if note else "hybrid"
+    return esc(note) if note else "&mdash;"
+
+
 def render_ecosystem_html(data):
-    """Render the four ecosystem tables (preserved clean semantic HTML)."""
+    """Render the ecosystem tables and compact decoders in a flat technical-reference style."""
     out = []
     add = out.append
 
+    # Quiet single-line filter bar
+    add('<div class="eco-bar" data-eco-toolbar>')
+    add('  <label class="sr-only" for="eco-search">Filter ecosystem</label>')
+    add('  <input id="eco-search" class="eco-search" type="search" placeholder="Filter by language, library, author, CPU&hellip;" autocomplete="off">')
+    add('  <div class="eco-tabs" role="group" aria-label="Filter by category">')
+    add('    <button type="button" class="eco-tab active" data-eco-cat="all" aria-pressed="true">All</button>')
+    add('    <button type="button" class="eco-tab" data-eco-cat="interoperable" aria-pressed="false">Interoperable</button>')
+    add('    <button type="button" class="eco-tab" data-eco-cat="clis" aria-pressed="false">CLIs</button>')
+    add('    <button type="button" class="eco-tab" data-eco-cat="custom" aria-pressed="false">Block / custom</button>')
+    add('    <button type="button" class="eco-tab" data-eco-cat="decoders" aria-pressed="false">Compact decoders</button>')
+    add("  </div>")
+    add('  <span class="eco-count" id="eco-count" aria-live="polite"></span>')
+    add("</div>")
+    add('<p id="eco-empty" class="eco-empty" hidden>No matching entries.</p>')
+
     # 1. Interoperable ports and bindings
-    add('<h2 id="interoperable-lz4">Interoperable LZ4 ports and bindings</h2>')
+    add('<div class="eco-group" data-eco-group="interoperable">')
+    add('<h3 id="interoperable-lz4">Interoperable ports and bindings</h3>')
     add(
-        '<p>The following versions are provided for languages beyond the C reference version.\n'
-        f'They are in conformance with the LZ4 <a href="{GH_BASE}/doc/lz4_Block_format.md">block</a> '
-        f'and <a href="{GH_BASE}/doc/lz4_Frame_format.md">frame</a> specifications, and are therefore interoperable.</p>'
+        '<p class="eco-group-desc">Conform to both the LZ4 '
+        f'<a href="{GH_BASE}/doc/lz4_Block_format.md">block</a> and '
+        f'<a href="{GH_BASE}/doc/lz4_Frame_format.md">frame</a> specifications; interoperable with the <code>lz4</code> CLI.</p>'
     )
-    add('<table class="table table-striped table-bordered">')
-    add("<thead>")
-    add("<tr><th>Language</th><th>Author</th><th>URL</th></tr>")
-    add("</thead>")
+    add('<div class="table-scroll">')
+    add('<table class="table eco-table">')
+    add("<thead><tr><th>Language</th><th>Project</th><th>Type</th><th>Install</th><th>Author</th></tr></thead>")
     add("<tbody>")
     for item in data["interoperable"]:
-        qual = []
-        if item.get("note"):
-            qual.append(item["note"])
-        elif item.get("kind") in ("port", "binding"):
-            qual.append(item["kind"])
-        qual_html = f" ({esc(', '.join(qual))})" if qual else ""
         url = esc(item["url"])
+        kind = item.get("kind", "")
+        note = item.get("note", "")
+        install = item.get("install", "")
+        search = " ".join([item["lang"], item["name"], kind, note, item["author"], install]).lower()
+        if install:
+            install_html = (
+                f'<span class="install-cmd"><code>{esc(install)}</code>'
+                f'<button type="button" class="copy-btn" data-copy="{esc(install)}" aria-label="Copy install command">copy</button></span>'
+            )
+        else:
+            install_html = '<span class="muted">&mdash;</span>'
         add(
-            f'<tr><td><strong>{esc(item["lang"])}</strong>{qual_html}</td>'
-            f'<td>{esc(item["author"])}</td>'
-            f'<td><a href="{url}">{url}</a></td></tr>'
+            f'<tr data-eco-item data-cat="interoperable" data-search="{esc(search)}">'
+            f'<td class="eco-lang"><strong>{esc(item["lang"])}</strong></td>'
+            f'<td class="eco-proj"><a href="{url}">{esc(item["name"])}</a></td>'
+            f'<td class="eco-type">{kind_text(kind, note)}</td>'
+            f'<td class="eco-install">{install_html}</td>'
+            f'<td class="eco-author">{esc(item["author"])}</td>'
+            "</tr>"
         )
-    add("</tbody>")
-    add("</table>")
+    add("</tbody></table></div></div>")
 
     # 2. Compatible CLI versions
-    add('<h2 id="lz4-clis">Compatible CLI versions</h2>')
-    add("<p>Here are a few compatible alternatives to the lz4 command line utility:</p>")
-    add('<table class="table table-striped table-bordered">')
-    add("<thead>")
-    add("<tr><th>Name</th><th>Author</th><th>URL</th></tr>")
-    add("</thead>")
+    add('<div class="eco-group" data-eco-group="clis">')
+    add('<h3 id="lz4-clis">Compatible CLI versions</h3>')
+    add('<p class="eco-group-desc">Standalone command-line alternatives compatible with the standard <code>.lz4</code> frame format.</p>')
+    add('<div class="table-scroll">')
+    add('<table class="table eco-table eco-table-compact">')
+    add("<thead><tr><th>Name</th><th>Author</th><th>URL</th></tr></thead>")
     add("<tbody>")
     for item in data["clis"]:
         url = esc(item["url"])
+        search = " ".join([item["name"], item["author"], "cli"]).lower()
         add(
-            f'<tr><td><strong>{esc(item["name"])}</strong></td>'
-            f'<td>{esc(item["author"])}</td>'
-            f'<td><a href="{url}">{url}</a></td></tr>'
+            f'<tr data-eco-item data-cat="clis" data-search="{esc(search)}">'
+            f'<td class="eco-proj"><a href="{url}"><strong>{esc(item["name"])}</strong></a></td>'
+            f'<td class="eco-author">{esc(item["author"])}</td>'
+            f'<td class="eco-url"><a href="{url}">{url}</a></td>'
+            "</tr>"
         )
-    add("</tbody>")
-    add("</table>")
+    add("</tbody></table></div></div>")
 
     # 3. Custom LZ4 implementations
-    add('<h2 id="customs-lz4">Custom LZ4 implementations</h2>')
+    add('<div class="eco-group" data-eco-group="custom">')
+    add('<h3 id="customs-lz4">Custom block implementations</h3>')
     add(
-        "<p>The following versions compress data blocks with the LZ4 compression algorithm in various programming languages.\n"
-        f'They use the <a href="{GH_BASE}/doc/lz4_Block_format.md">block</a> compression format, '
-        "and deal with metadata (like <code>compressed_size</code>) in various custom ways (or none at all, letting the caller deal with it).\n"
-        "Consequently, they are not interoperable with LZ4 command line utility, nor (generally) between themselves.</p>"
+        '<p class="eco-group-desc">Use the raw '
+        f'<a href="{GH_BASE}/doc/lz4_Block_format.md">block</a> format with custom or caller-managed framing '
+        "(e.g. <code>compressed_size</code>); not interoperable with the <code>lz4</code> CLI.</p>"
     )
-    add('<table class="table table-striped table-bordered">')
-    add("<thead>")
-    add("<tr><th>Language</th><th>Author</th><th>URL</th></tr>")
-    add("</thead>")
+    add('<div class="table-scroll">')
+    add('<table class="table eco-table eco-table-compact">')
+    add("<thead><tr><th>Target</th><th>Project</th><th>Notes</th><th>Author</th></tr></thead>")
     add("<tbody>")
     for item in data["custom"]:
-        note_html = f" {esc(item['note'])}" if item.get("note") else ""
         url = esc(item["url"])
+        note = item.get("note", "")
+        search = " ".join([item["lang"], item["name"], note, item["author"], "block custom"]).lower()
+        scope = f"block only, {esc(note)}" if note else "block only"
         add(
-            f'<tr><td><strong>{esc(item["lang"])}</strong>{note_html}</td>'
-            f'<td>{esc(item["author"])}</td>'
-            f'<td><a href="{url}">{url}</a></td></tr>'
+            f'<tr data-eco-item data-cat="custom" data-search="{esc(search)}">'
+            f'<td class="eco-lang"><strong>{esc(item["lang"])}</strong></td>'
+            f'<td class="eco-proj"><a href="{url}">{esc(item["name"])}</a></td>'
+            f'<td class="eco-type">{scope}</td>'
+            f'<td class="eco-author">{esc(item["author"])}</td>'
+            "</tr>"
         )
-    add("</tbody>")
-    add("</table>")
+    add("</tbody></table></div></div>")
 
-    # 4. Compact decoders
-    add('<h2 id="decoders">Compact decoders</h2>')
-    add("<p>Decoders only, often written in assembly, for small or old processors and other environments.</p>")
-    add('<table class="table table-striped table-bordered">')
-    add("<thead>")
-    add("<tr><th>Target</th><th>Author</th><th>URL</th></tr>")
-    add("</thead>")
-    add("<tbody>")
+    # 4. Compact decoders — dense typographic index
+    add('<div class="eco-group" data-eco-group="decoders">')
+    add('<h3 id="decoders">Compact decoders</h3>')
+    add(
+        '<p class="eco-group-desc">Decoders only — often written in assembly — for small, embedded, or retro processors and other constrained environments.</p>'
+    )
+    add('<ul class="decoder-list">')
     for item in data["decoders"]:
-        kind = item.get("kind", "")
-        if kind == "assembly":
-            kind_html = " assembly"
-        elif kind:
-            kind_html = f" ({esc(kind)})"
-        else:
-            kind_html = ""
-        note_html = f" ({esc(item['note'])})" if item.get("note") else ""
         url = esc(item["url"])
+        kind = item.get("kind", "")
+        note = item.get("note", "")
+        search = " ".join([item["target"], kind, note, item["author"], "decoder"]).lower()
+        meta_parts = [p for p in (kind, note) if p]
+        meta_html = f' <span class="decoder-kind">({esc(", ".join(meta_parts))})</span>' if meta_parts else ""
         add(
-            f'<tr><td><strong>{esc(item["target"])}</strong>{kind_html}</td>'
-            f'<td>{esc(item["author"])}</td>'
-            f'<td><a href="{url}">{url}</a>{note_html}</td></tr>'
+            f'<li data-eco-item data-cat="decoders" data-search="{esc(search)}">'
+            f'<a class="decoder-target" href="{url}">{esc(item["target"])}</a>{meta_html}'
+            f'<span class="decoder-author">{esc(item["author"])}</span>'
+            "</li>"
         )
-    add("</tbody>")
-    add("</table>")
+    add("</ul></div>")
 
     return "\n".join(out)
 
@@ -339,6 +372,17 @@ def render_usedby_html(data):
         out.append("</div>")
     out.append("</div>")
     return "\n".join(out)
+
+
+def render_footer_meta_html():
+    assets = [ROOT / "css" / "site.css", ROOT / "js" / "charts.js"]
+    asset_kb = sum(p.stat().st_size for p in assets if p.exists()) / 1024.0
+    return (
+        'Machine-readable: <a href="llms.txt">llms.txt</a> &middot; '
+        '<a href="ecosystem.json">ecosystem.json</a> &middot; '
+        f'<a href="results/index.csv">results/index.csv</a> &mdash; '
+        f"static HTML/CSS/JS (~{asset_kb:.0f} KB assets, zero external dependencies)."
+    )
 
 
 def replace_block(content, name, replacement):
@@ -377,6 +421,7 @@ def main():
     html_src = INDEX_HTML.read_text(encoding="utf-8")
     html_new = replace_block(html_src, "ECOSYSTEM", render_ecosystem_html(data))
     html_new = replace_block(html_new, "USEDBY", render_usedby_html(data))
+    html_new = replace_block(html_new, "FOOTER_META", render_footer_meta_html())
     changed |= sync_file(INDEX_HTML, html_new, args.check)
 
     if args.check and changed:

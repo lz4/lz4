@@ -135,10 +135,10 @@
       case "diamond":       attrs = { d: "M" + x + "," + (y - s * 1.1) + "l" + s * 1.1 + "," + s * 1.1 + "l" + -s * 1.1 + "," + s * 1.1 + "l" + -s * 1.1 + "," + -s * 1.1 + "z" }; break;
       case "triangle":      attrs = { d: "M" + x + "," + (y - s * 1.1) + "l" + s * 1.1 + "," + s * 1.9 + "h" + -s * 2.2 + "z" }; break;
       case "triangle-down": attrs = { d: "M" + x + "," + (y + s * 1.1) + "l" + s * 1.1 + "," + -s * 1.9 + "h" + -s * 2.2 + "z" }; break;
-      default:              return el("circle", { cx: x, cy: y, r: s, fill: shape === "circle-open" ? "#fff" : color, stroke: shape === "circle-open" ? color : "#fff",
+      default:              return el("circle", { cx: x, cy: y, r: s, fill: shape === "circle-open" ? "var(--surface, #fff)" : color, stroke: shape === "circle-open" ? color : "var(--surface, #fff)",
                                                   "stroke-width": shape === "circle-open" ? 1.5 : 1 }, parent);
     }
-    attrs.fill = color; attrs.stroke = "#fff"; attrs["stroke-width"] = 1;
+    attrs.fill = color; attrs.stroke = "var(--surface, #fff)"; attrs["stroke-width"] = 1;
     return el("path", attrs, parent);
   };
 
@@ -385,16 +385,139 @@
     return pipeline.some(function (p) { return isSingleThreadVariant(p.compressor) && p.compressor.replace(/ (-T1|-p 1)$/, "") === command; });
   };
 
+  /* crossover view : effective speed across all measured link speeds (log X, linear Y) */
+  var crossoverStyles = [
+    { match: /^no compression$/, color: "#898781", width: 1.5, dash: "5 4" },
+    { match: /^lzop -1/,         color: "#898781", width: 1.2 },
+    { match: /^gzip -1/,         color: "#1baf7a", width: 1.5 },
+    { match: /^pigz -1/,         color: "#1baf7a", width: 1.5, dash: "5 3" },
+    { match: /^zstd -1/,         color: "#eb6834", width: 2 },
+    { match: /^lz4 -9/,          color: "#2a78d6", width: 2,   dash: "6 3" },
+    { match: /^lz4 -1/,          color: "#2a78d6", width: 2.5 }
+  ];
+  var styleForPipeline = function (cmd) {
+    for (var i = 0; i < crossoverStyles.length; i++) {
+      if (crossoverStyles[i].match.test(cmd)) return crossoverStyles[i];
+    }
+    return null;
+  };
+
+  var drawPipelineCrossover = function (scenarioName, box, title) {
+    var scenario = scenarios[scenarioName];
+    var rows = pipeline.filter(function (p) {
+      if (p.scenario !== scenarioName) return false;
+      return scenario.singleThread ? (isSingleThreadVariant(p.compressor) || !hasSingleThreadVariant(p.compressor))
+                                   : !isSingleThreadVariant(p.compressor);
+    });
+    var links = rows.filter(function (p) { return p.compressor === "no compression"; })
+                    .sort(function (a, b) { return a.linkSpeed - b.linkSpeed; });
+    if (links.length < 2) return;
+    title.innerHTML = "Across link speeds <small>measured effective speed (MB/s of original data) vs link bandwidth: higher is better</small>";
+    box.innerHTML = "";
+    var width = box.clientWidth, height = Math.max(280, Math.min(360, Math.round(width * 0.5)));
+    var m = { top: 14, right: 98, bottom: 44, left: 66 };
+    var svg = el("svg", { width: width, height: height, viewBox: "0 0 " + width + " " + height, role: "img",
+                          "aria-label": "effective speed across link speeds" }, box);
+    var tip = html("div", { "class": "chart-tip" }, box);
+
+    var x = logScale(links[0].linkSpeed, links[links.length - 1].linkSpeed, m.left, width - m.right);
+    var series = [];
+    crossoverStyles.forEach(function (st) {
+      var pts = rows.filter(function (p) { return st.match.test(p.compressor); })
+                    .sort(function (a, b) { return a.linkSpeed - b.linkSpeed; });
+      if (pts.length) series.push({ name: pts[0].compressor, style: st, pts: pts });
+    });
+    var maxY = Math.max.apply(null, series.reduce(function (a, s) {
+      return a.concat(s.pts.map(function (p) { return p.speed; }));
+    }, [ 1 ]));
+    var yTicks = linearTicks(maxY, 5);
+    var y = linScale(0, yTicks[yTicks.length - 1], height - m.bottom, m.top);
+
+    /* grid and axes */
+    var grid = el("g", { "class": "chart-grid" }, svg);
+    yTicks.forEach(function (v) {
+      el("line", { x1: m.left, x2: width - m.right, y1: y(v), y2: y(v) }, grid);
+      text(grid, m.left - 8, y(v) + 4, v === 0 ? "0" : formatSpeed(v, true), { "class": "chart-tick", "text-anchor": "end" });
+    });
+    links.forEach(function (lk) {
+      var lx = x(lk.linkSpeed);
+      el("line", { x1: lx, x2: lx, y1: m.top, y2: height - m.bottom }, grid);
+      text(grid, lx, height - m.bottom + 15, lk.link.replace("Internet ", "").replace(" PCIe 3.0 x4", ""),
+           { "class": "chart-tick", "text-anchor": "middle" });
+      text(grid, lx, height - m.bottom + 29, formatSpeed(lk.linkSpeed, true),
+           { "class": "chart-tick", "text-anchor": "middle", "font-size": "11" });
+    });
+    el("line", { "class": "chart-axis", x1: m.left, x2: width - m.right, y1: height - m.bottom, y2: height - m.bottom }, svg);
+    el("line", { "class": "chart-axis", x1: m.left, x2: m.left, y1: m.top, y2: height - m.bottom }, svg);
+
+    /* curves and right-hand labels (nudged apart vertically if too close) */
+    var endLabels = [];
+    series.forEach(function (s) {
+      var d = s.pts.map(function (p, i) { return (i ? "L" : "M") + x(p.linkSpeed).toFixed(1) + "," + y(p.speed).toFixed(1); }).join("");
+      var pa = { d: d, fill: "none", stroke: s.style.color, "stroke-width": s.style.width };
+      if (s.style.dash) pa["stroke-dasharray"] = s.style.dash;
+      el("path", pa, svg);
+      s.pts.forEach(function (p) {
+        marker(svg, "circle", x(p.linkSpeed), y(p.speed), s.style.width >= 2 ? 3.5 : 2.8, s.style.color);
+      });
+      var last = s.pts[s.pts.length - 1];
+      endLabels.push({ name: s.name, color: s.style.color, y: y(last.speed), bold: /^lz4/.test(s.name) });
+    });
+    endLabels.sort(function (a, b) { return a.y - b.y; });
+    for (var i = 1; i < endLabels.length; i++) {
+      if (endLabels[i].y - endLabels[i - 1].y < 13) endLabels[i].y = endLabels[i - 1].y + 13;
+    }
+    endLabels.forEach(function (lb) {
+      var attrs = { fill: lb.color, "font-size": "11.5" };
+      if (lb.bold) attrs["font-weight"] = "700";
+      text(svg, width - m.right + 7, lb.y + 4, lb.name, attrs);
+    });
+
+    /* interactive hover guide snapped to nearest measured link */
+    var guide = el("line", { "class": "chart-ref", y1: m.top, y2: height - m.bottom, style: "display:none" }, svg);
+    var showLink = function (lk) {
+      if (!lk) { guide.style.display = "none"; tip.style.display = "none"; return; }
+      var lx = x(lk.linkSpeed);
+      guide.setAttribute("x1", lx); guide.setAttribute("x2", lx); guide.style.display = "";
+      var atLink = series.map(function (s) {
+        var pt = s.pts.filter(function (p) { return p.link === lk.link; })[0];
+        return pt ? { name: s.name, speed: pt.speed, color: s.style.color } : null;
+      }).filter(Boolean).sort(function (a, b) { return b.speed - a.speed; });
+      tip.innerHTML = "<strong>" + lk.link + "</strong> <span class=\"chart-tip-version\">(" + formatSpeed(lk.linkSpeed, true) + ")</span><br/>" +
+        atLink.map(function (r) {
+          return "<span style=\"color:" + r.color + "\">&#9632;</span> " + r.name + ": <strong>" + formatSpeed(r.speed) + "</strong>";
+        }).join("<br/>");
+      tip.style.display = "block";
+      var left = lx + 12;
+      if (left + tip.offsetWidth > box.clientWidth) left = lx - 12 - tip.offsetWidth;
+      tip.style.left = Math.max(4, left) + "px";
+      tip.style.top = (m.top + 4) + "px";
+    };
+    var nearestLink = function (evt) {
+      var rect = svg.getBoundingClientRect(), mx = evt.clientX - rect.left, best = null, bestD = Infinity;
+      links.forEach(function (lk) {
+        var d = Math.abs(x(lk.linkSpeed) - mx);
+        if (d < bestD) { bestD = d; best = lk; }
+      });
+      return bestD < 80 ? best : null;
+    };
+    var ov = el("rect", { x: m.left, y: m.top, width: width - m.left - m.right, height: height - m.top - m.bottom, fill: "transparent" }, svg);
+    ov.addEventListener("mousemove", function (evt) { showLink(nearestLink(evt)); });
+    ov.addEventListener("mouseleave", function () { showLink(null); });
+    ov.addEventListener("touchstart", function (evt) { if (evt.touches.length === 1) showLink(nearestLink(evt.touches[0])); }, { passive: true });
+  };
+
   var drawPipeline = function (scenarioName) {
     var scenario = scenarios[scenarioName];
+    var box = document.querySelector(".benchmark-chart[data-scenario=" + scenarioName + "]");
+    var title = document.querySelector(".benchmark-title[data-scenario=" + scenarioName + "]");
+    if (scenario.selected === "__all__") { drawPipelineCrossover(scenarioName, box, title); return; }
     var rows = pipeline.filter(function (p) {
       if (p.scenario !== scenarioName || p.link !== scenario.selected) return false;
       return scenario.singleThread ? (isSingleThreadVariant(p.compressor) || !hasSingleThreadVariant(p.compressor))
                                    : !isSingleThreadVariant(p.compressor);
     }).sort(function (a, b) { return b.speed - a.speed; });
     if (!rows.length) return;
-    var box = document.querySelector(".benchmark-chart[data-scenario=" + scenarioName + "]");
-    var title = document.querySelector(".benchmark-title[data-scenario=" + scenarioName + "]");
     title.innerHTML = scenario.selected + " (" + formatSpeed(rows[0].linkSpeed, true) + ") <small>measured speed, MB/s of original data: higher is better</small>";
     box.innerHTML = "";
     var barH = 22, gap = 7, m = { top: 4, bottom: 26, right: 70 };
@@ -413,7 +536,7 @@
       text(grid, x(v), height - m.bottom + 16, v === 0 ? "0" : formatSpeed(v, true), { "class": "chart-tick", "text-anchor": "middle" });
     });
     rows.forEach(function (p, i) {
-      var top = m.top + i * (barH + gap), color = p.compressor === "no compression" ? "#c3c2b7" : /^lz4/.test(p.compressor) ? "#2a78d6" : "#a9bfe6";
+      var top = m.top + i * (barH + gap), color = p.compressor === "no compression" ? "var(--bar-ref, #c3c2b7)" : /^lz4/.test(p.compressor) ? "var(--bar-lz4, #2a78d6)" : "var(--bar-other, #a9bfe6)";
       labels[i].setAttribute("x", left - 8); labels[i].setAttribute("y", top + barH / 2 + 4);
       var bar = el("rect", { x: left, y: top, width: Math.max(1, x(p.speed) - left), height: barH, rx: 3, fill: color }, svg);
       el("title", {}, bar).textContent = p.compressor + ": " + formatSpeed(p.speed);
@@ -467,10 +590,12 @@
       var place = document.querySelector(".benchmark-links[data-scenario=" + scenarioName + "]");
       place.innerHTML = "";
       var links = pipeline.filter(function (p) { return p.scenario === scenarioName && p.compressor === "no compression"; });
-      var names = links.map(function (link) { return link.link; });
+      var names = links.map(function (link) { return link.link; }).concat([ "__all__" ]);
+      var labels = links.map(function (link) { return link.link + "<br/><small>" + formatSpeed(link.linkSpeed, true) + "</small>"; })
+                        .concat([ "All links<br/><small>crossover</small>" ]);
       if (names.indexOf(scenario.selected) < 0) scenario.selected = names.indexOf(scenario.defaultLink) >= 0 ? scenario.defaultLink : names[0];
       place.appendChild(buttonGroup(
-        links.map(function (link) { return link.link + "<br/><small>" + formatSpeed(link.linkSpeed, true) + "</small>"; }),
+        labels,
         names.indexOf(scenario.selected),
         function (i) { scenario.selected = names[i]; drawPipeline(scenarioName); }));
       if (scenario.singleThread !== undefined) {
