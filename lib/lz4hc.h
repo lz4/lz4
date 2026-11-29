@@ -203,8 +203,10 @@ LZ4LIB_API int LZ4_saveDictHC (LZ4_streamHC_t* streamHCPtr, char* safeBuffer, in
  *  Alternatively, the provided dictionary stream pointer may be NULL, in which
  *  case any existing dictionary stream is unset.
  *
- *  A dictionary should only be attached to a stream without any history (i.e.,
- *  a stream that has just been reset).
+ *  If a dictionary is provided, it replaces any pre-existing stream history.
+ *  The dictionary contents are the only history that can be referenced and
+ *  logically immediately precede the data compressed in the first subsequent
+ *  compression call.
  *
  *  The dictionary will remain attached to the working stream only for the
  *  current stream session. Calls to LZ4_resetStreamHC_fast() or LZ4_initStreamHC()

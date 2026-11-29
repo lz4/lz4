@@ -828,6 +828,87 @@ TEST(attach_HC_dictionary_smallBlocks)
     }   }
 }
 
+/* the attached dictionary replaces the stream history (see lz4hc.h) : after a history,
+ * followed by the next block (prefix mode) or not : the output matches a new stream's,
+ * and decodes with the dictionary alone */
+TEST(attach_HC_dictionary_afterHistory)
+{
+    static const int levels[] = { 2, 9, 12 };   /* lz4mid, hash chain, optimal */
+    enum { historySize = 1000, blockSize = 1 KB };   /* block smaller than the copy threshold : dictionary's tables in place */
+    const char* const dict = (const char*)UT_fixedSample(64 KB);
+    char* const src = (char*)UT_malloc(historySize + blockSize);   /* history, then the contiguous block */
+    char* const block = src + historySize;
+    char* const separate = (char*)UT_malloc(blockSize);
+    int const capacity = LZ4_COMPRESSBOUND(blockSize);
+    char* const ref = (char*)UT_malloc((size_t)capacity);
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const decoded = (char*)UT_malloc(blockSize);
+    LZ4_streamHC_t* const stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    LZ4_streamHC_t* const dictStream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    size_t l;
+    int contiguous;
+    memcpy(src, UT_fixedNoise(historySize), historySize);
+    memcpy(block, src + historySize - 500, 500);            /* matches the history */
+    memcpy(block + 500, dict + 40 KB, blockSize - 500);     /* matches the dictionary */
+    memcpy(separate, block, blockSize);
+
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        int refSize;
+        LZ4_resetStreamHC_fast(dictStream, levels[l]);
+        ASSERT_EQ(LZ4_loadDictHC(dictStream, dict, 64 KB), 64 KB);
+        LZ4_resetStreamHC_fast(stream, levels[l]);   /* new stream */
+        LZ4_attach_HC_dictionary(stream, dictStream);
+        refSize = LZ4_compress_HC_continue(stream, block, ref, blockSize, capacity);
+        ASSERT(refSize > 0);
+
+        for (contiguous = 0; contiguous < 2; contiguous++) {
+            int cSize;
+            LZ4_resetStreamHC_fast(stream, levels[l]);
+            ASSERT(LZ4_compress_HC_continue(stream, src, dst, historySize, capacity) > 0);
+            LZ4_attach_HC_dictionary(stream, dictStream);
+            cSize = LZ4_compress_HC_continue(stream, contiguous ? block : separate, dst, blockSize, capacity);
+            ASSERT_MSG(cSize == refSize && !memcmp(dst, ref, (size_t)refSize),
+                       "level %i, %s block : output differs from a new stream", levels[l], contiguous ? "contiguous" : "separate");
+            ASSERT_EQ(LZ4_decompress_safe_usingDict(dst, decoded, cSize, blockSize, dict, 64 KB), blockSize);
+            ASSERT_MEMEQ(decoded, block, blockSize);
+    }   }
+}
+
+/* a dictionary state without content (new, or reset since loading) acts as an empty dictionary :
+ * the output matches a stream without dictionary */
+TEST(attach_HC_dictionary_withoutContent)
+{
+    static const int levels[] = { 2, 9, 12 };   /* lz4mid, hash chain, optimal */
+    enum { dictSize = 4 KB, srcSize = 1 KB };
+    const char* const dict = (const char*)UT_fixedSample(dictSize);
+    const char* const src = dict + 100;   /* would match the dictionary */
+    int const capacity = LZ4_COMPRESSBOUND(srcSize);
+    char* const ref = (char*)UT_malloc((size_t)capacity);
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    LZ4_streamHC_t* const stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    size_t l;
+    int loaded;
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        int refSize;
+        LZ4_resetStreamHC_fast(stream, levels[l]);   /* without dictionary */
+        refSize = LZ4_compress_HC_continue(stream, src, ref, srcSize, capacity);
+        ASSERT(refSize > 0);
+
+        for (loaded = 0; loaded < 2; loaded++) {
+            LZ4_streamHC_t* const dictStream = newStreamHC(levels[l]);   /* new */
+            int cSize;
+            if (loaded) {   /* then reset */
+                ASSERT_EQ(LZ4_loadDictHC(dictStream, dict, dictSize), dictSize);
+                LZ4_resetStreamHC_fast(dictStream, levels[l]);
+            }
+            LZ4_resetStreamHC_fast(stream, levels[l]);
+            LZ4_attach_HC_dictionary(stream, dictStream);
+            cSize = LZ4_compress_HC_continue(stream, src, dst, srcSize, capacity);
+            ASSERT_MSG(cSize == refSize && !memcmp(dst, ref, (size_t)refSize),
+                       "level %i, %s state : output differs from a stream without dictionary", levels[l], loaded ? "reset" : "new");
+    }   }
+}
+
 /* runs of a byte, measured by the pattern analysis of levels >= 9, at the boundary between dictionary and input :
  * runs of the dictionary, one of them continuing into the input, and runs of the input, one of them continuing back into the dictionary.
  * The input follows the dictionary (prefix), or not (external dictionary) */
