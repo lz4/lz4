@@ -1164,6 +1164,353 @@ TEST(decompress_safe_inPlace_worstCase)
     }
 }
 
+/* Corrupted fast-expanding blocks in documented LZ4_DECOMPRESS_INPLACE_BUFFER_SIZE()
+ * layout : op must not trigger overlapping memcpy() / wildcopy or overwrite unread input. */
+TEST(decompress_safe_inPlace_corruptedOverlap)
+{
+    int const dstCapacity = 1024;
+    int const cSize = 500;
+    int const bufferSize = LZ4_DECOMPRESS_INPLACE_BUFFER_SIZE(dstCapacity);
+    unsigned char sentinel[32];
+    unsigned char* const raw = (unsigned char*)UT_malloc((size_t)bufferSize + 2 * sizeof(sentinel));
+    unsigned char* const buffer = raw + sizeof(sentinel);
+    unsigned char* const crafted = (unsigned char*)UT_malloc((size_t)cSize);
+    int rleCount;
+    memset(sentinel, 0xA5, sizeof(sentinel));
+
+    /* Sweep RLE prefix lengths so ip - op crosses 64, 32, 16, 8, and 0 bytes
+     * before short literals (ll=0, ll=14) and long literals (ll=15, wildcopy). */
+    for (rleCount = 34; rleCount <= 44; rleCount++) {
+        int pos = 0;
+        int k;
+        int variant;
+        for (variant = 0; variant < 3; variant++) {
+            memset(crafted, 0x00, (size_t)cSize);
+            pos = 0;
+            crafted[pos++] = 0x10;   /* 1 literal 'A', match offset=1, ml=4 */
+            crafted[pos++] = 0x41;
+            crafted[pos++] = 0x01;
+            crafted[pos++] = 0x00;
+            for (k = 0; k < rleCount && pos + 4 < cSize - 32; k++) {
+                crafted[pos++] = 0x0f;   /* 0 literals, offset=1, ml=19 */
+                crafted[pos++] = 0x01;
+                crafted[pos++] = 0x00;
+                crafted[pos++] = 0x00;
+            }
+            if (variant == 1) {
+                /* long literal run (ll=15) right near ip to exercise wildcopy path */
+                crafted[pos++] = 0xf0;
+                crafted[pos++] = 0x00;
+                memset(crafted + pos, 0x42, 15);
+                pos += 15;
+                crafted[pos++] = 0x01;
+                crafted[pos++] = 0x00;
+            } else if (variant == 2) {
+                /* short literal run (ll=14) right near ip */
+                crafted[pos++] = 0xe0;
+                memset(crafted + pos, 0x43, 14);
+                pos += 14;
+                crafted[pos++] = 0x01;
+                crafted[pos++] = 0x00;
+            }
+            /* continue expanding via RLE so op reliably collides with ip before oend */
+            while (pos + 4 <= cSize - 16) {
+                crafted[pos++] = 0x0f;
+                crafted[pos++] = 0x01;
+                crafted[pos++] = 0x00;
+                crafted[pos++] = 0x00;
+            }
+            /* mark the tail of the unread input to verify it stays intact */
+            memset(crafted + cSize - 16, 0x5A, 16);
+
+            memcpy(raw, sentinel, sizeof(sentinel));
+            memcpy(buffer + bufferSize, sentinel, sizeof(sentinel));
+            memset(buffer, 0xCC, (size_t)bufferSize);
+            memcpy(buffer + bufferSize - cSize, crafted, (size_t)cSize);
+
+            ASSERT_EQ(LZ4_decompress_safe((const char*)(buffer + bufferSize - cSize),
+                                          (char*)buffer, cSize, dstCapacity), -1);
+            ASSERT_MEMEQ(raw, sentinel, sizeof(sentinel));
+            ASSERT_MEMEQ(buffer + bufferSize, sentinel, sizeof(sentinel));
+            ASSERT_MEMEQ(buffer + bufferSize - 16, crafted + cSize - 16, 16);
+        }
+    }
+}
+
+/* Corrupted in-place input must not overwrite unread input bytes to fabricate
+ * a valid sequence in LZ4_decompress_safe_partial() (or violate its never -2 contract),
+ * nor corrupt unread input in dict / streaming / incomplete entry points. */
+TEST(decompress_safe_partial_inPlace_corruptedOverlap)
+{
+    int const dstCapacity = 1024;
+    int const cSize = 500;
+    int const bufferSize = LZ4_DECOMPRESS_INPLACE_BUFFER_SIZE(dstCapacity);
+    char const dict[64] = { 0 };
+    unsigned char sentinel[32];
+    unsigned char* const raw = (unsigned char*)UT_malloc((size_t)bufferSize + 2 * sizeof(sentinel));
+    unsigned char* const buffer = raw + sizeof(sentinel);
+    unsigned char* const crafted = (unsigned char*)UT_malloc((size_t)cSize);
+    char* const refOut = (char*)UT_malloc((size_t)dstCapacity);
+    LZ4_streamDecode_t sd;
+    int i, consumed, rInc;
+
+    memset(sentinel, 0xA5, sizeof(sentinel));
+    memset(crafted, 0x00, (size_t)cSize);
+    /* 4 literals (0x0f, 0x01, 0x00, 0x00) repeated via offset=4 RLE matches,
+     * followed by an out-of-bounds offset 0xFFFF at byte 164 (buf + 757).
+     * Unpatched in-place decoding overwrites byte 164 before reading it and
+     * lets LZ4_decompress_safe_partial() silently return dstCapacity (1024). */
+    crafted[0] = 0x4f;
+    crafted[1] = 0x0f; crafted[2] = 0x01; crafted[3] = 0x00; crafted[4] = 0x00;
+    crafted[5] = 0x04; crafted[6] = 0x00; crafted[7] = 0x00;
+    for (i = 8; i < 164; i += 4) {
+        crafted[i + 0] = 0x0f;
+        crafted[i + 1] = 0x04;
+        crafted[i + 2] = 0x00;
+        crafted[i + 3] = 0x00;
+    }
+    crafted[164] = 0x00;
+    crafted[165] = 0xff;
+    crafted[166] = 0xff;
+    memset(crafted + cSize - 16, 0x5A, 16);
+
+    /* Disjoint baseline confirms the block is malformed (-3 offset error). */
+    ASSERT_EQ(LZ4_decompress_safe((const char*)crafted, refOut, cSize, dstCapacity), -3);
+    ASSERT_EQ(LZ4_decompress_safe_partial((const char*)crafted, refOut, cSize, dstCapacity, dstCapacity), -3);
+
+    /* In-place partial must reject with -1 (never +1024 and never -2). */
+    memcpy(raw, sentinel, sizeof(sentinel));
+    memcpy(buffer + bufferSize, sentinel, sizeof(sentinel));
+    memcpy(buffer + bufferSize - cSize, crafted, (size_t)cSize);
+    ASSERT_EQ(LZ4_decompress_safe_partial((const char*)(buffer + bufferSize - cSize),
+                                          (char*)buffer, cSize, dstCapacity, dstCapacity), -1);
+    ASSERT_MEMEQ(raw, sentinel, sizeof(sentinel));
+    ASSERT_MEMEQ(buffer + bufferSize, sentinel, sizeof(sentinel));
+    ASSERT_MEMEQ(buffer + bufferSize - 16, crafted + cSize - 16, 16);
+
+    /* In-place usingDict and partial_usingDict */
+    memcpy(buffer + bufferSize - cSize, crafted, (size_t)cSize);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)(buffer + bufferSize - cSize),
+                                            (char*)buffer, cSize, dstCapacity, dict, sizeof(dict)), -1);
+    memcpy(buffer + bufferSize - cSize, crafted, (size_t)cSize);
+    ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)(buffer + bufferSize - cSize),
+                                                    (char*)buffer, cSize, dstCapacity, dstCapacity,
+                                                    dict, sizeof(dict)), -1);
+
+    /* In-place streaming continue */
+    ASSERT(LZ4_setStreamDecode(&sd, dict, sizeof(dict)));
+    memcpy(buffer + bufferSize - cSize, crafted, (size_t)cSize);
+    ASSERT_EQ(LZ4_decompress_safe_continue(&sd, (const char*)(buffer + bufferSize - cSize),
+                                           (char*)buffer, cSize, dstCapacity), -1);
+
+    /* In-place incomplete stops before the colliding sequence without corrupting unread input. */
+    memcpy(buffer + bufferSize - cSize, crafted, (size_t)cSize);
+    consumed = cSize;
+    rInc = LZ4_decompress_incomplete((const char*)(buffer + bufferSize - cSize),
+                                     (char*)buffer, &consumed, dstCapacity, NULL, 0);
+    ASSERT(rInc >= 0 && rInc < dstCapacity);
+    ASSERT(consumed >= 0 && consumed < cSize);
+    ASSERT_MEMEQ(buffer + bufferSize - cSize + consumed, crafted + consumed, (size_t)(cSize - consumed));
+    ASSERT_MEMEQ(raw, sentinel, sizeof(sentinel));
+    ASSERT_MEMEQ(buffer + bufferSize, sentinel, sizeof(sentinel));
+}
+
+/* Tight/undersized in-place margin, zero-offset (src == dst), and reverse overlap
+ * (src < dst < src + srcSize) must never invoke overlapping memcpy() or corrupt unread input. */
+TEST(decompress_safe_inPlace_tightAndReverseOverlap)
+{
+    unsigned char sentinel[32];
+    int const cSize = 512;
+    int const tightBufSize = cSize + LZ4_DECOMPRESS_INPLACE_MARGIN(cSize);
+    unsigned char* const raw = (unsigned char*)UT_malloc((size_t)tightBufSize + 2 * sizeof(sentinel));
+    unsigned char* const buf = raw + sizeof(sentinel);
+    unsigned char* const crafted = (unsigned char*)UT_malloc((size_t)cSize);
+    int i, shift;
+
+    memset(sentinel, 0xA5, sizeof(sentinel));
+
+    /* 1) Tight margin where dstCapacity exceeds buffer headstart (corrupted RLE input) */
+    memset(crafted, 0x00, (size_t)cSize);
+    crafted[0] = 0x10; crafted[1] = 0x41; crafted[2] = 0x01; crafted[3] = 0x00;
+    for (i = 4; i + 4 <= cSize; i += 4) {
+        crafted[i + 0] = 0x0f;
+        crafted[i + 1] = 0x01;
+        crafted[i + 2] = 0x00;
+        crafted[i + 3] = 0x00;
+    }
+    memcpy(raw, sentinel, sizeof(sentinel));
+    memcpy(buf + tightBufSize, sentinel, sizeof(sentinel));
+    memcpy(buf + tightBufSize - cSize, crafted, (size_t)cSize);
+    ASSERT_EQ(LZ4_decompress_safe((const char*)(buf + tightBufSize - cSize),
+                                  (char*)buf, cSize, 4096), -1);
+    ASSERT_MEMEQ(raw, sentinel, sizeof(sentinel));
+    ASSERT_MEMEQ(buf + tightBufSize, sentinel, sizeof(sentinel));
+
+    /* 2) src == dst : empty block and literal-only block succeed via memmove;
+     *    multi-sequence block is rejected cleanly. */
+    {   unsigned char small[64];
+        small[0] = 0x00;
+        ASSERT_EQ(LZ4_decompress_safe((const char*)small, (char*)small, 1, 1), 0);
+
+        small[0] = 0x50;
+        memcpy(small + 1, "hello", 5);
+        ASSERT_EQ(LZ4_decompress_safe((const char*)small, (char*)small, 6, 10), 5);
+        ASSERT_MEMEQ(small, "hello", 5);
+
+        memset(small, 0x00, sizeof(small));
+        small[0] = 0x50;
+        memcpy(small + 1, "hello", 5);
+        small[6] = 0x05; small[7] = 0x00;
+        small[8] = 0x50;
+        memcpy(small + 9, "world", 5);
+        ASSERT_EQ(LZ4_decompress_safe((const char*)small, (char*)small, 14, 32), -1);
+    }
+
+    /* 3) Reverse overlap (src < dst < src + srcSize) */
+    for (shift = 1; shift <= 19; shift++) {
+        unsigned char rev[80];
+        /* Single literal-only block: no unread input follows, memmove handles shift */
+        memset(rev, 0xEE, sizeof(rev));
+        rev[0] = 0x50;
+        memcpy(rev + 1, "hello", 5);
+        if (shift < 6) {
+            ASSERT_EQ(LZ4_decompress_safe((const char*)rev, (char*)(rev + shift), 6, 16), 5);
+            ASSERT_MEMEQ(rev + shift, "hello", 5);
+        }
+
+        /* Multi-sequence block: writing into [dst, ...) would overwrite unread input */
+        memset(rev, 0x00, sizeof(rev));
+        rev[0] = 0x50;
+        memcpy(rev + 1, "hello", 5);
+        rev[6] = 0x05; rev[7] = 0x00;
+        rev[8] = 0x00; rev[9] = 0x04; rev[10] = 0x00;
+        rev[11] = 0x50;
+        memcpy(rev + 12, "world", 5);
+        if (shift < 17) {
+            ASSERT_EQ(LZ4_decompress_safe((const char*)rev, (char*)(rev + shift), 17, 40), -1);
+        }
+    }
+
+    /* 4) Legacy v1.11.1 +32 margin on valid compressed block still decodes cleanly */
+    {   int const dSize = 4 KB;
+        int const cap = LZ4_COMPRESSBOUND(dSize);
+        int const legacyBSize = dSize + (dSize >> 8) + 32;
+        const char* const noise = (const char*)UT_fixedNoise((size_t)dSize);
+        char* const src = (char*)UT_malloc((size_t)dSize);
+        char* const cBuf = (char*)UT_malloc((size_t)cap);
+        char* const legBuf = (char*)UT_malloc((size_t)legacyBSize);
+        int legacyCSize;
+        memcpy(src, noise, (size_t)dSize);
+        memcpy(src + 65, src, 65);
+        legacyCSize = LZ4_compress_default(src, cBuf, dSize, cap);
+        ASSERT(legacyCSize > 0 && legacyCSize < dSize);
+        memcpy(legBuf + legacyBSize - legacyCSize, cBuf, (size_t)legacyCSize);
+        ASSERT_EQ(LZ4_decompress_safe(legBuf + legacyBSize - legacyCSize, legBuf, legacyCSize, dSize), dSize);
+        ASSERT_MEMEQ(legBuf, src, (size_t)dSize);
+    }
+}
+
+/* Benign controls : valid in-place decompression across safe, partial, usingDict,
+ * partial_usingDict, and incomplete entry points under documented buffer sizing. */
+TEST(decompress_safe_inPlace_validControls)
+{
+    static const int sizes[] = { 64, 512, 4 KB, 64 KB };
+    int const maxSize = 64 KB;
+    int const maxCap = LZ4_COMPRESSBOUND(maxSize);
+    int const dictSize = 8 KB;
+    const char* const fixedNoise = (const char*)UT_fixedNoise((size_t)(maxSize + dictSize));
+    char* const src = (char*)UT_malloc((size_t)maxSize);
+    char* const cBuf = (char*)UT_malloc((size_t)maxCap);
+    char* const buf = (char*)UT_malloc((size_t)LZ4_DECOMPRESS_INPLACE_BUFFER_SIZE(maxSize));
+    char* const ref = (char*)UT_malloc((size_t)maxSize);
+    size_t si;
+
+    for (si = 0; si < ARRAY_SIZE(sizes); si++) {
+        int const dSize = sizes[si];
+        int const bSize = LZ4_DECOMPRESS_INPLACE_BUFFER_SIZE(dSize);
+        int cSize, i;
+        int targets[5];
+        size_t ti;
+
+        /* Deterministic compressible + semi-compressible data (15-byte runs >= MINMATCH) */
+        for (i = 0; i < dSize; i++) {
+            src[i] = ((i & 15) == 0) ? fixedNoise[i] : fixedNoise[i & 15];
+        }
+        cSize = LZ4_compress_default(src, cBuf, dSize, maxCap);
+        ASSERT(cSize > 0 && cSize < dSize);
+
+        /* 1) Documented full-block in-place */
+        memcpy(buf + bSize - cSize, cBuf, (size_t)cSize);
+        ASSERT_EQ(LZ4_decompress_safe(buf + bSize - cSize, buf, cSize, dSize), dSize);
+        ASSERT_MEMEQ(buf, src, (size_t)dSize);
+
+        /* 2) Partial in-place decompression across prefix lengths */
+        targets[0] = 1;
+        targets[1] = 17;
+        targets[2] = dSize / 2;
+        targets[3] = dSize - 1;
+        targets[4] = dSize;
+        for (ti = 0; ti < ARRAY_SIZE(targets); ti++) {
+            int const t = targets[ti];
+            memcpy(buf + bSize - cSize, cBuf, (size_t)cSize);
+            ASSERT_EQ(LZ4_decompress_safe_partial(buf + bSize - cSize, buf, cSize, t, dSize), t);
+            ASSERT_MEMEQ(buf, src, (size_t)t);
+        }
+
+        /* 3) Incomplete in-place decompression matches disjoint reference */
+        {   int refConsumed = cSize / 2;
+            int inPlaceConsumed = cSize / 2;
+            int const refRet = LZ4_decompress_incomplete(cBuf, ref, &refConsumed, dSize, NULL, 0);
+            int inPlaceRet;
+            ASSERT(refRet >= 0);
+            memcpy(buf + bSize - cSize, cBuf, (size_t)cSize);
+            inPlaceRet = LZ4_decompress_incomplete(buf + bSize - cSize, buf, &inPlaceConsumed, dSize, NULL, 0);
+            ASSERT_EQ(inPlaceRet, refRet);
+            ASSERT_EQ(inPlaceConsumed, refConsumed);
+            if (inPlaceRet > 0) { ASSERT_MEMEQ(buf, ref, (size_t)inPlaceRet); }
+        }
+    }
+
+    /* 4) External dictionary in-place (full, partial, split dict+prefix match, and error codes) */
+    {   LZ4_stream_t* const stream = newStream();
+        int const dSize = 4 KB;
+        int const bSize = LZ4_DECOMPRESS_INPLACE_BUFFER_SIZE(dSize);
+        const char* const dict = fixedNoise;
+        int cSize, pos;
+        memcpy(src, fixedNoise + dictSize, (size_t)dSize);
+        /* Place [dictEnd-16..dictEnd) + src[0..15] at src[16..47] so the encoder
+         * emits a match starting in dict and spanning into lowPrefix (ml > inDict). */
+        memcpy(src + 16, dict + dictSize - 16, 16);
+        memcpy(src + 32, src, 16);
+        for (pos = 512; pos < dSize; pos += 512) {
+            memcpy(src + pos, dict + dictSize - 512 + (pos / 8), 160);
+        }
+        LZ4_loadDict(stream, dict, dictSize);
+        cSize = LZ4_compress_fast_continue(stream, src, cBuf, dSize, maxCap, 1);
+        ASSERT(cSize > 0 && cSize < dSize);
+
+        memcpy(buf + bSize - cSize, cBuf, (size_t)cSize);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict(buf + bSize - cSize, buf, cSize, dSize, dict, dictSize), dSize);
+        ASSERT_MEMEQ(buf, src, (size_t)dSize);
+
+        memcpy(buf + bSize - cSize, cBuf, (size_t)cSize);
+        ASSERT_EQ(LZ4_decompress_safe_partial_usingDict(buf + bSize - cSize, buf, cSize, dSize / 2, dSize, dict, dictSize), dSize / 2);
+        ASSERT_MEMEQ(buf, src, (size_t)(dSize / 2));
+
+        /* Missing dictionary in-place still reports -3 (_offset_error) */
+        memcpy(buf + bSize - cSize, cBuf, (size_t)cSize);
+        ASSERT_EQ(LZ4_decompress_safe(buf + bSize - cSize, buf, cSize, dSize), -3);
+
+        /* Too-small dstCapacity in-place (with sufficient margin) reports -2 (_dst_too_small) */
+        memcpy(buf + bSize - cSize, cBuf, (size_t)cSize);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict(buf + bSize - cSize, buf, cSize, dSize - 1, dict, dictSize), -2);
+
+        /* Truncated compressed block in-place reports -1 (_output_error) */
+        memcpy(buf + bSize - (cSize - 1), cBuf, (size_t)(cSize - 1));
+        ASSERT_EQ(LZ4_decompress_safe_usingDict(buf + bSize - (cSize - 1), buf, cSize - 1, dSize, dict, dictSize), -1);
+    }
+}
+
 
 /*-************************************
 *  Ring buffers
