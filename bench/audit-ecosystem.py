@@ -1,34 +1,47 @@
 #!/usr/bin/env python3
 # Audit of the ecosystem entries of lz4.org (ports, CLIs, decoders, users) :
 # link status, whether the linked page mentions lz4, last activity of the project (repository or package registry).
-# usage : audit-ecosystem.py index.html audit.csv
+# usage : audit-ecosystem.py data/ecosystem.json audit.csv
+#         audit-ecosystem.py --check-local data/ecosystem.json
 # Needs curl and gh (GitHub CLI, logged in). A proxy, if any, comes from the environment (https_proxy).
 # 403 / 429 are often anti-bot answers : check those links in a browser.
-import concurrent.futures, csv, html as html_lib, json, os, re, subprocess, sys, tempfile, urllib.parse
+import concurrent.futures, csv, json, os, re, subprocess, sys, tempfile, urllib.parse
 
 ENV = os.environ
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 
-html = open(sys.argv[1], encoding="utf-8").read()
-part = html[html.index('<h2 id="interoperable-lz4">'):]
+check_local = "--check-local" in sys.argv[1:]
+args = [a for a in sys.argv[1:] if not a.startswith("--")]
+if len(args) < (1 if check_local else 2):
+    sys.exit("usage: audit-ecosystem.py [--check-local] data/ecosystem.json [audit.csv]")
 
-def text(cell):
-    return html_lib.unescape(re.sub(r"<[^>]+>", "", cell)).strip()
+source_path = args[0]
+repo_root = os.path.dirname(os.path.dirname(os.path.abspath(source_path))) if os.path.basename(os.path.dirname(os.path.abspath(source_path))) == "data" else os.path.dirname(os.path.abspath(source_path))
+data = json.load(open(source_path, encoding="utf-8"))
 
 entries = []
-section = ""
-for line in part.splitlines():
-    m = re.search(r"<h[234][^>]*>(.*)</h[234]>", line)
-    if m:
-        section = m.group(1).strip(); continue
-    if line.startswith("<tr><td>"):
-        f = re.findall(r"<td>(.*?)</td>", line)
-        url = html_lib.unescape(re.search(r'href="([^"]+)"', f[2]).group(1))
-        entries.append(dict(section=section, name=text(f[0]), author=text(f[1]), url=url, logo=""))
-        continue
-    m = re.search(r'<div class="usedby-entry"><img\b[^>]*src="([^"]+)"><div><a class="usedby-name" href="([^"]+)">([^<]+)</a>', line)
-    if m:
-        entries.append(dict(section=section, name=m.group(3), author="", url=html_lib.unescape(m.group(2)), logo=m.group(1)))
+for item in data.get("interoperable", []):
+    label = f"{item['lang']} ({item['name']})" if item.get("name") else item["lang"]
+    entries.append(dict(section="Interoperable LZ4 ports and bindings", name=label, author=item.get("author", ""), url=item["url"], logo=""))
+for item in data.get("clis", []):
+    entries.append(dict(section="Compatible CLI versions", name=item["name"], author=item.get("author", ""), url=item["url"], logo=""))
+for item in data.get("custom", []):
+    label = f"{item['lang']} ({item['name']})" if item.get("name") else item["lang"]
+    entries.append(dict(section="Custom LZ4 implementations", name=label, author=item.get("author", ""), url=item["url"], logo=""))
+for item in data.get("decoders", []):
+    label = f"{item['target']} {item['kind']}".strip()
+    entries.append(dict(section="Compact decoders", name=label, author=item.get("author", ""), url=item["url"], logo=""))
+for group in data.get("used_by", []):
+    for item in group.get("entries", []):
+        entries.append(dict(section=group["category"], name=item["name"], author="", url=item["url"], logo=item.get("logo", "")))
+
+if check_local:
+    missing = [e["logo"] for e in entries if e["logo"] and not os.path.exists(os.path.join(repo_root, e["logo"]))]
+    print(len(entries), "entries,", len(missing), "missing logos")
+    if missing:
+        for m in missing: print("MISSING:", m, file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 
 def fetch(url):
     with tempfile.NamedTemporaryFile() as body:
@@ -98,7 +111,7 @@ def audit(e):
     e["status"], e["final_url"], e["mentions_lz4"], e["error"] = fetch(e["url"])
     e["last_activity"], e["stars"], e["note"] = activity(e["url"])
     if e["logo"]:
-        path = os.path.join(os.path.dirname(sys.argv[1]), e["logo"])
+        path = os.path.join(repo_root, e["logo"])
         e["logo"] = e["logo"] + ("" if os.path.exists(path) else " (missing)")
     return e
 
@@ -106,7 +119,7 @@ with concurrent.futures.ThreadPoolExecutor(12) as pool:
     results = list(pool.map(audit, entries))
 
 keys = ["section", "name", "author", "url", "status", "final_url", "mentions_lz4", "last_activity", "stars", "note", "logo", "error"]
-w = csv.DictWriter(open(sys.argv[2], "w", newline=""), fieldnames=keys)
+w = csv.DictWriter(open(args[1], "w", newline=""), fieldnames=keys)
 w.writeheader()
 for e in results: w.writerow(e)
 print(len(results), "entries")
