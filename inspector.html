@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>LZ4 Block Format Inspector</title>
     <meta name="description" content="Interactive byte-level inspector and dissector for the LZ4 block compression format. Runs 100% locally in the browser.">
+    <link rel="canonical" href="https://lz4.org/inspector.html">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="LZ4">
+    <meta property="og:title" content="LZ4 Block Format Inspector">
+    <meta property="og:description" content="Interactive byte-level encoder, hex dissector, and teaching guide for the LZ4 block compression format.">
+    <meta property="og:url" content="https://lz4.org/inspector.html">
     <script>
       (function () {
         try {
@@ -216,6 +222,7 @@
             <button type="button" class="eco-tab" data-preset="rle">Overlap / RLE</button>
             <button type="button" class="eco-tab" data-preset="http">HTTP headers</button>
           </div>
+          <button type="button" class="copy-btn" id="copy-link" style="margin-left:auto" title="Copy permalink with current input">copy link</button>
         </div>
 
         <label class="sr-only" for="insp-input">Input data</label>
@@ -291,6 +298,10 @@
           <div class="format-row">
             <dt>End of block</dt>
             <dd>The final sequence contains only literals (no offset or match), and the last 5 bytes of a conformant block are always literals. See <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Block_format.md"><code>lz4_Block_format.md</code></a> for the complete specification.</dd>
+          </div>
+          <div class="format-row">
+            <dt>Block vs Frame</dt>
+            <dd>This inspector displays a <strong>raw LZ4 block</strong> (no header, no stored uncompressed size). Interoperable <code>.lz4</code> files and CLI streams wrap blocks inside an <a href="https://github.com/lz4/lz4/blob/release/doc/lz4_Frame_format.md">LZ4 Frame</a> starting with the 4-byte magic number <code>04 22 4D 18</code>.</dd>
           </div>
         </dl>
       </section>
@@ -487,6 +498,7 @@
       var outNote = document.getElementById("out-note");
       var presetBar = document.getElementById("preset-bar");
       var copyHexBtn = document.getElementById("copy-hex");
+      var copyLinkBtn = document.getElementById("copy-link");
       var modeBtns = Array.prototype.slice.call(document.querySelectorAll("[data-mode]"));
 
       var mode = "encode";
@@ -695,9 +707,52 @@
         }).catch(function () {});
       });
 
-      /* Initial load */
-      inputEl.value = PRESETS.phrase;
+      function setMode(next) {
+        mode = next;
+        modeBtns.forEach(function (b) { b.classList.toggle("btn-primary", b.getAttribute("data-mode") === next); });
+        presetBar.hidden = (mode !== "encode");
+      }
+
+      copyLinkBtn.addEventListener("click", function () {
+        var hash = mode === "encode"
+          ? "#text=" + encodeURIComponent(inputEl.value)
+          : "#hex=" + (currentHex ? currentHex.replace(/\s+/g, "") : inputEl.value.replace(/[^0-9a-fA-F]/g, ""));
+        var url = location.origin + location.pathname + hash;
+        try { history.replaceState(null, "", hash); } catch (e) {}
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(url).then(function () {
+            copyLinkBtn.textContent = "copied";
+            copyLinkBtn.classList.add("copied");
+            setTimeout(function () { copyLinkBtn.textContent = "copy link"; copyLinkBtn.classList.remove("copied"); }, 1200);
+          }).catch(function () {});
+        }
+      });
+
+      /* Initial load: support #text=... and #hex=... permalinks */
+      function loadFromHash() {
+        var h = location.hash || "";
+        if (h.indexOf("#text=") === 0) {
+          try {
+            setMode("encode");
+            inputEl.value = decodeURIComponent(h.slice(6));
+            return true;
+          } catch (e) {}
+        } else if (h.indexOf("#hex=") === 0) {
+          setMode("decode");
+          var raw = h.slice(5).replace(/[^0-9a-fA-F]/g, "");
+          inputEl.value = raw.replace(/(..)(?=.)/g, "$1 ");
+          return true;
+        }
+        return false;
+      }
+
+      if (!loadFromHash()) {
+        inputEl.value = PRESETS.phrase;
+      }
       render();
+      window.addEventListener("hashchange", function () {
+        if (loadFromHash()) render();
+      });
     })();
     </script>
   </body>

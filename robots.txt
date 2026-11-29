@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://lz4.org/sitemap.xml
