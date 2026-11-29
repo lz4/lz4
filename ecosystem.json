@@ -51,7 +51,7 @@
     {
       "lang": "Delphi",
       "name": "lz4-delphi",
-      "kind": "",
+      "kind": "binding",
       "formats": [
         "block",
         "frame"
@@ -59,18 +59,6 @@
       "install": "",
       "author": "Hanno Hugenberg",
       "url": "https://github.com/Hugie/lz4-delphi"
-    },
-    {
-      "lang": "Delphi",
-      "name": "LZ4 for Delphi/Lazarus",
-      "kind": "",
-      "formats": [
-        "block",
-        "frame"
-      ],
-      "install": "",
-      "author": "Xelitan",
-      "url": "https://github.com/Xelitan/LZ4-Compression-Decompression-for-Delphi-Lazarus"
     },
     {
       "lang": "Go",
@@ -137,7 +125,7 @@
     {
       "lang": "JavaScript",
       "name": "lz4-napi",
-      "kind": "binding",
+      "kind": "rust-binding",
       "formats": [
         "block",
         "frame"
@@ -145,7 +133,7 @@
       "install": "npm install lz4-napi",
       "author": "Antonio Musolino",
       "url": "https://github.com/antoniomuso/lz4-napi",
-      "note": "Node.js"
+      "note": "Node.js, via lz4_flex"
     },
     {
       "lang": "JavaScript",
@@ -234,14 +222,15 @@
     {
       "lang": "VA Smalltalk",
       "name": "VAST Compression",
-      "kind": "",
+      "kind": "binding",
       "formats": [
         "block",
         "frame"
       ],
       "install": "",
       "author": "Instantiations",
-      "url": "https://www.instantiations.com/vast-support/documentation/91/pr/compression2.html#pID0E0LB0FA"
+      "url": "https://www.instantiations.com/vast-support/documentation/91/pr/compression2.html#pID0E0LB0FA",
+      "note": "FFI"
     }
   ],
   "clis": [
@@ -298,6 +287,16 @@
       ],
       "author": "NVIDIA",
       "url": "https://docs.nvidia.com/cuda/nvcomp/lz4.html"
+    },
+    {
+      "lang": "Delphi / Lazarus",
+      "name": "LZ4 for Delphi/Lazarus",
+      "note": "C binding",
+      "formats": [
+        "block"
+      ],
+      "author": "Xelitan",
+      "url": "https://github.com/Xelitan/LZ4-Compression-Decompression-for-Delphi-Lazarus"
     },
     {
       "lang": "PHP",

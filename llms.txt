@@ -64,14 +64,13 @@ These implementations conform to both the LZ4 block and frame specifications and
 - **C#** — [K4os.Compression.LZ4](https://github.com/MiloszKrajewski/K4os.Compression.LZ4) (port) by Milosz Krajewski — `dotnet add package K4os.Compression.LZ4`
 - **Dart** — [es_compression](https://pub.dev/documentation/es_compression/latest/lz4/) (binding) by Instantiations — `dart pub add es_compression`
 - **Dart** — [dart_lz4](https://pub.dev/packages/dart_lz4) (port) by jxoesneon — `dart pub add dart_lz4`
-- **Delphi** — [lz4-delphi](https://github.com/Hugie/lz4-delphi) by Hanno Hugenberg
-- **Delphi** — [LZ4 for Delphi/Lazarus](https://github.com/Xelitan/LZ4-Compression-Decompression-for-Delphi-Lazarus) by Xelitan
+- **Delphi** — [lz4-delphi](https://github.com/Hugie/lz4-delphi) (binding) by Hanno Hugenberg
 - **Go** — [pierrec/lz4](https://github.com/pierrec/lz4) (port) by Pierre Curto — `go get github.com/pierrec/lz4/v4`
 - **Go** — [plz4](https://github.com/prequel-dev/plz4) (binding, cgo) by Sean Cunningham — `go get github.com/prequel-dev/plz4`
 - **Haskell** — [lz4-frame-conduit](https://hackage.haskell.org/package/lz4-frame-conduit) (binding) by Niklas Hambüchen — `cabal install lz4-frame-conduit`
 - **Java** — [yawkat/lz4-java](https://github.com/yawkat/lz4-java) (hybrid, JNI and pure Java) by Jonas Konrad
 - **Java** — [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/apidocs/org/apache/commons/compress/compressors/lz4/package-summary.html) (port) by Apache Commons
-- **JavaScript** — [lz4-napi](https://github.com/antoniomuso/lz4-napi) (binding, Node.js) by Antonio Musolino — `npm install lz4-napi`
+- **JavaScript** — [lz4-napi](https://github.com/antoniomuso/lz4-napi) (rust-binding, Node.js, via lz4_flex) by Antonio Musolino — `npm install lz4-napi`
 - **JavaScript** — [lz4js](https://github.com/Benzinga/lz4js) (port) by Benzinga — `npm install lz4js`
 - **Lua** — [lua-lz4](https://github.com/witchu/lua-lz4) (binding) by Witchu Promjunyakul
 - **Perl** — [Compress-LZ4Frame](https://metacpan.org/release/Compress-LZ4Frame) (binding) by Felix Bytow — `cpanm Compress::LZ4Frame`
@@ -79,7 +78,7 @@ These implementations conform to both the LZ4 block and frame specifications and
 - **Rust** — [lz4_flex](https://github.com/PSeitz/lz4_flex) (port) by Pascal Seitz — `cargo add lz4_flex`
 - **Rust** — [lz4-rs](https://github.com/10xGenomics/lz4-rs) (binding) by 10x Genomics — `cargo add lz4`
 - **Rust** — [lzzzz](https://github.com/picoHz/lzzzz) (binding) by picoHz — `cargo add lzzzz`
-- **VA Smalltalk** — [VAST Compression](https://www.instantiations.com/vast-support/documentation/91/pr/compression2.html#pID0E0LB0FA) by Instantiations
+- **VA Smalltalk** — [VAST Compression](https://www.instantiations.com/vast-support/documentation/91/pr/compression2.html#pID0E0LB0FA) (binding, FFI) by Instantiations
 
 ## Machine-readable catalog and tools
 

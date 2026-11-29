@@ -222,6 +222,8 @@ def kind_text(kind, note=""):
         return "port"
     if kind == "binding":
         return f"C binding ({esc(note)})" if note else "C binding"
+    if kind == "rust-binding":
+        return f"Rust binding ({esc(note)})" if note else "Rust binding"
     if kind == "hybrid":
         return esc(note) if note else "hybrid"
     return esc(note) if note else "&mdash;"
