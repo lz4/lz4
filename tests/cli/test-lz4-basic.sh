@@ -296,4 +296,11 @@ if ln -s . $FPREFIX-rdir/loop 2>/dev/null && test -L $FPREFIX-rdir/loop && ln -s
     lz4 --list $FPREFIX-rdir/clink.lz4
     lz4 -d -f $FPREFIX-rdir/clink.lz4
     cmp $FPREFIX-rdir/clink $FPREFIX-rdir/file
+    # -r doesn't write through an output which is a symbolic link either, even with -f
+    mkdir $FPREFIX-rout
+    echo "hello" > $FPREFIX-rout/f
+    echo "kept" > $FPREFIX-rout.target
+    ln -s ../$FPREFIX-rout.target $FPREFIX-rout/f.lz4
+    lz4 -r -f $FPREFIX-rout && exit 1
+    test "$(cat $FPREFIX-rout.target)" = "kept"
 fi
