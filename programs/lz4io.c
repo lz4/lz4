@@ -1634,13 +1634,14 @@ static size_t LZ4IO_readInput(LZ4IO_cInput_t* in, size_t size, const void** ptr)
     return fread(in->buffer, (size_t)1, size, in->file);
 }
 
-/* releases memory-mapped input more than @lag bytes behind :
- * only a memory hint, since released pages are read again from the file if still needed (ex: by a job in flight) */
+/* releases memory-mapped input more than @lag bytes behind, by pieces of 4 MB : each release interrupts
+ * the cores running worker threads (TLB shootdown).
+ * Only a memory hint, since released pages are read again from the file if still needed (ex: by a job in flight) */
 static void LZ4IO_releaseInput(LZ4IO_cInput_t* in, size_t lag)
 {
 #if LZ4IO_MMAP_SUPPORT && defined(__linux__) && defined(MADV_DONTNEED)
     if (in->map && (in->pos > lag)) {
-        size_t const end = ((in->pos - lag) / (1 MB)) * (1 MB);   /* page aligned */
+        size_t const end = ((in->pos - lag) / (4 MB)) * (4 MB);   /* page aligned */
         if (end > in->released) {
             (void)madvise(in->map + in->released, end - in->released, MADV_DONTNEED);
             in->released = end;
