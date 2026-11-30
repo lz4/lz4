@@ -304,3 +304,15 @@ if ln -s . $FPREFIX-rdir/loop 2>/dev/null && test -L $FPREFIX-rdir/loop && ln -s
     lz4 -r -f $FPREFIX-rout && exit 1
     test "$(cat $FPREFIX-rout.target)" = "kept"
 fi
+# Windows : -r doesn't follow junctions either (they don't require any privilege)
+case "$(uname)" in MINGW*|MSYS*)
+    mkdir $FPREFIX-rjunc $FPREFIX-rjunc.out
+    echo "inside" > $FPREFIX-rjunc/f
+    echo "outside" > $FPREFIX-rjunc.out/f
+    cmd //c "mklink /J $FPREFIX-rjunc\\out $FPREFIX-rjunc.out" > /dev/null
+    lz4 -q -r $FPREFIX-rjunc 2> $FPREFIX-rjunc.err
+    grep "out is a symbolic link" $FPREFIX-rjunc.err
+    lz4 -t $FPREFIX-rjunc/f.lz4
+    test ! -e $FPREFIX-rjunc.out/f.lz4
+    ;;
+esac

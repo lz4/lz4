@@ -451,7 +451,10 @@ UTIL_STATIC int UTIL_prepareFileList(const char* dirName, char** bufStart, size_
         memcpy(path+dirLength+1, cFile.cFileName, fnameLength);
         pathLength = dirLength+1+fnameLength;
         path[pathLength] = 0;
-        if (cFile.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        if ((cFile.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(cFile.dwReserved0)) {
+            /* not followed : it may lead outside of the listed directory, or back to one being listed */
+            fprintf(stderr, "Warning : %s is a symbolic link, ignoring\n", path);
+        } else if (cFile.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (strcmp (cFile.cFileName, "..") == 0 ||
                 strcmp (cFile.cFileName, ".") == 0) continue;
 
