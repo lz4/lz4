@@ -779,7 +779,9 @@ typedef enum { clearedTable = 0, byPtr, byU32, byU16 } tableType_t;
  *                   ->dictCtx->hashTable.
  */
 typedef enum { noDict = 0, withPrefix64k, usingExtDict, usingDictCtx } dict_directive;
-typedef enum { noDictIssue = 0, dictSmall } dictIssue_directive;
+/* dictSmall : the table may contain entries before the history : they are rejected first.
+ * clampedTable (withPrefix64k) : entries are raised within the history (LZ4_clampTable()) : every candidate is readable. */
+typedef enum { noDictIssue = 0, dictSmall, clampedTable } dictIssue_directive;
 
 
 /*-************************************
@@ -1040,6 +1042,7 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
         (dictDirective == usingDictCtx) ? startIndex - dictCtx->currentOffset : 0;   /* make indexes in dictCtx comparable with indexes in current context */
 
     int const maybe_extMem = (dictDirective == usingExtDict) || (dictDirective == usingDictCtx);
+    int const compareFirst = (dictDirective == noDict) || (dictIssue == clampedTable);   /* every candidate is readable */
     U32 const prefixIdxLimit = startIndex - dictSize;   /* used when dictDirective == dictSmall */
     const BYTE* const dictEnd = dictionary ? dictionary + dictSize : dictionary;
     const BYTE* anchor = resume ? resume->ip : (const BYTE*)source;
@@ -1169,17 +1172,18 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
                 DEBUGLOG(7, "candidate at pos=%u  (offset=%u \n", matchIndex, curIndex - matchIndex);
                 if ((dictIssue == dictSmall) && (matchIndex < prefixIdxLimit)) { continue; }    /* match outside of valid area */
                 assert(matchIndex < curIndex);
-                /* noDict : the candidate is within input, so it is compared before checking its distance :
-                 * this order is faster (better branch prediction) */
+                /* compareFirst : the candidate is readable (noDict : within input ; clampedTable : within the last 64 KB),
+                 * so it is compared before checking its distance : this order is faster (better branch prediction) */
                 assert((dictDirective != noDict) || (match >= (const BYTE*)source));
-                if ( (dictDirective != noDict)
+                assert((dictIssue != clampedTable) || (matchIndex + 64 KB >= startIndex));
+                if ( (!compareFirst)
                   && ((tableType != byU16) || (LZ4_DISTANCE_MAX < LZ4_DISTANCE_ABSOLUTE_MAX))
                   && (matchIndex+LZ4_DISTANCE_MAX < curIndex)) {
                     continue;
                 } /* too far */
 
                 if (LZ4_read32(match) == LZ4_read32(ip)) {
-                    if ( (dictDirective == noDict)
+                    if ( (compareFirst)
                       && ((tableType != byU16) || (LZ4_DISTANCE_MAX < LZ4_DISTANCE_ABSOLUTE_MAX))
                       && (matchIndex+LZ4_DISTANCE_MAX < curIndex)) {
                         continue;
@@ -1862,6 +1866,23 @@ static int LZ4_isDictSmall(const LZ4_stream_t_internal* streamPtr)
  * The copy cost follows the table size. */
 #define LZ4_DICTCTX_COPY_THRESHOLD ((LZ4_HASHTABLESIZE / 8 < 4 KB) ? (LZ4_HASHTABLESIZE / 8) : 4 KB)
 
+/* prefix mode, from this input size (32 KB by default) :
+ * clamping the table, then comparing candidates before checking their distance, is faster.
+ * The clamping cost follows the table size. */
+#define LZ4_CLAMP_TABLE_THRESHOLD (LZ4_HASHTABLESIZE * 2)
+
+/* LZ4_clampTable() :
+ * raises entries below @lowIdx to @lowIdx, the start of the history guaranteed present :
+ * every candidate becomes readable. Raised entries are beyond LZ4_DISTANCE_MAX of the next input :
+ * still rejected, so the output doesn't change. */
+static void LZ4_clampTable(LZ4_stream_t_internal* cctx, U32 lowIdx)
+{
+    U32* const hashTable = cctx->hashTable;
+    int i;
+    for (i = 0; i < LZ4_HASH_SIZE_U32; i++)
+        hashTable[i] = (hashTable[i] < lowIdx) ? lowIdx : hashTable[i];
+}
+
 
 int LZ4_compress_fast_continue (LZ4_stream_t* LZ4_stream,
                                 const char* source, char* dest,
@@ -1909,8 +1930,14 @@ int LZ4_compress_fast_continue (LZ4_stream_t* LZ4_stream,
     if (dictEnd == source) {
         if (LZ4_isDictSmall(streamPtr))
             return LZ4_compress_generic(streamPtr, source, dest, inputSize, NULL, maxOutputSize, limitedOutput, tableType, withPrefix64k, dictSmall, acceleration);
-        else
-            return LZ4_compress_generic(streamPtr, source, dest, inputSize, NULL, maxOutputSize, limitedOutput, tableType, withPrefix64k, noDictIssue, acceleration);
+        if (inputSize >= LZ4_CLAMP_TABLE_THRESHOLD) {
+            /* history guaranteed present : the last 64 KB (lz4.h, LZ4_compress_fast_continue() Note 2) */
+            U32 const lowIdx = streamPtr->currentOffset - ((streamPtr->dictSize < 64 KB) ? streamPtr->dictSize : 64 KB);
+            assert(streamPtr->dictSize <= streamPtr->currentOffset);
+            if (lowIdx) LZ4_clampTable(streamPtr, lowIdx);
+            return LZ4_compress_generic(streamPtr, source, dest, inputSize, NULL, maxOutputSize, limitedOutput, tableType, withPrefix64k, clampedTable, acceleration);
+        }
+        return LZ4_compress_generic(streamPtr, source, dest, inputSize, NULL, maxOutputSize, limitedOutput, tableType, withPrefix64k, noDictIssue, acceleration);
     }
 
     /* external dictionary mode */
