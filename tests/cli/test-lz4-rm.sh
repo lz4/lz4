@@ -145,3 +145,19 @@ decompressChanged replaceSrc
 test "$(cat $FPREFIX-rot.lz4)" = "new file"
 decompressChanged touchSrc
 test -f $FPREFIX-rot.lz4
+
+# files found by -r are reached without following links below the given directory :
+# here, a directory replaced by a link once listed, while lz4 waits for the fifo named first
+mkdir -p $FPREFIX-tree/sub $FPREFIX-out
+echo "outside" > $FPREFIX-out/f
+echo "inside" > $FPREFIX-tree/sub/f
+mkfifo $FPREFIX-gate
+lz4 -q -r --rm $FPREFIX-gate $FPREFIX-tree &
+pid=$!
+{   # opening the fifo returns once lz4 opened it : the tree is listed
+    mv $FPREFIX-tree/sub $FPREFIX-tree/sub.old
+    ln -s ../$FPREFIX-out $FPREFIX-tree/sub
+} > $FPREFIX-gate
+wait $pid && exit 1   # $FPREFIX-tree/sub/f refused
+test -f $FPREFIX-out/f
+test ! -e $FPREFIX-out/f.lz4

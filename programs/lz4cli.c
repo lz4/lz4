@@ -123,7 +123,7 @@ static int multithreadSupport(void)
 #define DEFAULT_DECOMPRESSOR LZ4IO_decompressFilename
 int LZ4IO_compressFilename_Legacy(const char* input_filename, const char* output_filename, int compressionlevel, const LZ4IO_prefs_t* prefs);   /* hidden function */
 int LZ4IO_compressMultipleFilenames_Legacy(
-                            const char** inFileNamesTable, int ifntSize,
+                            const char** inFileNamesTable, const size_t* ifnRootLengths, int ifntSize,
                             const char* suffix,
                             int compressionLevel, const LZ4IO_prefs_t* prefs);
 
@@ -525,6 +525,7 @@ int main(int argCount, const char** argv)
     size_t blockSize = LZ4IO_setBlockSizeID(prefs, LZ4_BLOCKSIZEID_DEFAULT);
     const char* const exeName = lastNameFromPath(argv[0]);
     char* fileNamesBuf = NULL;
+    size_t* ifnRootLengths = NULL;   /* files found by -r : see UTIL_createFileList() */
 #ifdef UTIL_HAS_CREATEFILELIST
     unsigned fileNamesNb, recursive=0;
 #endif
@@ -859,7 +860,7 @@ int main(int argCount, const char** argv)
         input_filename = inFileNames[0];
 #ifdef UTIL_HAS_CREATEFILELIST
         if (recursive) {  /* at this stage, filenameTable is a list of paths, which can contain both files and directories */
-            const char** extendedFileList = UTIL_createFileList(inFileNames, ifnIdx, &fileNamesBuf, &fileNamesNb);
+            const char** extendedFileList = UTIL_createFileList(inFileNames, ifnIdx, &fileNamesBuf, &fileNamesNb, &ifnRootLengths);
             if (extendedFileList) {
                 unsigned u;
                 for (u=0; u<fileNamesNb; u++) DISPLAYLEVEL(4, "%u %s\n", u, extendedFileList[u]);
@@ -986,7 +987,7 @@ int main(int argCount, const char** argv)
             if (!strcmp(output_filename, stdoutmark)) dec_extension = stdoutmark;
             if (!strcmp(output_filename, nulmark)) dec_extension = nulmark;
             assert(ifnIdx < INT_MAX);
-            operationResult = LZ4IO_decompressMultipleFilenames(inFileNames, (int)ifnIdx, dec_extension, prefs);
+            operationResult = LZ4IO_decompressMultipleFilenames(inFileNames, ifnRootLengths, (int)ifnIdx, dec_extension, prefs);
         } else {
             operationResult = DEFAULT_DECOMPRESSOR(input_filename, output_filename, prefs);
         }
@@ -1008,7 +1009,7 @@ int main(int argCount, const char** argv)
             DISPLAYLEVEL(3, "! Generating LZ4 Legacy format (deprecated) ! \n");
             if(multiple_inputs){
                 const char* const leg_extension = !strcmp(output_filename,stdoutmark) ? stdoutmark : LZ4_EXTENSION;
-                operationResult = LZ4IO_compressMultipleFilenames_Legacy(inFileNames, (int)ifnIdx, leg_extension, cLevel, prefs);
+                operationResult = LZ4IO_compressMultipleFilenames_Legacy(inFileNames, ifnRootLengths, (int)ifnIdx, leg_extension, cLevel, prefs);
             } else {
                 operationResult = LZ4IO_compressFilename_Legacy(input_filename, output_filename, cLevel, prefs);
             }
@@ -1016,7 +1017,7 @@ int main(int argCount, const char** argv)
             if (multiple_inputs) {
                 const char* const comp_extension = !strcmp(output_filename,stdoutmark) ? stdoutmark : LZ4_EXTENSION;
                 assert(ifnIdx <= INT_MAX);
-                operationResult = LZ4IO_compressMultipleFilenames(inFileNames, (int)ifnIdx, comp_extension, cLevel, prefs);
+                operationResult = LZ4IO_compressMultipleFilenames(inFileNames, ifnRootLengths, (int)ifnIdx, comp_extension, cLevel, prefs);
             } else {
                 operationResult = DEFAULT_COMPRESSOR(input_filename, output_filename, cLevel, prefs);
     }   }   }
@@ -1025,6 +1026,7 @@ _cleanup:
     if (main_pause) waitEnter();
     free(dynNameSpace);
     free(fileNamesBuf);
+    free(ifnRootLengths);
     LZ4IO_freePreferences(prefs);
     free((void*)inFileNames);
     return operationResult ? 1 : 0;

@@ -67,9 +67,11 @@ void LZ4IO_freePreferences(LZ4IO_prefs_t* prefs);
 int LZ4IO_compressFilename(const char* input_filename, const char* output_filename, int compressionlevel, const LZ4IO_prefs_t* prefs);
 int LZ4IO_decompressFilename(const char* input_filename, const char* output_filename, const LZ4IO_prefs_t* prefs);
 
-/* if suffix == stdoutmark, writes to stdout */
-int LZ4IO_compressMultipleFilenames(const char** inFileNamesTable, int ifntSize, const char* suffix, int compressionlevel, const LZ4IO_prefs_t* prefs);
-int LZ4IO_decompressMultipleFilenames(const char** inFileNamesTable, int ifntSize, const char* suffix, const LZ4IO_prefs_t* prefs);
+/* if suffix == stdoutmark, writes to stdout
+ * ifnRootLengths : NULL, or for each file, the length of the name of the directory given with -r it was found in (see UTIL_createFileList()),
+ *                  0 for a file given directly : below this directory, links are not followed */
+int LZ4IO_compressMultipleFilenames(const char** inFileNamesTable, const size_t* ifnRootLengths, int ifntSize, const char* suffix, int compressionlevel, const LZ4IO_prefs_t* prefs);
+int LZ4IO_decompressMultipleFilenames(const char** inFileNamesTable, const size_t* ifnRootLengths, int ifntSize, const char* suffix, const LZ4IO_prefs_t* prefs);
 
 
 /* ************************************************** */
