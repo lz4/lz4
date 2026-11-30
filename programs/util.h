@@ -45,8 +45,7 @@ extern "C" {
 # if PLATFORM_POSIX_VERSION < 200809L
 #  include <utime.h>      /* utime */
 # else
-#  include <fcntl.h>      /* AT_FDCWD */
-#  include <sys/stat.h>   /* for utimensat */
+#  include <sys/stat.h>   /* futimens */
 # endif
 #endif
 #include <time.h>         /* time */
@@ -232,26 +231,55 @@ UTIL_STATIC int UTIL_isRegFile(const char* infilename);
 UTIL_STATIC int UTIL_isRegFD(int fd);
 
 
-UTIL_STATIC int UTIL_setFileStat(const char *filename, stat_t *statbuf)
+#if PLATFORM_POSIX_VERSION >= 1
+/* UTIL_setFDStat() :
+ * gives @statbuf's modification time, owner and permissions to the open file @fd.
+ * Through the descriptor, they reach this file, even if its name @filename designates another one by then.
+ * Before POSIX.1-2008, which brings futimens(), the time is still set by name. */
+UTIL_STATIC int UTIL_setFDStat(int fd, const char* filename, const stat_t* statbuf)
 {
     int res = 0;
 
-    if (!UTIL_isRegFile(filename))
+    if (!UTIL_isRegFD(fd))
         return -1;
 
     {
-#if defined(_WIN32) || (PLATFORM_POSIX_VERSION < 200809L)
+#if PLATFORM_POSIX_VERSION < 200809L
         struct utimbuf timebuf;
         timebuf.actime = time(NULL);
         timebuf.modtime = statbuf->st_mtime;
         res += utime(filename, &timebuf);  /* set access and modification times */
 #else
         struct timespec timebuf[2];
+        (void)filename;
         timebuf[0].tv_sec  = 0;         /* tv_sec ignored when tv_nsec == UTIME_NOW */
         timebuf[0].tv_nsec = UTIME_NOW;
         timebuf[1]         = statbuf->st_mtim;  /* preserve sub-second precision */
-        res += utimensat(AT_FDCWD, filename, timebuf, 0);  /* set access and modification times */
+        res += futimens(fd, timebuf);  /* set access and modification times */
 #endif
+    }
+
+    res += fchown(fd, statbuf->st_uid, statbuf->st_gid);  /* Copy ownership */
+    res += fchmod(fd, statbuf->st_mode & 07777);  /* Copy file permissions */
+
+    errno = 0;
+    return -res; /* number of errors is returned */
+}
+
+#else
+
+/* UTIL_setFileStat() : same, by name, for systems without fchmod() (Windows) */
+UTIL_STATIC int UTIL_setFileStat(const char* filename, const stat_t* statbuf)
+{
+    int res = 0;
+
+    if (!UTIL_isRegFile(filename))
+        return -1;
+
+    {   struct utimbuf timebuf;
+        timebuf.actime = time(NULL);
+        timebuf.modtime = statbuf->st_mtime;
+        res += utime(filename, &timebuf);  /* set access and modification times */
     }
 
 #if !defined(_WIN32)
@@ -263,6 +291,7 @@ UTIL_STATIC int UTIL_setFileStat(const char *filename, stat_t *statbuf)
     errno = 0;
     return -res; /* number of errors is returned */
 }
+#endif
 
 
 UTIL_STATIC int UTIL_getFDStat(int fd, stat_t *statbuf)

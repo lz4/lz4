@@ -50,7 +50,7 @@
 *****************************/
 #include "platform.h"  /* Large File Support, SET_BINARY_MODE, SET_SPARSE_FILE_MODE, PLATFORM_POSIX_VERSION, __64BIT__ */
 #include "timefn.h"    /* TIME_ */
-#include "util.h"      /* UTIL_getFileStat, UTIL_setFileStat */
+#include "util.h"      /* UTIL_getFileStat, UTIL_setFDStat */
 #include <stdio.h>     /* fprintf, fopen, fread, stdin, stdout, fflush, getchar */
 #include <stdlib.h>    /* malloc, free */
 #include <string.h>    /* strerror, strcmp, strlen */
@@ -1063,7 +1063,15 @@ LZ4IO_finishFile(FILE* srcFile, const LZ4IO_srcState_t* srcState,
 {
     int const srcModified = LZ4IO_srcModified(srcState, srcFile);
     int const srcReplaced = LZ4IO_srcReplaced(srcState, srcFileName);
-    int const writeError = dstShared ? fflush(dstFile) : fclose(dstFile);
+    int const copyStat = success && srcState->valid && !srcReplaced
+                      && !LZ4IO_isStdin(srcFileName)
+                      && !dstShared && !LZ4IO_isStdout(dstFileName) && !LZ4IO_isDevNull(dstFileName);
+    int writeError = fflush(dstFile);
+#if PLATFORM_POSIX_VERSION >= 1
+    /* before closing : once closed, the output name could designate another file (ex: replaced by a link) */
+    if (copyStat && !writeError) UTIL_setFDStat(UTIL_fileno(dstFile), dstFileName, &srcState->st);
+#endif
+    if (!dstShared && fclose(dstFile)) writeError = 1;
     fclose(srcFile);
     if (!success) return;   /* source kept */
     if (writeError) END_PROCESS(49, "Write error : cannot write %s", dstFileName);
@@ -1073,13 +1081,9 @@ LZ4IO_finishFile(FILE* srcFile, const LZ4IO_srcState_t* srcState,
                         srcFileName, srcReplaced ? "renamed or replaced" : "modified",
                         io_prefs->removeSrcFile ? " ; source kept" : "");
 
-    /* Copy owner, file permissions and modification time */
-    if ( srcState->valid && !srcReplaced
-      && !LZ4IO_isStdin(srcFileName)
-      && !dstShared && !LZ4IO_isStdout(dstFileName) && !LZ4IO_isDevNull(dstFileName) ) {
-        stat_t statbuf = srcState->st;
-        UTIL_setFileStat(dstFileName, &statbuf);
-    }
+#if PLATFORM_POSIX_VERSION < 1
+    if (copyStat) UTIL_setFileStat(dstFileName, &srcState->st);
+#endif
 
     if (LZ4IO_mustRemoveSrcFile(io_prefs, srcState, srcFileName) && !srcModified && !srcReplaced) {  /* --rm */
         if (remove(srcFileName))
