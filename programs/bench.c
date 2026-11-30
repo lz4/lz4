@@ -694,6 +694,21 @@ BMK_benchFilesSeparately(const char** fileNamesTable, unsigned nbFiles,
 }
 
 
+/* default display, once : what is measured, ex: "using 256 KB linked blocks, 1 worker thread" */
+static void BMK_displayMeasured(void)
+{
+    size_t const blockSize = g_customBlockSize ? g_customBlockSize : LZ4F_getBlockSize(g_framePrefs.frameInfo.blockSizeID);
+    if (g_displayLevel < 2) return;
+    DISPLAY("using ");
+    if (blockSize >= 1 KB) { DISPLAY("%u KB", (U32)(blockSize>>10)); } else { DISPLAY("%u bytes", (U32)blockSize); }
+    DISPLAY(" %s blocks, ", (g_framePrefs.frameInfo.blockMode == LZ4F_blockLinked) ? "linked" : "independent");
+    if (g_framePrefs.nbWorkers) {
+        DISPLAY("%u worker thread%s\n", g_framePrefs.nbWorkers, (g_framePrefs.nbWorkers > 1) ? "s" : "");
+    } else {
+        DISPLAY("single-thread\n");
+    }
+}
+
 int BMK_benchFiles(const char** fileNamesTable, unsigned nbFiles,
                    int cLevel, int cLevelLast,
                    const char* dictFileName)
@@ -718,6 +733,7 @@ int BMK_benchFiles(const char** fileNamesTable, unsigned nbFiles,
     if (cLevelLast < cLevel) cLevelLast = cLevel;
     if (cLevelLast > cLevel)
         DISPLAYLEVEL(2, "Benchmarking levels from %d to %d\n", cLevel, cLevelLast);
+    if (!g_decodeOnly) BMK_displayMeasured();
 
     if (dictFileName) {
         FILE* dictFile = NULL;
