@@ -63,6 +63,15 @@ case "$(uname)" in MINGW*|MSYS*|CYGWIN*) ;; *)
     head -c 1000 $FPREFIX-priv.lz4 > $FPREFIX-trunc.lz4
     ( umask 022; ! lz4 -d -f $FPREFIX-trunc.lz4 $FPREFIX-priv2 )
     ls -l $FPREFIX-priv2 | grep '^-rw-------'
+    # once complete, outputs get the source's permissions, whatever the umask
+    chmod 640 $FPREFIX-priv
+    ( umask 077
+      lz4 -f $FPREFIX-priv $FPREFIX-perm.lz4
+      lz4 -l -f $FPREFIX-priv $FPREFIX-perm-l.lz4
+      lz4 -d -f $FPREFIX-perm.lz4 $FPREFIX-perm )
+    for f in $FPREFIX-perm.lz4 $FPREFIX-perm-l.lz4 $FPREFIX-perm; do
+        ls -l $f | grep '^-rw-r-----'
+    done
     ;;
 esac
 # an output which is the input itself is refused, instead of truncating the input before it is read
