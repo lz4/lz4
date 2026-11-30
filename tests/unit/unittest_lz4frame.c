@@ -501,6 +501,55 @@ TEST(compressBegin_invalidBlockSizeIDs)
     }
 }
 
+/* the frame descriptor's one-bit fields only accept 0 and 1 */
+TEST(compressBegin_invalidFrameInfoFlags)
+{
+    static const unsigned invalidValues[] = { 2, 3, 255 };
+    LZ4F_cctx* const cctx = newCctx();
+    char header[LZ4F_HEADER_SIZE_MAX];
+    size_t n;
+    for (n = 0; n < ARRAY_SIZE(invalidValues); n++) {
+        {   LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+            prefs.frameInfo.blockMode = (LZ4F_blockMode_t)invalidValues[n];
+            ASSERT_LZ4F_ERROR(LZ4F_compressBegin(cctx, header, sizeof(header), &prefs), LZ4F_ERROR_blockMode_invalid);
+        }
+        {   LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+            prefs.frameInfo.blockChecksumFlag = (LZ4F_blockChecksum_t)invalidValues[n];
+            ASSERT_LZ4F_ERROR(LZ4F_compressBegin(cctx, header, sizeof(header), &prefs), LZ4F_ERROR_parameter_invalid);
+        }
+        {   LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+            prefs.frameInfo.contentChecksumFlag = (LZ4F_contentChecksum_t)invalidValues[n];
+            ASSERT_LZ4F_ERROR(LZ4F_compressBegin(cctx, header, sizeof(header), &prefs), LZ4F_ERROR_parameter_invalid);
+    }   }
+}
+
+/* an invalid blockMode used to be neither linked nor independent : the dictionary was copied into
+ * a buffer sized for independent blocks, or not allocated at all (autoFlush) */
+TEST(compressBegin_usingDict_invalidBlockMode)
+{
+    size_t const dictSize = 64 KB;
+    const void* const dict = UT_sample(dictSize);
+    size_t const srcSize = 70 KB;
+    const void* const src = UT_sample(srcSize);
+    size_t const capacity = LZ4F_compressFrameBound(srcSize, NULL);
+    char* const frame = (char*)UT_malloc(capacity);
+    unsigned autoFlush;
+    for (autoFlush = 0; autoFlush <= 1; autoFlush++) {
+        LZ4F_cctx* const cctx = newCctx();
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        prefs.autoFlush = autoFlush;
+        prefs.frameInfo.blockMode = (LZ4F_blockMode_t)2;
+        ASSERT_LZ4F_ERROR(LZ4F_compressBegin_usingDict(cctx, frame, capacity, dict, dictSize, &prefs),
+                          LZ4F_ERROR_blockMode_invalid);
+        /* the context is unaffected : a valid frame follows */
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        {   size_t const frameSize = LZ4F_OK(streamFrame(cctx, frame, capacity, src, srcSize, dict, dictSize, NULL, &prefs));
+            assertDecodesTo(frame, frameSize, dict, dictSize, src, srcSize);
+        }
+        UT_release(cctx);
+    }
+}
+
 /* a failed LZ4F_compressBegin() doesn't affect the frame in progress */
 TEST(compressBegin_failurePreservesFrame)
 {

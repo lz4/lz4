@@ -981,6 +981,11 @@ static size_t LZ4F_compressBegin_internal(LZ4F_cctx* cctx,
         RETURN_ERROR_IF(dstCapacity < headerSize, dstCapacity_tooSmall);
     }
     FORWARD_IF_ERROR( LZ4F_getBlockSize(preferencesPtr->frameInfo.blockSizeID) );
+    /* the frame descriptor's one-bit fields : any other value is written truncated, while compression
+     * keeps interpreting it (same checks as LZ4F_resumeFrame(), on the decoding side) */
+    RETURN_ERROR_IF((unsigned)preferencesPtr->frameInfo.blockMode > 1, blockMode_invalid);
+    RETURN_ERROR_IF((unsigned)preferencesPtr->frameInfo.blockChecksumFlag > 1, parameter_invalid);
+    RETURN_ERROR_IF((unsigned)preferencesPtr->frameInfo.contentChecksumFlag > 1, parameter_invalid);
     RETURN_ERROR_IF(dictSize > INT_MAX, parameter_invalid);
     /* from now on, a failure (allocation) leaves no frame in progress */
     LZ4F_invalidateFrame(cctx);   /* jobs of an abandoned frame : must complete before @cctx is modified */
