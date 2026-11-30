@@ -340,8 +340,9 @@ LZ4_FORCE_INLINE int LZ4HC_encodeSequence (
     /* Encode Literal length */
     {   size_t litLen = (size_t)(ip - anchor);
         LZ4_STATIC_ASSERT(notLimited == 0);
-        /* Check output limit */
-        if (limit && ((op + (litLen / 255) + litLen + (2 + 1 + LASTLITERALS)) > oend)) {
+        /* Check output limit : compares sizes, as op + size could exceed the address space (32-bit).
+         * Signed : in fillOutput mode, oend precedes op when dst is too small for any sequence */
+        if (limit && (oend - op < (ptrdiff_t)((litLen / 255) + litLen + (2 + 1 + LASTLITERALS)))) {
             DEBUGLOG(6, "Not enough room to write %i literals (%i bytes remaining)",
                     (int)litLen, (int)(oend - op));
             op = token;
@@ -369,7 +370,7 @@ LZ4_FORCE_INLINE int LZ4HC_encodeSequence (
     /* Encode MatchLength */
     assert(matchLength >= MINMATCH);
     {   size_t mlCode = (size_t)matchLength - MINMATCH;
-        if (limit && (op + (mlCode / 255) + (1 + LASTLITERALS) > oend)) {
+        if (limit && (oend - op < (ptrdiff_t)((mlCode / 255) + (1 + LASTLITERALS)))) {
             DEBUGLOG(6, "Not enough room to write match length");
             op = token;
             return 1;

@@ -183,6 +183,11 @@ void* UT_noise(size_t size);
 void* UT_fixedSample(size_t size);
 void* UT_fixedNoise(size_t size);
 
+/* UT_noMatch() :
+ * @return : @size bytes (up to 64 MB) where no sequence of 4 bytes repeats : no match, at any level.
+ * Released at the end of the test. */
+void* UT_noMatch(size_t size);
+
 
 /*-************************************
 *  Implementation of assertions

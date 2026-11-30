@@ -25,6 +25,7 @@
 
 #include "unittest.h"
 #include <limits.h>     /* INT_MIN, INT_MAX */
+#include <stdint.h>     /* uintptr_t */
 #include <string.h>     /* memset, memcpy, memcmp */
 #ifndef LZ4_DISABLE_DEPRECATE_WARNINGS
 #  define LZ4_DISABLE_DEPRECATE_WARNINGS   /* LZ4_resetStreamHC */
@@ -376,6 +377,39 @@ TEST(compress_HC_destSize_longSequence)
     ASSERT_EQ(cSize, targetSize);   /* fills dst exactly */
     ASSERT_EQ(dst[targetSize], sentinel);
     ASSERT_MSG(readSize >= 1045000, "doesn't compress enough (%i -> %i)", readSize, cSize);
+}
+
+/* dst near the top of the address space (see compress_dstNearAddressSpaceEnd in unittest_lz4.c) :
+ * a match after a run of literals longer than the room left */
+TEST(compress_HC_dstNearAddressSpaceEnd)
+{
+    static const int levels[] = { 2, 9, 12 };   /* LZ4MID, hash chain, optimal parser */
+    enum { capacity = 4 KB };
+    char dst[capacity + 16];   /* then a sentinel */
+    size_t const room = (size_t)0 - (uintptr_t)dst;   /* up to the top of the address space */
+    size_t const srcSize = room + 192 KB;
+    unsigned char sentinel[16];
+    char* src;
+    void* state;
+    size_t i;
+    if (sizeof(void*) != 4 || room > 32 MB) return;   /* dst isn't near the top */
+    memset(sentinel, 0xA5, sizeof(sentinel));
+    memcpy(dst + capacity, sentinel, sizeof(sentinel));
+    src = (char*)UT_noMatch(srcSize);
+    memset(src + srcSize - 128 KB, 'A', 128 KB - 64);
+    state = UT_malloc((size_t)LZ4_sizeofStateHC());
+    for (i = 0; i < ARRAY_SIZE(levels); i++) {
+        int consumed = (int)srcSize;
+        int r;
+        char* decoded;
+        ASSERT_EQ(LZ4_compress_HC_extStateHC(state, src, dst, (int)srcSize, capacity, levels[i]), 0);
+        r = LZ4_compress_HC_destSize(state, src, dst, &consumed, capacity, levels[i]);
+        ASSERT(r > 0 && r <= capacity && consumed > 0);
+        decoded = (char*)UT_malloc((size_t)consumed);
+        ASSERT_EQ(LZ4_decompress_safe(dst, decoded, r, consumed), consumed);
+        ASSERT_MEMEQ(decoded, src, (size_t)consumed);
+    }
+    ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
 }
 
 /* a failed compression doesn't lose parameters */

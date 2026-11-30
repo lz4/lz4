@@ -159,6 +159,17 @@ void* UT_fixedNoise(size_t size)
     return buffer;
 }
 
+void* UT_noMatch(size_t size)
+{
+    unsigned char* const buffer = (unsigned char*)UT_malloc(size);
+    size_t n;
+    for (n = 0; n < size; n++) {   /* 4-byte words counting up, each byte tagged with its position in the word */
+        unsigned const pos = (unsigned)(n % 4);
+        buffer[n] = (unsigned char)((pos << 6) | ((n / 4 >> (6 * pos)) & 0x3F));
+    }
+    return buffer;
+}
+
 
 /*-************************************
 *  Assertions

@@ -1471,7 +1471,7 @@ LZ4_FORCE_INLINE int LZ4_compress_generic(
                  LZ4_stream_t_internal* const cctx,
                  const char* const src,
                  char* const dst,
-                 const int srcSize,
+                 int srcSize,
                  int *inputConsumed, /* only written when outputDirective == fillOutput */
                  const int dstCapacity,
                  const limitedOutput_directive outputDirective,
@@ -1485,6 +1485,16 @@ LZ4_FORCE_INLINE int LZ4_compress_generic(
 
     if ((U32)srcSize > (U32)LZ4_MAX_INPUT_SIZE) { return 0; }  /* Unsupported srcSize, too large (or negative) */
     if (outputDirective != notLimited && dstCapacity <= 0) return 0;  /* no room, or negative capacity : nothing can be written */
+    if ((sizeof(void*) == 4) && (outputDirective != notLimited)) {
+        /* output checks compare op + length with olimit, and op + length stays below dst + LZ4_compressBound(srcSize).
+         * With 32-bit pointers, this sum can pass the end of the address space (dst near its top, such as a stack buffer) :
+         * then fail (limitedOutput), or compress less (fillOutput) */
+        size_t const room = (size_t)0 - (uptrval)dst;   /* up to the top of the address space */
+        if (room < (size_t)LZ4_COMPRESSBOUND(srcSize)) {
+            if ((outputDirective == limitedOutput) || (room < 16)) return 0;
+            srcSize = (int)((room - 16) / 256 * 255);   /* LZ4_compressBound(srcSize) <= room */
+        }
+    }
     if (srcSize == 0) {   /* src == NULL supported if srcSize == 0 */
         DEBUGLOG(5, "Generating an empty block");
         assert(dst != NULL);
