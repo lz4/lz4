@@ -1063,6 +1063,35 @@ TEST(decompress_safe_matchLengthEnd)
     }
 }
 
+/* dst near the top of the address space, as a stack buffer of a 32-bit program on a 64-bit kernel :
+ * the output limit checks must not wrap around, whatever the input size */
+TEST(compress_dstNearAddressSpaceEnd)
+{
+    enum { capacity = 4 KB };
+    char dst[capacity + 16];   /* then a sentinel */
+    size_t const room = (size_t)0 - (uintptr_t)dst;   /* up to the top of the address space */
+    size_t const srcSize = room + 64 KB;
+    unsigned char sentinel[16];
+    char* src;
+    int i;
+    if (sizeof(void*) != 4 || room > 32 MB) return;   /* dst isn't near the top */
+    memset(sentinel, 0xA5, sizeof(sentinel));
+    memcpy(dst + capacity, sentinel, sizeof(sentinel));
+    src = (char*)UT_noMatch(srcSize);   /* a single run of literals, longer than room */
+    ASSERT_EQ(LZ4_compress_default(src, dst, (int)srcSize, capacity), 0);
+    for (i = 0; i < 2; i++) {   /* destSize : any input longer than room */
+        const char* const input = i ? (const char*)UT_fixedSample(srcSize) : src;
+        int consumed = (int)srcSize;
+        int const r = LZ4_compress_destSize(input, dst, &consumed, capacity);
+        char* decoded;
+        ASSERT(r > 0 && r <= capacity && consumed > 0);
+        decoded = (char*)UT_malloc((size_t)consumed);
+        ASSERT_EQ(LZ4_decompress_safe(dst, decoded, r, consumed), consumed);
+        ASSERT_MEMEQ(decoded, input, (size_t)consumed);
+    }
+    ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
+}
+
 /* Aggressively pushes memory allocation limits,
  * and generates patterns which create address space overflow.
  * Only possible in 32-bit mode */
