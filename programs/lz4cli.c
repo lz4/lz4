@@ -510,7 +510,8 @@ int main(int argCount, const char** argv)
         contentSizeFlag=0,
         nbWorkersRequested=0,   /* -T#, or LZ4_NBWORKERS */
         singleThread=0,         /* --single-thread */
-        frameCrcRequested=0;    /* --frame-crc */
+        frameCrcRequested=0,    /* --frame-crc */
+        blockSizeRequested=0;   /* -B# */
     unsigned nbWorkers = init_nbWorkers(&nbWorkersRequested);
     U64 memoryBudget = init_memoryBudget();   /* 0 : default */
     operationMode_e mode = om_auto;
@@ -760,16 +761,11 @@ int main(int argCount, const char** argv)
                                 if (B < 4) badusage(exeName);
                                 if (B <= 7) {
                                     blockSize = LZ4IO_setBlockSizeID(prefs, B);
-                                    DISPLAYLEVEL(2, "using blocks of size %u KB \n", (U32)(blockSize>>10));
                                 } else {
                                     if (B < 32) badusage(exeName);
                                     blockSize = LZ4IO_setBlockSize(prefs, B);
-                                    if (blockSize >= 1024) {
-                                        DISPLAYLEVEL(2, "using blocks of size %u KB \n", (U32)(blockSize>>10));
-                                    } else {
-                                        DISPLAYLEVEL(2, "using blocks of size %u bytes \n", (U32)(blockSize));
-                                    }
                                 }
+                                blockSizeRequested = 1;
                                 break;
                             }
                         }
@@ -855,6 +851,12 @@ int main(int argCount, const char** argv)
     if ((mode == om_compress) || (mode == om_bench)) {
         DISPLAYLEVEL(4, "Blocks size : %u KB\n", (U32)(blockSize>>10));
     }
+    if (blockSizeRequested && (mode != om_bench)) {   /* the benchmark header describes blocks */
+        if (blockSize >= 1 KB) {
+            DISPLAYLEVEL(2, "using blocks of size %u KB \n", (U32)(blockSize>>10));
+        } else {
+            DISPLAYLEVEL(2, "using blocks of size %u bytes \n", (U32)blockSize);
+    }   }
 
     if (multiple_inputs) {
         input_filename = inFileNames[0];
