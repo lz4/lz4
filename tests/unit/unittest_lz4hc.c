@@ -386,13 +386,15 @@ TEST(compress_HC_dstNearAddressSpaceEnd)
     static const int levels[] = { 2, 9, 12 };   /* LZ4MID, hash chain, optimal parser */
     enum { capacity = 4 KB };
     char dst[capacity + 16];   /* then a sentinel */
-    size_t const room = (size_t)0 - (uintptr_t)dst;   /* up to the top of the address space */
-    size_t const srcSize = room + 192 KB;
+    size_t room, srcSize;
     unsigned char sentinel[16];
     char* src;
     void* state;
     size_t i;
-    if (sizeof(void*) != 4 || room > 32 MB) return;   /* dst isn't near the top */
+    if (sizeof(void*) != 4) return;
+    room = (size_t)0 - (uintptr_t)dst;   /* up to the top of the address space */
+    if (room > 32 MB) return;   /* dst isn't near the top */
+    srcSize = room + 192 KB;
     memset(sentinel, 0xA5, sizeof(sentinel));
     memcpy(dst + capacity, sentinel, sizeof(sentinel));
     src = (char*)UT_noMatch(srcSize);

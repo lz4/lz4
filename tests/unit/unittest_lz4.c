@@ -1069,12 +1069,14 @@ TEST(compress_dstNearAddressSpaceEnd)
 {
     enum { capacity = 4 KB };
     char dst[capacity + 16];   /* then a sentinel */
-    size_t const room = (size_t)0 - (uintptr_t)dst;   /* up to the top of the address space */
-    size_t const srcSize = room + 64 KB;
+    size_t room, srcSize;
     unsigned char sentinel[16];
     char* src;
     int i;
-    if (sizeof(void*) != 4 || room > 32 MB) return;   /* dst isn't near the top */
+    if (sizeof(void*) != 4) return;
+    room = (size_t)0 - (uintptr_t)dst;   /* up to the top of the address space */
+    if (room > 32 MB) return;   /* dst isn't near the top */
+    srcSize = room + 64 KB;
     memset(sentinel, 0xA5, sizeof(sentinel));
     memcpy(dst + capacity, sentinel, sizeof(sentinel));
     src = (char*)UT_noMatch(srcSize);   /* a single run of literals, longer than room */
