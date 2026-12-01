@@ -230,6 +230,9 @@ LZ4LIB_API const char* LZ4_versionString (void);   /**< library version string; 
  *     @return  : the number of bytes written into buffer 'dst' (necessarily <= dstCapacity)
  *                or 0 if compression fails
  * Note : This function is protected against buffer overflow scenarios (never writes outside 'dst' buffer, nor read outside 'source' buffer).
+ * Note 2 : 32-bit only : with 'dstCapacity' < LZ4_compressBound(srcSize), compression also fails
+ *          when 'dst' lies less than LZ4_compressBound(srcSize) bytes below the end of the address space
+ *          (such as a stack buffer of a 32-bit program on a 64-bit kernel), even if the result would fit.
  */
 LZ4LIB_API int LZ4_compress_default(const char* src, char* dst, int srcSize, int dstCapacity);
 
@@ -316,6 +319,9 @@ LZ4LIB_API int LZ4_compress_fast_extState (void* state, const char* src, char* d
  *        the receiving decompression function should provide
  *        a dstCapacity which is > decompressedSize, by at least 1 byte.
  *        See https://github.com/lz4/lz4/issues/859 for details
+ *
+ * Note 3 : 32-bit only : when 'dst' lies less than LZ4_compressBound(*srcSizePtr) bytes
+ *          below the end of the address space, less input may be read.
  */
 LZ4LIB_API int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr, int targetDstSize);
 
@@ -467,7 +473,7 @@ LZ4_attach_dictionary(LZ4_stream_t* workingStream,
  *  If dstCapacity >= LZ4_compressBound(srcSize), compression is guaranteed to succeed, and runs faster.
  *
  * @return : size of compressed block
- *           or 0 if there is an error (typically, cannot fit into 'dst').
+ *           or 0 if there is an error (typically, cannot fit into 'dst' : see also LZ4_compress_default(), Note 2).
  *
  *  Note 1 : Each invocation to LZ4_compress_fast_continue() generates a new block.
  *           Each block has precise boundaries.
