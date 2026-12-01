@@ -3,7 +3,7 @@ name: CMake Build Tests
 
 on:
   push:
-    branches: ['dev', 'release', '*cmake*']
+    branches: ['dev', 'release', '*cmake*', 'ci/**']
   pull_request:
     branches: ['dev', 'release']
 
