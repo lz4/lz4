@@ -24,6 +24,18 @@ BIG=$FPREFIX-big;      datagen -g5M -P70 > $BIG     # several 4 MB blocks
 REF=$FPREFIX-ref.lz4;  lz4 -q -f $SRC $REF
 BAD=$FPREFIX-bad.lz4;  cp $REF $BAD                 # wrong content checksum
 printf '\377' | dd of=$BAD bs=1 seek=$(($(wc -c < $REF) - 1)) conv=notrunc 2> /dev/null
+# DIAGNOSTIC (temporary, MinGW failure) : size, md5, first 16 and last 8 bytes, integrity of REF and BAD
+diag() {
+    for f in $REF $BAD; do
+        echo "DIAG $1 : $f size=$(wc -c < $f) md5=$(md5sum < $f | cut -c1-32)"
+        echo "DIAG $1 : $f head=$(od -An -tx1 -N16 $f | tr -d '\n')"
+        echo "DIAG $1 : $f tail=$(od -An -tx1 -j$(( $(wc -c < $f) - 8 )) $f | tr -d '\n')"
+    done
+    lz4 -t $REF && echo "DIAG $1 : REF integrity ok" || echo "DIAG $1 : REF integrity FAILED"
+    lz4 -dc $REF | cmp - $SRC && echo "DIAG $1 : REF decodes to SRC" || echo "DIAG $1 : REF does NOT decode to SRC"
+    echo "DIAG $1 : SRC size=$(wc -c < $SRC) md5=$(md5sum < $SRC | cut -c1-32)"
+}
+diag "after creation"
 mkdir $FPREFIX-bin   # lz4c : legacy commands, selected by the name of the tested executable
 LZ4=$(command -v lz4)
 cp "$LZ4" "$FPREFIX-bin/lz4c${LZ4##*/lz4}"
@@ -78,6 +90,9 @@ rejected "-B0" "-B3" "-B8" "-B9"   # block size IDs : 4 to 7 ; custom block size
 accepted "-B32"
 
 # content checksum : verified, unless --no-crc
+diag "before decoding BAD"
+lz4 -vvv -dc --no-crc $BAD > $FPREFIX-diag.out || echo "DIAG : lz4 -vvv -dc --no-crc BAD : rc=$?"
+echo "DIAG : decoded size=$(wc -c < $FPREFIX-diag.out)"
 fails "lz4 -dc $BAD"
 lz4 -dc --no-crc $BAD | cmp - $SRC
 
