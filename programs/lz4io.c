@@ -558,7 +558,6 @@ static int LZ4IO_isSameFile(const UTIL_dir_t* dir, const char* srcFileName, cons
 }
 
 /** FIO_openDstFile() :
- *  prefs is writable, because sparseFileSupport might be updated.
  *  condition : `dstFileName` must be non-NULL.
  * @dir : directory `dstFileName` and `srcFileName` are relative to, see UTIL_openDir()
  * @srcFileName : source whose attributes are copied once `dstFileName` is complete, or NULL
@@ -575,10 +574,6 @@ LZ4IO_openDstFile(const UTIL_dir_t* dir, const char* dstFileName, const LZ4IO_pr
         DISPLAYLEVEL(4, "Using stdout for output \n");
         f = stdout;
         SET_BINARY_MODE(stdout);
-        if (prefs->sparseFileSupport==1) {
-            DISPLAYLEVEL(4, "Sparse File Support automatically disabled on stdout ;"
-                            " to force-enable it, add --sparse command \n");
-        }
     } else {
         if (srcFileName != NULL && !LZ4IO_isStdin(srcFileName) && LZ4IO_isSameFile(dir, srcFileName, dstFileName)) {
             DISPLAYLEVEL(1, "%s: input and output are the same file; not overwritten \n", dstFileName);
@@ -621,12 +616,17 @@ LZ4IO_openDstFile(const UTIL_dir_t* dir, const char* dstFileName, const LZ4IO_pr
         if (f==NULL) DISPLAYLEVEL(1, "%s: %s\n", dstFileName, strerror(errno));
     }
 
-    /* sparse file */
-    {   int const sparseMode = (prefs->sparseFileSupport - (f==stdout)) > 0;
-        if (f && sparseMode) { SET_SPARSE_FILE_MODE(f); }
-    }
-
     return f;
+}
+
+/* LZ4IO_setSparseMode() :
+ * decompression only : runs of zeros are skipped, leaving holes (LZ4IO_fwriteSparse()).
+ * Compressed data has no such runs : marking its output sparse would bring nothing */
+static void LZ4IO_setSparseMode(FILE* f, const LZ4IO_prefs_t* prefs)
+{
+    if (f == stdout && prefs->sparseFileSupport == 1)
+        DISPLAYLEVEL(4, "Sparse File Support automatically disabled on stdout ; to force-enable it, add --sparse command \n");
+    if ((prefs->sparseFileSupport - (f == stdout)) > 0) { SET_SPARSE_FILE_MODE(f); }
 }
 
 
@@ -2992,6 +2992,7 @@ LZ4IO_decompressSrcFile(unsigned long long* outGenSize,
     } else {
         foutput = LZ4IO_openDstFile(dir, output_filename, prefs, input_filename);
         if (foutput==NULL) { fclose(finput); return 1; }
+        LZ4IO_setSparseMode(foutput, prefs);
     }
     assert(foutput != NULL);
     srcState = LZ4IO_getSrcState(finput);
@@ -3058,6 +3059,7 @@ int LZ4IO_decompressMultipleFilenames(
     if (LZ4IO_isStdout(suffix) || LZ4IO_isDevNull(suffix)) {
         ress.dstFile = LZ4IO_openDstFile(&g_namesAsGiven, suffix, prefs, NULL);
         if (ress.dstFile == NULL) END_PROCESS(76, "Cannot open destination %s", suffix);
+        LZ4IO_setSparseMode(ress.dstFile, prefs);
     }
 
     for (i=0; i<ifntSize; i++) {
