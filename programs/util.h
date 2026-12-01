@@ -607,7 +607,19 @@ UTIL_createFileList(const char** inputNames, unsigned inputNamesNb,
             while (n < nbFiles) roots[n++] = rootLength;
     }   }
 
-    if (nbFiles == 0) { free(buf); return NULL; }
+    if (nbFiles == 0) {
+        /* No input files (e.g. `lz4 -r <empty dir>`): not an error.
+         * Return a valid empty, NULL-terminated table so callers can
+         * distinguish "no files matched" from an allocation failure. */
+        fileTable = (const char**)malloc(sizeof(const char*));
+        if (!fileTable) { free(buf); return NULL; }
+        fileTable[0] = NULL;
+        free(buf);
+        *allocatedBuffer = NULL;
+        *allocatedNamesNb = 0;
+        *rootLengths = NULL;
+        return fileTable;
+    }
 
     fileTable = (const char**)malloc(((size_t)nbFiles+1) * sizeof(const char*));
     if (!fileTable) { free(buf); free(roots); return NULL; }

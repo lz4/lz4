@@ -869,6 +869,15 @@ int main(int argCount, const char** argv)
                 free((void*)inFileNames);
                 inFileNames = extendedFileList;
                 ifnIdx = fileNamesNb;
+                if (ifnIdx == 0) {
+                    /* Recursive expansion matched no files (e.g. an empty
+                     * directory). This is not an error: there is simply
+                     * nothing to do. Exit cleanly instead of falling through
+                     * and trying to compress the directory itself, which would
+                     * emit "is a directory -- ignored" and exit 1. */
+                    operationResult = 0;
+                    goto _cleanup;
+                }
         }   }
 #endif
     }
