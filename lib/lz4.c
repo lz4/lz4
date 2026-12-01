@@ -1596,7 +1596,7 @@ static int LZ4_outputMayWrap(const char* dst, int srcSize)
  * (see comment in lz4.h on LZ4_resetStream_fast() for a definition of
  * "correctly initialized").
  */
-LZ4_SEPARATE_FUNCTION int LZ4_compress_fastReset_internal(void* state, const char* src, char* dst, int srcSize, int dstCapacity, int acceleration)
+LZ4_SEPARATE_FUNCTION int LZ4_compress_fastReset_unguarded(void* state, const char* src, char* dst, int srcSize, int dstCapacity, int acceleration)
 {
     LZ4_stream_t_internal* const ctx = &((LZ4_stream_t*)state)->internal_donotuse;
     acceleration = LZ4_clampAcceleration(acceleration);
@@ -1612,7 +1612,7 @@ LZ4_SEPARATE_FUNCTION int LZ4_compress_fastReset_internal(void* state, const cha
 int LZ4_compress_fast_extState_fastReset(void* state, const char* src, char* dst, int srcSize, int dstCapacity, int acceleration)
 {
     if (LZ4_outputMayWrap(dst, srcSize)) return 0;
-    return LZ4_compress_fastReset_internal(state, src, dst, srcSize, dstCapacity, acceleration);
+    return LZ4_compress_fastReset_unguarded(state, src, dst, srcSize, dstCapacity, acceleration);
 }
 
 
@@ -1651,7 +1651,7 @@ static int LZ4_compress_destSize_extState_internal(LZ4_stream_t* state, const ch
     acceleration = LZ4_clampAcceleration(acceleration);
 
     if (targetDstSize >= LZ4_compressBound(*srcSizePtr)) {  /* compression success is guaranteed */
-        return LZ4_compress_fast_extState_fastReset(state, src, dst, *srcSizePtr, targetDstSize, acceleration);
+        return LZ4_compress_fastReset_unguarded(state, src, dst, *srcSizePtr, targetDstSize, acceleration);   /* dst holds LZ4_compressBound(srcSize) : no guard needed */
     } else {
         if (*srcSizePtr < LZ4_64Klimit) {
             return LZ4_compress_generic(&state->internal_donotuse, src, dst, *srcSizePtr, srcSizePtr, targetDstSize, fillOutput, byU16, noDict, noDictIssue, acceleration);
@@ -1670,18 +1670,22 @@ static void LZ4_destSize_limitInput(const char* dst, int* srcSizePtr)
     }
 }
 
-int LZ4_compress_destSize_extState(void* state, const char* src, char* dst, int* srcSizePtr, int targetDstSize, int acceleration)
+LZ4_SEPARATE_FUNCTION int LZ4_compress_destSize_extState_unguarded(void* state, const char* src, char* dst, int* srcSizePtr, int targetDstSize, int acceleration)
 {
-    int r;
-    LZ4_destSize_limitInput(dst, srcSizePtr);
-    r = LZ4_compress_destSize_extState_internal((LZ4_stream_t*)state, src, dst, srcSizePtr, targetDstSize, acceleration);
+    int const r = LZ4_compress_destSize_extState_internal((LZ4_stream_t*)state, src, dst, srcSizePtr, targetDstSize, acceleration);
     /* clean the state on exit */
     LZ4_initStream(state, sizeof (LZ4_stream_t));
     return r;
 }
 
+int LZ4_compress_destSize_extState(void* state, const char* src, char* dst, int* srcSizePtr, int targetDstSize, int acceleration)
+{
+    LZ4_destSize_limitInput(dst, srcSizePtr);
+    return LZ4_compress_destSize_extState_unguarded(state, src, dst, srcSizePtr, targetDstSize, acceleration);
+}
 
-int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr, int targetDstSize)
+
+LZ4_SEPARATE_FUNCTION int LZ4_compress_destSize_unguarded(const char* src, char* dst, int* srcSizePtr, int targetDstSize)
 {
     int result;
 #if (LZ4_HEAPMODE)
@@ -1691,13 +1695,18 @@ int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr, int targe
     LZ4_stream_t ctxBody;
     LZ4_stream_t* const ctx = &ctxBody;
 #endif
-    LZ4_destSize_limitInput(dst, srcSizePtr);
     result = LZ4_compress_destSize_extState_internal(ctx, src, dst, srcSizePtr, targetDstSize, 1);
 
 #if (LZ4_HEAPMODE)
     FREEMEM(ctx);
 #endif
     return result;
+}
+
+int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr, int targetDstSize)
+{
+    LZ4_destSize_limitInput(dst, srcSizePtr);
+    return LZ4_compress_destSize_unguarded(src, dst, srcSizePtr, targetDstSize);
 }
 
 
@@ -1921,7 +1930,7 @@ static void LZ4_clampTable(LZ4_stream_t_internal* cctx, U32 lowIdx)
 }
 
 
-LZ4_SEPARATE_FUNCTION int LZ4_compress_fast_continue_internal (LZ4_stream_t* LZ4_stream,
+LZ4_SEPARATE_FUNCTION int LZ4_compress_fast_continue_unguarded (LZ4_stream_t* LZ4_stream,
                                 const char* source, char* dest,
                                 int inputSize, int maxOutputSize,
                                 int acceleration)
@@ -2015,7 +2024,7 @@ int LZ4_compress_fast_continue (LZ4_stream_t* LZ4_stream,
                                 int acceleration)
 {
     if (LZ4_outputMayWrap(dest, inputSize)) return 0;
-    return LZ4_compress_fast_continue_internal(LZ4_stream, source, dest, inputSize, maxOutputSize, acceleration);
+    return LZ4_compress_fast_continue_unguarded(LZ4_stream, source, dest, inputSize, maxOutputSize, acceleration);
 }
 
 
