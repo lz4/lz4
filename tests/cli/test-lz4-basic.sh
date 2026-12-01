@@ -316,3 +316,13 @@ case "$(uname)" in MINGW*|MSYS*)
     test ! -e $FPREFIX-rjunc.out/f.lz4
     ;;
 esac
+
+# Windows : only decompressed outputs are marked sparse (compressed data has no runs of zeros to skip)
+case "$(uname)" in MINGW*|MSYS*)
+    head -c 1048576 /dev/zero > $FPREFIX-zeros
+    lz4 -q -f $FPREFIX-zeros $FPREFIX-zeros.lz4
+    lz4 -q -d -f $FPREFIX-zeros.lz4 $FPREFIX-zeros.dec
+    fsutil sparse queryflag "$(cygpath -w "$PWD/$FPREFIX-zeros.lz4")" | grep "NOT set as sparse"
+    fsutil sparse queryflag "$(cygpath -w "$PWD/$FPREFIX-zeros.dec")" | grep " is set as sparse"
+    ;;
+esac
