@@ -2390,7 +2390,7 @@ LZ4_decompress_generic(
         if (unlikely(outputSize==0)) {
             /* Empty output buffer */
             if (partialDecoding) return 0;
-            if ((srcSize==1) && (*ip==0)) return 0;   /* empty block */
+            if ((srcSize==1) && ((*ip >> ML_BITS)==0)) return 0;   /* empty block : last token without literals (its matchlength bits are unused) */
             return (srcSize > 1) ? -2 : -1;   /* -2 : output buffer too small */
         }
         if (unlikely(srcSize<=0)) { return -1; }
