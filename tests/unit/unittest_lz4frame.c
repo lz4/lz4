@@ -256,6 +256,45 @@ TEST(compressBound_nullPreferences)
         ASSERT_MSG(LZ4F_compressBound(srcSizes[i], NULL) >= LZ4F_compressBound(srcSizes[i], &prefs), "srcSize %u", (unsigned)srcSizes[i]);
 }
 
+/* Programs compare LZ4F_getErrorCode() results with LZ4F_errorCodes values, possibly from another version
+ * of the library (shared library) : values never change, new codes are only added before LZ4F_ERROR_maxCode */
+TEST(errorCodes_values)
+{
+#   define UT_CODE(name, value) { LZ4F_##name, value, #name }
+    static const struct { LZ4F_errorCodes code; int value; const char* name; } codes[] = {
+        UT_CODE(OK_NoError, 0),
+        UT_CODE(ERROR_GENERIC, 1),
+        UT_CODE(ERROR_maxBlockSize_invalid, 2),
+        UT_CODE(ERROR_blockMode_invalid, 3),
+        UT_CODE(ERROR_parameter_invalid, 4),
+        UT_CODE(ERROR_compressionLevel_invalid, 5),
+        UT_CODE(ERROR_headerVersion_wrong, 6),
+        UT_CODE(ERROR_blockChecksum_invalid, 7),
+        UT_CODE(ERROR_reservedFlag_set, 8),
+        UT_CODE(ERROR_allocation_failed, 9),
+        UT_CODE(ERROR_srcSize_tooLarge, 10),
+        UT_CODE(ERROR_dstCapacity_tooSmall, 11),
+        UT_CODE(ERROR_frameHeader_incomplete, 12),
+        UT_CODE(ERROR_frameType_unknown, 13),
+        UT_CODE(ERROR_frameSize_wrong, 14),
+        UT_CODE(ERROR_srcPtr_wrong, 15),
+        UT_CODE(ERROR_decompressionFailed, 16),
+        UT_CODE(ERROR_headerChecksum_invalid, 17),
+        UT_CODE(ERROR_contentChecksum_invalid, 18),
+        UT_CODE(ERROR_frameDecoding_alreadyStarted, 19),
+        UT_CODE(ERROR_compressionState_uninitialized, 20),
+        UT_CODE(ERROR_parameter_null, 21),
+        UT_CODE(ERROR_io_write, 22),
+        UT_CODE(ERROR_io_read, 23)
+    };
+#   undef UT_CODE
+    size_t i;
+    for (i = 0; i < ARRAY_SIZE(codes); i++)
+        ASSERT_MSG((int)codes[i].code == codes[i].value, "LZ4F_%s == %i, expected %i", codes[i].name, (int)codes[i].code, codes[i].value);
+    ASSERT_MSG((int)LZ4F_ERROR_maxCode == (int)ARRAY_SIZE(codes), "LZ4F_ERROR_maxCode == %i : new error code, add it to this test", (int)LZ4F_ERROR_maxCode);
+    ASSERT_EQ(LZ4F_ERROR_dstMaxSize_tooSmall, LZ4F_ERROR_dstCapacity_tooSmall);   /* former name, still in use */
+}
+
 TEST(getBlockSize)
 {
     unsigned id;
