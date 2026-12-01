@@ -172,8 +172,8 @@ extern "C" {
 
 /*------   Version   ------*/
 #define LZ4_VERSION_MAJOR    1    /* for breaking interface changes  */
-#define LZ4_VERSION_MINOR   11    /* for new (non-breaking) interface capabilities */
-#define LZ4_VERSION_RELEASE  2    /* for tweaks, bug-fixes, or development */
+#define LZ4_VERSION_MINOR   12    /* for new (non-breaking) interface capabilities */
+#define LZ4_VERSION_RELEASE  0    /* for tweaks, bug-fixes, or development */
 
 #define LZ4_VERSION_NUMBER (LZ4_VERSION_MAJOR *100*100 + LZ4_VERSION_MINOR *100 + LZ4_VERSION_RELEASE)
 
@@ -674,7 +674,7 @@ LZ4LIB_STATIC_API int LZ4_compress_fast_extState_fastReset (void* state, const c
  */
 LZ4LIB_STATIC_API int LZ4_compress_destSize_extState(void* state, const char* src, char* dst, int* srcSizePtr, int targetDstSize, int acceleration);
 
-/*! LZ4_decompress_incomplete() : v1.11.2+ (experimental)
+/*! LZ4_decompress_incomplete() : v1.12.0+ (experimental)
  *  Decompresses the beginning of a block, while the rest is not available yet :
  *  `*srcSizePtr` bytes at `src`, into `dst` of size `dstCapacity`.
  *  Decoding stops before the first sequence it can't decode : not entirely within input,

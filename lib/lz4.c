@@ -743,11 +743,14 @@ unsigned LZ4_count(const BYTE* pIn, const BYTE* pMatch, const BYTE* pInLimit)
             return LZ4_NbCommonBytes(diff);
     }   }
 
+    /* no `continue` : gcc predicts it unlikely, and moves the loop body out of line (#2145) */
     while (likely(pIn < pInLimit-(STEPSIZE-1))) {
         reg_t const diff = LZ4_read_ARCH(pMatch) ^ LZ4_read_ARCH(pIn);
-        if (!diff) { pIn+=STEPSIZE; pMatch+=STEPSIZE; continue; }
-        pIn += LZ4_NbCommonBytes(diff);
-        return (unsigned)(pIn - pStart);
+        if (diff) {
+            pIn += LZ4_NbCommonBytes(diff);
+            return (unsigned)(pIn - pStart);
+        }
+        pIn+=STEPSIZE; pMatch+=STEPSIZE;
     }
 
     if ((STEPSIZE==8) && (pIn<(pInLimit-3)) && (LZ4_read32(pMatch) == LZ4_read32(pIn))) { pIn+=4; pMatch+=4; }
