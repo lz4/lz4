@@ -102,6 +102,9 @@
 #ifndef LZ4_STATIC_LINKING_ONLY
 #  define LZ4_STATIC_LINKING_ONLY
 #endif
+#ifdef LZ4LIB_VISIBILITY
+#  define LZ4_CUSTOM_VISIBILITY   /* public functions may be static : see LZ4_SEPARATE_FUNCTION */
+#endif
 #include "lz4.h"
 /* see also "memory routines" below */
 
@@ -146,11 +149,15 @@
 #endif
 
 /* LZ4_SEPARATE_FUNCTION : not inlined, and compiled as if called from elsewhere :
- * interprocedural optimizations don't change its code (calling convention, arguments) */
-#if defined(__GNUC__) || defined(__clang__)
-#  define LZ4_SEPARATE_FUNCTION static __attribute__((noinline, used))
-#else
-#  define LZ4_SEPARATE_FUNCTION LZ4_FORCE_NOINLINE
+ * interprocedural optimizations don't change its code (calling convention, arguments).
+ * `used` would keep it even when its public caller is discarded : not with a custom LZ4LIB_VISIBILITY,
+ * which may make public functions static (such as an import into the Linux kernel) */
+#ifndef LZ4_SEPARATE_FUNCTION
+#  if (defined(__GNUC__) || defined(__clang__)) && !defined(LZ4_CUSTOM_VISIBILITY)
+#    define LZ4_SEPARATE_FUNCTION static __attribute__((noinline, used))
+#  else
+#    define LZ4_SEPARATE_FUNCTION LZ4_FORCE_NOINLINE
+#  endif
 #endif
 
 /* LZ4_FORCE_O2 and LZ4_FORCE_INLINE
@@ -1587,7 +1594,7 @@ int LZ4_compress_fast_extState(void* state, const char* source, char* dest, int 
  * code added there changes their register allocation, hence their speed */
 static int LZ4_outputMayWrap(const char* dst, int srcSize)
 {
-    return (sizeof(void*) == 4) && ((size_t)0 - (uptrval)dst < (size_t)LZ4_COMPRESSBOUND(srcSize));
+    return (sizeof(void*) == 4) & ((size_t)0 - (uptrval)dst < (size_t)LZ4_COMPRESSBOUND(srcSize));   /* & : both parameters stay referenced (MSVC C4100) */
 }
 
 /**
