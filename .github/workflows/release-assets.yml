@@ -48,7 +48,7 @@ jobs:
     - name: Build lz4.exe
       run: |
         gcc --version | head -1
-        make -C programs lz4 V=1
+        CFLAGS="${CFLAGS:+$CFLAGS }-fstack-protector-strong" make -C programs lz4 V=1
 
     - name: Check lz4.exe
       run: |
