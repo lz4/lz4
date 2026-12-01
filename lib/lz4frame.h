@@ -486,12 +486,12 @@ typedef struct LZ4F_dctx_s LZ4F_dctx;   /* incomplete type */
 typedef LZ4F_dctx* LZ4F_decompressionContext_t;   /* compatibility with previous API versions */
 
 /* values of LZ4F_decompressOptions_t.skipChecksums
- * Note : libraries before v1.11.2 read any non-zero value as LZ4F_skipAllChecksums */
+ * Note : libraries before v1.12.0 read any non-zero value as LZ4F_skipAllChecksums */
 typedef enum {
     LZ4F_verifyChecksums = 0,      /* default : verify all checksums present in the frame */
     LZ4F_skipAllChecksums = 1,     /* skip block checksums and content checksum */
-    LZ4F_skipContentChecksum = 2,  /* v1.11.2+ : skip only the content checksum, still verify block checksums */
-    LZ4F_skipBlockChecksums = 3    /* v1.11.2+ : skip only block checksums, still verify the content checksum */
+    LZ4F_skipContentChecksum = 2,  /* v1.12.0+ : skip only the content checksum, still verify block checksums */
+    LZ4F_skipBlockChecksums = 3    /* v1.12.0+ : skip only block checksums, still verify the content checksum */
 } LZ4F_skipChecksums_t;
 
 typedef struct {
@@ -574,7 +574,7 @@ LZ4FLIB_API size_t LZ4F_headerSize(const void* src, size_t srcSize);
  *     and not yet read enough information to decode the header,
  *     LZ4F_getFrameInfo() will fail.
  *
- *  3) After a frame has ended, with no input (*srcSizePtr == 0) (v1.11.2+) :
+ *  3) After a frame has ended, with no input (*srcSizePtr == 0) (v1.12.0+) :
  *     it provides the parameters of the frame that just ended, and returns 0.
  *     This lasts until LZ4F_decompress() starts reading the next frame,
  *     or until LZ4F_resetDecompressionContext().
@@ -860,7 +860,7 @@ LZ4FLIB_STATIC_API size_t LZ4F_getBlockSize(LZ4F_blockSizeID_t blockSizeID);
 **/
 LZ4FLIB_STATIC_API unsigned LZ4F_getMaxNbWorkers(void);
 
-/*! LZ4F_MT_JOBSIZE : v1.11.2+ (experimental, see LZ4F_preferences_t.nbWorkers)
+/*! LZ4F_MT_JOBSIZE : v1.12.0+ (experimental, see LZ4F_preferences_t.nbWorkers)
  *  Multi-threaded compression cuts input into jobs of a whole nb of blocks, up to LZ4F_MT_JOBSIZE,
  *  or a single block when larger. With linked blocks, job boundaries are part of the output.
  *  Defining another value when compiling the library is meant for tests only : it changes output of linked blocks.
@@ -908,7 +908,7 @@ LZ4F_resumeFrame(LZ4F_dctx* dctx, const LZ4F_frameInfo_t* frameInfo,
                  unsigned long long decodedPos,
                  const void* dict, size_t dictSize);
 
-/*! LZ4F_setProgressiveDecoding() : v1.11.2+ (experimental)
+/*! LZ4F_setProgressiveDecoding() : v1.12.0+ (experimental)
  *  @enable != 0 : LZ4F_decompress() outputs the first block of each frame as it arrives,
  *  instead of once received entirely : lower latency when input arrives slowly by segments (pipe, network).
  *  Next blocks, and blocks with a checksum (verified before output), are output once received entirely.

@@ -1,4 +1,4 @@
-v1.11.2
+v1.12.0
 cli  : default blocks are linked, of 256 KB (`-B5 -BD`, was `-B7 -BI`) : earlier output, less memory ; `-BI` for decoders requiring independent blocks
 cli  : `lz4 -t` tests every file argument, not only the first, by @immanuwell
 cli  : decompression keeps an existing output file when the source can't be opened, by @immanuwell
