@@ -379,6 +379,7 @@ endif
 
 test-fullbench: fullbench
 	./fullbench --no-prompt $(NB_LOOPS) $(TEST_FILES)
+	./fullbench --no-prompt -i1 -n1 $(TEST_FILES)   # fixed effort : one pass per function
 
 test-fullbench32: MCM_CFLAGS += -m32
 test-fullbench32: test-fullbench
