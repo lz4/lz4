@@ -926,6 +926,8 @@ LZ4FLIB_STATIC_API void LZ4F_setProgressiveDecoding(LZ4F_dctx* dctx, unsigned en
  *  These prototypes make it possible to pass custom allocation/free functions.
  *  LZ4F_customMem is provided at state creation time, using LZ4F_create*_advanced() listed below.
  *  All allocation/free operations will be completed using these custom variants instead of regular <stdlib.h> ones.
+ *  customAlloc and customFree must be both defined (customCalloc is optional), or none (default allocator) :
+ *  other combinations are rejected (v1.12.0+), LZ4F_create*_advanced() then return NULL.
  */
 typedef void* (*LZ4F_AllocFunction) (void* opaqueState, size_t size);
 typedef void* (*LZ4F_CallocFunction) (void* opaqueState, size_t size);
