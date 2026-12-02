@@ -194,23 +194,25 @@ LZ4F_errorCode_t LZ4F_readOpen_advanced(LZ4_readFile_t** lz4fRead, FILE* fp, LZ4
         RETURN_ERROR(parameter_null);
     }
 
-    /* Allocate read file structure */
-    readFile = (LZ4_readFile_t*)fileMalloc(sizeof(LZ4_readFile_t), customMem);
-    if (readFile == NULL) {
-        RETURN_ERROR(allocation_failed);
+    /* Initialize decompression context first : it rejects an invalid customMem, before any other allocation */
+    {   LZ4F_dctx* const dctx = LZ4F_createDecompressionContext_advanced(customMem, LZ4F_VERSION);
+        if (dctx == NULL) {
+            RETURN_ERROR(allocation_failed);
+        }
+
+        /* Allocate read file structure */
+        readFile = (LZ4_readFile_t*)fileMalloc(sizeof(LZ4_readFile_t), customMem);
+        if (readFile == NULL) {
+            LZ4F_freeDecompressionContext(dctx);
+            RETURN_ERROR(allocation_failed);
+        }
+        memset(readFile, 0, sizeof(*readFile));
+        readFile->dctxPtr = dctx;
     }
-    memset(readFile, 0, sizeof(*readFile));
     readFile->cmem = customMem;
 
     readFile->fp = fp;
     readFile->seekable = (ftell(fp) != -1L);   /* no position on pipes */
-
-    /* Initialize decompression context */
-    readFile->dctxPtr = LZ4F_createDecompressionContext_advanced(customMem, LZ4F_VERSION);
-    if (readFile->dctxPtr == NULL) {
-        freeReadFileResources(readFile);
-        RETURN_ERROR(allocation_failed);
-    }
 
     /* Read and parse the header */
     { LZ4F_errorCode_t const result = readAndParseHeader(readFile, fp);
@@ -517,12 +519,21 @@ LZ4F_errorCode_t LZ4F_writeOpen_advanced(LZ4_writeFile_t** lz4fWrite, FILE* fp, 
         RETURN_ERROR(maxBlockSize_invalid);
   } }
 
-  /* Allocate write file structure */
-  writeFile = (LZ4_writeFile_t*)fileMalloc(sizeof(LZ4_writeFile_t), customMem);
-  if (writeFile == NULL) {
-    RETURN_ERROR(allocation_failed);
+  /* Initialize compression context first : it rejects an invalid customMem, before any other allocation */
+  { LZ4F_cctx* const cctx = LZ4F_createCompressionContext_advanced(customMem, LZ4F_VERSION);
+    if (cctx == NULL) {
+      RETURN_ERROR(allocation_failed);
+    }
+
+    /* Allocate write file structure */
+    writeFile = (LZ4_writeFile_t*)fileMalloc(sizeof(LZ4_writeFile_t), customMem);
+    if (writeFile == NULL) {
+      LZ4F_freeCompressionContext(cctx);
+      RETURN_ERROR(allocation_failed);
+    }
+    memset(writeFile, 0, sizeof(*writeFile));
+    writeFile->cctxPtr = cctx;
   }
-  memset(writeFile, 0, sizeof(*writeFile));
   writeFile->cmem = customMem;
   writeFile->fp = fp;
   writeFile->errCode = LZ4F_OK_NoError;
@@ -532,13 +543,6 @@ LZ4F_errorCode_t LZ4F_writeOpen_advanced(LZ4_writeFile_t** lz4fWrite, FILE* fp, 
   writeFile->dstBufMaxSize = LZ4F_compressBound(blockSize, prefsPtr);
   writeFile->dstBuf = (LZ4_byte*)fileMalloc(writeFile->dstBufMaxSize, customMem);
   if (writeFile->dstBuf == NULL) {
-    freeWriteFileResources(writeFile);
-    RETURN_ERROR(allocation_failed);
-  }
-
-  /* Initialize compression context */
-  writeFile->cctxPtr = LZ4F_createCompressionContext_advanced(customMem, LZ4F_VERSION);
-  if (writeFile->cctxPtr == NULL) {
     freeWriteFileResources(writeFile);
     RETURN_ERROR(allocation_failed);
   }

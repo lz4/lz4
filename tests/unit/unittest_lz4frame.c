@@ -2153,6 +2153,55 @@ TEST(lz4file_customMem)
     ASSERT_EQ(mem->live, 0);
 }
 
+static void* failingCalloc(void* state, size_t size)
+{
+    void* const p = failingAlloc(state, size);
+    if (p != NULL) memset(p, 0, size);
+    return p;
+}
+
+/* LZ4F_CustomMem : customAlloc and customFree, both or none (customCalloc is optional).
+ * Other combinations are rejected before any allocation, instead of freeing memory with the wrong function. */
+TEST(customMem_combinations)
+{
+    char const dict[64] = { 0 };
+    unsigned combination;
+    for (combination = 0; combination < 8; combination++) {
+        int const valid = (combination == 0) || ((combination & 5) == 5);
+        allocState_t* const mem = newAllocState();
+        FILE* const file = newTmpFile();
+        LZ4F_CustomMem cmem;
+        LZ4F_cctx* cctx;
+        LZ4F_dctx* dctx;
+        LZ4F_CDict* cdict;
+        LZ4_writeFile_t* writeCtx;
+        LZ4_readFile_t* readCtx;
+        cmem.customAlloc  = (combination & 1) ? failingAlloc : NULL;
+        cmem.customCalloc = (combination & 2) ? failingCalloc : NULL;
+        cmem.customFree   = (combination & 4) ? countingFree : NULL;
+        cmem.opaqueState  = mem;
+
+        cctx = LZ4F_createCompressionContext_advanced(cmem, LZ4F_VERSION);
+        dctx = LZ4F_createDecompressionContext_advanced(cmem, LZ4F_VERSION);
+        cdict = LZ4F_createCDict_advanced(cmem, dict, sizeof(dict));
+        ASSERT_EQ(cctx != NULL, valid);
+        ASSERT_EQ(dctx != NULL, valid);
+        ASSERT_EQ(cdict != NULL, valid);
+        LZ4F_freeCompressionContext(cctx);
+        LZ4F_freeDecompressionContext(dctx);
+        LZ4F_freeCDict(cdict);
+
+        ASSERT_EQ(LZ4F_isError(LZ4F_writeOpen_advanced(&writeCtx, file, NULL, cmem)), !valid);
+        if (valid) LZ4F_OK(LZ4F_writeClose(writeCtx));   /* empty frame */
+        rewind(file);
+        ASSERT_EQ(LZ4F_isError(LZ4F_readOpen_advanced(&readCtx, file, cmem)), !valid);
+        if (valid) LZ4F_OK(LZ4F_readClose(readCtx));
+
+        ASSERT_EQ(mem->live, 0);
+        if (!valid) ASSERT_EQ(mem->nbAllocs, 0);
+    }
+}
+
 /* each allocation failure, while writing then reading a file, is reported, without leak */
 TEST(lz4file_allocFailures)
 {
