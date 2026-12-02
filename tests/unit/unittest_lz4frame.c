@@ -300,6 +300,7 @@ TEST(getBlockSize)
     unsigned id;
     for (id = LZ4F_max64KB; id <= LZ4F_max4MB; id++)
         ASSERT_EQ(LZ4F_OK(LZ4F_getBlockSize((LZ4F_blockSizeID_t)id)), (size_t)1 << (2*id + 8));
+    ASSERT_EQ(LZ4F_OK(LZ4F_getBlockSize(LZ4F_default)), (size_t)64 << 10);   /* documented default */
     ASSERT_LZ4F_ERROR(LZ4F_getBlockSize((LZ4F_blockSizeID_t)3), LZ4F_ERROR_maxBlockSize_invalid);
     ASSERT_LZ4F_ERROR(LZ4F_getBlockSize((LZ4F_blockSizeID_t)8), LZ4F_ERROR_maxBlockSize_invalid);
 }

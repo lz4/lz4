@@ -310,6 +310,16 @@ LZ4FLIB_API size_t LZ4F_compressFrameBound(size_t srcSize, const LZ4F_preference
  */
 LZ4FLIB_API int LZ4F_compressionLevel_max(void);   /* v1.8.0+ */
 
+/*! LZ4F_getBlockSize() : stable since v1.12.0 (experimental since v1.9.0)
+ * @return, in scalar format (size_t),
+ *          the maximum block size associated with @blockSizeID :
+ *          64 KB, 256 KB, 1 MB or 4 MB for LZ4F_max64KB to LZ4F_max4MB,
+ *          the library's default block size (currently 64 KB) for LZ4F_default,
+ *          or an error code (can be tested using LZ4F_isError()) if @blockSizeID is invalid.
+ *  Note : the parameter type is LZ4F_blockSizeID_t since v1.9.4 (formerly unsigned).
+ */
+LZ4FLIB_API size_t LZ4F_getBlockSize(LZ4F_blockSizeID_t blockSizeID);
+
 
 /*-***********************************
 *  Advanced compression functions
@@ -845,13 +855,6 @@ LZ4FLIB_STATIC_API LZ4F_errorCodes LZ4F_getErrorCode(size_t functionResult);
 /**********************************
  *  Advanced compression operations
  *********************************/
-
-/*! LZ4F_getBlockSize() :
- * @return, in scalar format (size_t),
- *          the maximum block size associated with @blockSizeID,
- *          or an error code (can be tested using LZ4F_isError()) if @blockSizeID is invalid.
-**/
-LZ4FLIB_STATIC_API size_t LZ4F_getBlockSize(LZ4F_blockSizeID_t blockSizeID);
 
 /*! LZ4F_getMaxNbWorkers() : v1.11.0+ (experimental, see LZ4F_preferences_t.nbWorkers)
  * @return : the maximum nb of worker threads a compression context can employ :
