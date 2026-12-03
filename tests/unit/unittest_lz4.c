@@ -1094,6 +1094,43 @@ TEST(compress_dstNearAddressSpaceEnd)
     ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
 }
 
+/* dst near the top of the address space, input longer than the room left, data which still fits :
+ * compression succeeds, and a stream continues from such a block */
+TEST(compress_dstNearAddressSpaceEnd_fits)
+{
+    enum { capacity = 256 KB };
+    char dst[capacity];   /* stack : near the top for 32-bit programs on 64-bit kernels */
+    size_t const size2 = 64 KB;
+    size_t room, srcSize;
+    char* src;
+    char* decoded;
+    char* dst2;
+    LZ4_stream_t* stream;
+    LZ4_streamDecode_t sd;
+    int r1, r2;
+    if (sizeof(void*) != 4) return;
+    room = (size_t)0 - (uintptr_t)dst;   /* up to the top of the address space */
+    if (room > 32 MB) return;   /* dst isn't near the top */
+    srcSize = room + 64 KB;
+    src = (char*)UT_malloc(srcSize + size2);
+    memset(src, 0, srcSize + size2);   /* compresses well below capacity */
+    decoded = (char*)UT_malloc(srcSize + size2);
+    r1 = LZ4_compress_default(src, dst, (int)srcSize, capacity);
+    ASSERT(r1 > 0);
+    ASSERT_EQ(LZ4_decompress_safe(dst, decoded, r1, (int)srcSize), (int)srcSize);
+    ASSERT_MEMEQ(decoded, src, srcSize);
+    /* stream : the block near the top, then a block which can reference it */
+    stream = newStream();
+    dst2 = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND((int)size2));
+    r1 = LZ4_compress_fast_continue(stream, src, dst, (int)srcSize, capacity, 1);
+    r2 = LZ4_compress_fast_continue(stream, src + srcSize, dst2, (int)size2, LZ4_COMPRESSBOUND((int)size2), 1);
+    ASSERT(r1 > 0 && r2 > 0);
+    LZ4_setStreamDecode(&sd, NULL, 0);
+    ASSERT_EQ(LZ4_decompress_safe_continue(&sd, dst, decoded, r1, (int)srcSize), (int)srcSize);
+    ASSERT_EQ(LZ4_decompress_safe_continue(&sd, dst2, decoded + srcSize, r2, (int)size2), (int)size2);
+    ASSERT_MEMEQ(decoded, src, srcSize + size2);
+}
+
 /* Aggressively pushes memory allocation limits,
  * and generates patterns which create address space overflow.
  * Only possible in 32-bit mode */
