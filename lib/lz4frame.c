@@ -481,7 +481,8 @@ static LZ4F_blockSizeID_t LZ4F_optimalBSID(const LZ4F_blockSizeID_t requestedBSI
  */
 static size_t LZ4F_compressBound_autoFlush(size_t srcSize, const LZ4F_preferences_t* prefsPtr)
 {
-    size_t const blockSize = LZ4F_getBlockSize(prefsPtr->frameInfo.blockSizeID);
+    size_t const bs = LZ4F_getBlockSize(prefsPtr->frameInfo.blockSizeID);
+    size_t const blockSize = LZ4F_isError(bs) ? 4 MB : bs;
     size_t const nbFullBlocks = srcSize / blockSize;
     size_t const lastBlockSize = srcSize & (blockSize-1);
     size_t const nbBlocks = nbFullBlocks + (lastBlockSize>0);
@@ -990,6 +991,7 @@ static size_t LZ4F_compressBegin_internal(LZ4F_cctx* cctx,
         RETURN_ERROR_IF(dstCapacity < headerSize, dstCapacity_tooSmall);
     }
     FORWARD_IF_ERROR( LZ4F_getBlockSize(preferencesPtr->frameInfo.blockSizeID) );
+    RETURN_ERROR_IF(dictBuffer == NULL && dictSize > 0, parameter_null);
     RETURN_ERROR_IF(dictSize > INT_MAX, parameter_invalid);
     /* from now on, a failure (allocation) leaves no frame in progress */
     LZ4F_invalidateFrame(cctx);   /* jobs of an abandoned frame : must complete before @cctx is modified */
@@ -3778,6 +3780,11 @@ size_t LZ4F_decompress_usingDict(LZ4F_dctx* dctx,
                        const void* dict, size_t dictSize,
                        const LZ4F_decompressOptions_t* decompressOptionsPtr)
 {
+    if (dict == NULL && dictSize > 0) {
+        if (srcSizePtr != NULL) *srcSizePtr = 0;
+        if (dstSizePtr != NULL) *dstSizePtr = 0;
+        RETURN_ERROR(parameter_null);
+    }
     if (dctx->dStage <= dstage_init) {
         dctx->dict = (const BYTE*)dict;
         dctx->dictSize = dictSize;
