@@ -258,6 +258,24 @@ echo "one" > $FPREFIX-rtree/f1
 echo "two" > $FPREFIX-rtree/sub/f2
 lz4 -q -r $FPREFIX-rtree
 lz4 -q -t -m $FPREFIX-rtree/f1.lz4 $FPREFIX-rtree/sub/f2.lz4
+# -r : empty directories are nothing to do, also without other inputs ; without any input : stdin
+mkdir -p $FPREFIX-rempty/sub
+lz4 -r $FPREFIX-rempty
+lz4 -d -r $FPREFIX-rempty
+echo "stdin" | lz4 -r -c | lz4 -d -c | grep "stdin"
+# a directory that can't be listed is an error, also with other inputs : as gzip
+mkdir -p $FPREFIX-rperm/ok $FPREFIX-rperm/no
+echo "ok" > $FPREFIX-rperm/ok/f
+chmod 000 $FPREFIX-rperm/no
+if ! ls $FPREFIX-rperm/no > /dev/null 2>&1; then   # (not as root)
+    rc1=0; lz4 -q -r $FPREFIX-rperm/no || rc1=$?
+    rc2=0; lz4 -q -r $FPREFIX-rperm || rc2=$?
+    chmod 755 $FPREFIX-rperm/no
+    test $rc1 -eq 1
+    test $rc2 -eq 1
+    lz4 -t $FPREFIX-rperm/ok/f.lz4   # the other files are processed
+fi
+chmod 755 $FPREFIX-rperm/no
 # Windows : also read-only, hidden and system files without the archive attribute
 case "$(uname)" in MINGW*|MSYS*|CYGWIN*)
     mkdir $FPREFIX-rattr

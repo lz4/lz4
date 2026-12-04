@@ -507,6 +507,7 @@ int main(int argCount, const char** argv)
         multiple_inputs=0,
         all_arguments_are_files=0,
         operationResult=0,
+        listingError=0,         /* -r : a directory couldn't be listed entirely */
         contentSizeFlag=0,
         nbWorkersRequested=0,   /* -T#, or LZ4_NBWORKERS */
         singleThread=0,         /* --single-thread */
@@ -861,15 +862,20 @@ int main(int argCount, const char** argv)
     if (multiple_inputs) {
         input_filename = inFileNames[0];
 #ifdef UTIL_HAS_CREATEFILELIST
-        if (recursive) {  /* at this stage, filenameTable is a list of paths, which can contain both files and directories */
-            const char** extendedFileList = UTIL_createFileList(inFileNames, ifnIdx, &fileNamesBuf, &fileNamesNb, &ifnRootLengths);
-            if (extendedFileList) {
-                unsigned u;
-                for (u=0; u<fileNamesNb; u++) DISPLAYLEVEL(4, "%u %s\n", u, extendedFileList[u]);
-                free((void*)inFileNames);
-                inFileNames = extendedFileList;
-                ifnIdx = fileNamesNb;
-        }   }
+        if (recursive && ifnIdx) {  /* at this stage, filenameTable is a list of paths, which can contain both files and directories */
+            const char** const extendedFileList = UTIL_createFileList(inFileNames, ifnIdx, &fileNamesBuf, &fileNamesNb, &ifnRootLengths, &listingError);
+            unsigned u;
+            if (extendedFileList == NULL) {
+                DISPLAYLEVEL(1, "Allocation error : not enough memory \n");
+                operationResult = 1;
+                goto _cleanup;
+            }
+            for (u=0; u<fileNamesNb; u++) DISPLAYLEVEL(4, "%u %s\n", u, extendedFileList[u]);
+            free((void*)inFileNames);
+            inFileNames = extendedFileList;
+            ifnIdx = fileNamesNb;
+            if (ifnIdx == 0) goto _cleanup;   /* no file found : nothing to do, as for an empty directory among other inputs */
+        }
 #endif
     }
 
@@ -1031,5 +1037,5 @@ _cleanup:
     free(ifnRootLengths);
     LZ4IO_freePreferences(prefs);
     free((void*)inFileNames);
-    return operationResult ? 1 : 0;
+    return (operationResult || listingError) ? 1 : 0;
 }
