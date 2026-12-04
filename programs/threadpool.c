@@ -25,6 +25,7 @@
 
 /* ======   Dependencies   ======= */
 #include <assert.h>
+#include <limits.h>   /* INT_MAX */
 #include "lz4conf.h"  /* LZ4IO_MULTITHREAD */
 #include "threadpool.h"
 
@@ -60,6 +61,8 @@ void TPool_free(TPool* ctx) {
 static int g_nbRunningJobs = 0;
 
 void TPool_submitJob(TPool* ctx, void (*job_function)(void*), void* arg) {
+    if (!ctx || !job_function) return;
+    assert(ctx == &g_poolCtx);
     (void)ctx;
     g_nbRunningJobs++;
     job_function(arg);
@@ -125,7 +128,8 @@ void TPool_free(TPool* pool)
     if (!pool) return;
 
     /* Signal workers to exit by posting NULL completions */
-    {   int i;
+    if (pool->completionPort) {
+        int i;
         for (i = 0; i < pool->nbWorkers; i++) {
             PostQueuedCompletionStatus(pool->completionPort, 0, 0, NULL);
         }
@@ -133,18 +137,19 @@ void TPool_free(TPool* pool)
 
     /* Wait for worker threads to finish, one by one (WaitForMultipleObjects() : up to MAXIMUM_WAIT_OBJECTS),
      * and close their handles */
-    {   int i;
+    if (pool->workerThreads) {
+        int i;
         for (i = 0; i < pool->nbWorkers; i++) {
             WaitForSingleObject(pool->workerThreads[i], INFINITE);
             CloseHandle(pool->workerThreads[i]);
         }
+        free(pool->workerThreads);
     }
-    free(pool->workerThreads);
-    CloseHandle(pool->completionPort);
+    if (pool->completionPort) CloseHandle(pool->completionPort);
 
     /* Clean up synchronization objects */
-    CloseHandle(pool->jobSlotAvail);
-    CloseHandle(pool->allJobsCompleted);
+    if (pool->jobSlotAvail) CloseHandle(pool->jobSlotAvail);
+    if (pool->allJobsCompleted) CloseHandle(pool->allJobsCompleted);
     DeleteCriticalSection(&pool->startLock);
 
     TPool_setUnawaited(pool, 0);
@@ -193,8 +198,10 @@ TPool* TPool_create(int nbWorkers, int queueSize)
 
     /* parameters sanitization */
     if (nbWorkers <= 0 || queueSize <= 0) return NULL;
+    if (queueSize > INT_MAX - nbWorkers) return NULL;
+    if ((size_t)nbWorkers > ((size_t)-1) / sizeof(HANDLE)) return NULL;
 
-    pool = calloc(1, sizeof(TPool));
+    pool = (TPool*)calloc(1, sizeof(TPool));
     if (!pool) return NULL;
     InitializeCriticalSection(&pool->startLock);
 
@@ -214,7 +221,7 @@ TPool* TPool_create(int nbWorkers, int queueSize)
 
     /* Worker threads : the first one now, so that jobs always progress, the others on demand */
     pool->maxWorkers = nbWorkers;
-    pool->workerThreads = (HANDLE*)malloc(sizeof(HANDLE) * nbWorkers);
+    pool->workerThreads = (HANDLE*)calloc((size_t)nbWorkers, sizeof(HANDLE));
     if (pool->workerThreads == NULL) { goto _cleanup; }
     if (!TPool_startWorker(pool)) { goto _cleanup; }
 
@@ -228,7 +235,7 @@ _cleanup:
 
 void TPool_submitJob(TPool* pool, void (*job_function)(void*), void* arg)
 {
-    assert(pool);
+    if (!pool || !job_function) return;
 
     TPool_setUnawaited(pool, 1);
 
@@ -246,15 +253,20 @@ void TPool_submitJob(TPool* pool, void (*job_function)(void*), void* arg)
     LeaveCriticalSection(&pool->startLock);
 
     /* Post the job directly to the completion port */
-    PostQueuedCompletionStatus(pool->completionPort,
-                               0, /* Bytes transferred not used */
-                               (ULONG_PTR)job_function, /* Store function pointer in completionKey */
-                               (LPOVERLAPPED)arg);      /* Store argument in overlapped */
+    if (!PostQueuedCompletionStatus(pool->completionPort,
+                                    0, /* Bytes transferred not used */
+                                    (ULONG_PTR)job_function, /* Store function pointer in completionKey */
+                                    (LPOVERLAPPED)arg)) {    /* Store argument in overlapped */
+        if (InterlockedDecrement(&pool->nbPendingJobs) == 0) {
+            SetEvent(pool->allJobsCompleted);
+        }
+        ReleaseSemaphore(pool->jobSlotAvail, 1, NULL);
+    }
 }
 
 void TPool_jobsCompleted(TPool* pool)
 {
-    assert(pool);
+    if (!pool) return;
     /* the event alone can't be trusted : it's never set if no job was submitted,
      * and can be left set by a job finishing just as a new one gets submitted */
     while (InterlockedCompareExchange(&pool->nbPendingJobs, 0, 0) > 0) {
@@ -363,25 +375,41 @@ static int TPool_startThread(TPool* ctx)
 
 TPool* TPool_create(int nbThreads, int queueSize)
 {
+    size_t const maxQueue = ((size_t)-1) / sizeof(TPool_job);
+    size_t const maxThreads = ((size_t)-1) / sizeof(pthread_t);
+    size_t qSize;
     TPool* ctx;
-    /* Check parameters */
-    if (nbThreads<1 || queueSize<1) { return NULL; }
+    /* Check parameters and guard against allocation / queue index overflow */
+    if (nbThreads < 1 || queueSize < 1) { return NULL; }
+    if (queueSize > INT_MAX - nbThreads) { return NULL; }
+    if ((size_t)queueSize >= maxQueue || (size_t)queueSize >= ((size_t)-1) / 2) { return NULL; }
+    if ((size_t)nbThreads > maxThreads) { return NULL; }
+    qSize = (size_t)queueSize + 1;
     /* Allocate the context and zero initialize */
     ctx = (TPool*)calloc(1, sizeof(TPool));
     if (!ctx) { return NULL; }
-    /* init pthread variables */
-    {   int error = 0;
-        error |= pthread_mutex_init(&ctx->queueMutex, NULL);
-        error |= pthread_cond_init(&ctx->queuePushCond, NULL);
-        error |= pthread_cond_init(&ctx->queuePopCond, NULL);
-        if (error) { TPool_free(ctx); return NULL; }
+    /* init pthread variables, destroying only initialized objects on partial failure */
+    if (pthread_mutex_init(&ctx->queueMutex, NULL) != 0) {
+        free(ctx);
+        return NULL;
+    }
+    if (pthread_cond_init(&ctx->queuePushCond, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->queueMutex);
+        free(ctx);
+        return NULL;
+    }
+    if (pthread_cond_init(&ctx->queuePopCond, NULL) != 0) {
+        pthread_cond_destroy(&ctx->queuePushCond);
+        pthread_mutex_destroy(&ctx->queueMutex);
+        free(ctx);
+        return NULL;
     }
     /* Initialize the job queue.
      * It needs one extra space since one space is wasted to differentiate
      * empty and full queues.
      */
-    ctx->queueSize = (size_t)queueSize + 1;
-    ctx->queue = (TPool_job*)calloc(1, ctx->queueSize * sizeof(TPool_job));
+    ctx->queueSize = qSize;
+    ctx->queue = (TPool_job*)calloc(ctx->queueSize, sizeof(TPool_job));
     if (ctx->queue == NULL) {
         TPool_free(ctx);
         return NULL;
@@ -392,7 +420,7 @@ TPool* TPool_create(int nbThreads, int queueSize)
     ctx->queueEmpty = 1;
     ctx->shutdown = 0;
     /* Allocate space for the thread handles */
-    ctx->threads = (pthread_t*)calloc(1, (size_t)nbThreads * sizeof(pthread_t));
+    ctx->threads = (pthread_t*)calloc((size_t)nbThreads, sizeof(pthread_t));
     if (ctx->threads == NULL) {
         TPool_free(ctx);
         return NULL;
@@ -469,6 +497,7 @@ static void TPool_shutdown(TPool* ctx) {
  *  Waits for all queued jobs to finish executing.
  */
 void TPool_jobsCompleted(TPool* ctx){
+    if (!ctx) return;
     pthread_mutex_lock(&ctx->queueMutex);
     while(!ctx->queueEmpty || ctx->numThreadsBusy > 0) {
         pthread_cond_wait(&ctx->queuePushCond, &ctx->queueMutex);
@@ -491,6 +520,7 @@ TPool_submitJob_internal(TPool* ctx, void (*job_function)(void*), void *arg)
     assert(ctx != NULL);
     if (ctx->shutdown) return;
 
+    TPool_setUnawaited(ctx, 1);
     ctx->queueEmpty = 0;
     ctx->queue[ctx->queueTail] = job;
     ctx->queueTail = (ctx->queueTail + 1) % ctx->queueSize;
@@ -505,8 +535,7 @@ TPool_submitJob_internal(TPool* ctx, void (*job_function)(void*), void *arg)
 
 void TPool_submitJob(TPool* ctx, void (*job_function)(void*), void* arg)
 {
-    assert(ctx != NULL);
-    TPool_setUnawaited(ctx, 1);
+    if (!ctx || !job_function) return;
     pthread_mutex_lock(&ctx->queueMutex);
     /* Wait until there is space in the queue for the new job */
     while (isQueueFull(ctx) && (!ctx->shutdown)) {

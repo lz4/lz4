@@ -131,8 +131,8 @@ $(eval $(call c_program_shared_o,fuzzer,$(LIB_OBJS) fuzz/fuzzer.o))
 frametest:
 $(eval $(call c_program_shared_o,frametest,$(LIBDIR)/lz4frame.o $(LIB_OBJS) fuzz/frametest.o))
 
-UNITTEST_OBJS := $(LIBDIR)/lz4frame.o $(LIBDIR)/lz4file.o $(LIB_OBJS) tools/datagen.o $(PRGDIR)/timefn.o \
-                 unit/unittest.o unit/lz4frame_helpers.o unit/unittest_lz4.o unit/unittest_lz4hc.o unit/unittest_lz4frame.o unit/unittest_lz4frameMT.o
+UNITTEST_OBJS := $(LIBDIR)/lz4frame.o $(LIBDIR)/lz4file.o $(LIB_OBJS) tools/datagen.o $(PRGDIR)/timefn.o $(PRGDIR)/threadpool.o \
+                 unit/unittest.o unit/lz4frame_helpers.o unit/unittest_lz4.o unit/unittest_lz4hc.o unit/unittest_lz4frame.o unit/unittest_lz4frameMT.o unit/unittest_threadpool.o
 unittest:
 $(eval $(call c_program_shared_o,unittest,$(UNITTEST_OBJS)))
 
@@ -158,7 +158,7 @@ frameMT-nomt: MCM_CPPFLAGS += -DLZ4F_NBWORKERS_MAX=128u
 $(eval $(call c_program,frameMT-nomt,$(FRAMEMT_OBJS)))
 
 # unit tests, with multi-threading support
-unittest-mt: MCM_CPPFLAGS += -DLZ4F_MULTITHREAD=1
+unittest-mt: MCM_CPPFLAGS += -DLZ4F_MULTITHREAD=1 -DLZ4IO_MULTITHREAD=1
 unittest-mt: MCM_LDFLAGS += $(PTHREAD_LDFLAGS)
 $(eval $(call c_program,unittest-mt,$(UNITTEST_OBJS)))
 
