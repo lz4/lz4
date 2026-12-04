@@ -40,3 +40,7 @@ Pull requests target the `dev` branch.
   Such a change gets its line in the same pull request : short, in the style of previous versions.
   Minor fixes (edge cases, invalid arguments, small speed changes) extend an existing grouped line, or get none.
   Bugs never released get none.
+
+## Deliberate limitations
+Not bugs : not to be changed, nor reported.
+- `lz4 -d` : a legacy frame (`lz4 -l`) following a frame is not supported (#2166).

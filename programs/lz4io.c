@@ -2574,6 +2574,8 @@ static void LZ4IO_decompressLZ4FChunk(void* arg)
                                 lz4fc->dictBuffer, lz4fc->dictBufferSize,
                                 &dOpt);
             if (LZ4F_isError(nextToLoad)) {
+                /* includes frameType_unknown : data following a frame which isn't a frame nor a skippable frame,
+                 * ex : a legacy frame, not supported after a frame (see lz4.1, Concatenation, and AGENTS.md) */
                 JOB_ERROR(34, "Decompression error : %s", LZ4F_getErrorName(nextToLoad));
                 break;
             }

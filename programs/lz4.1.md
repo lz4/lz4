@@ -70,6 +70,8 @@ For example:
 
 Then `lz4cat foo.lz4` is equivalent to `cat file1 file2`.
 
+Legacy frames (`-l`) are an exception : a legacy frame following a frame is not supported.
+
 OPTIONS
 -------
 
