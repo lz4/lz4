@@ -4556,3 +4556,94 @@ TEST(lz4file_seek_pipe)
     ASSERT_MEMEQ(buf, src + 3100, sizeof(buf));
 }
 #endif
+
+/* error-range sizes (such as an unchecked LZ4F error code or negative cast) are rejected
+ * without reading or writing past the caller buffer and without poisoning the handle */
+TEST(lz4file_invalidSizes)
+{
+    static const BYTE payload[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    BYTE decoded[16];
+    size_t const errSize = LZ4F_read(NULL, decoded, sizeof(decoded));
+    FILE* const f = newTmpFile();
+    LZ4_writeFile_t* wf = NULL;
+    LZ4_readFile_t* rf = NULL;
+
+    ASSERT(LZ4F_isError(errSize));
+    LZ4F_OK(LZ4F_writeOpen(&wf, f, NULL));
+    ASSERT_LZ4F_ERROR(LZ4F_write(wf, payload, (size_t)-1), LZ4F_ERROR_parameter_invalid);
+    ASSERT_LZ4F_ERROR(LZ4F_write(wf, payload, errSize), LZ4F_ERROR_parameter_invalid);
+    ASSERT_EQ(LZ4F_OK(LZ4F_write(wf, payload, sizeof(payload))), sizeof(payload));
+    LZ4F_OK(LZ4F_writeClose(wf));
+
+    rewind(f);
+    LZ4F_OK(LZ4F_readOpen(&rf, f));
+    ASSERT_LZ4F_ERROR(LZ4F_read(rf, decoded, (size_t)-1), LZ4F_ERROR_parameter_invalid);
+    ASSERT_LZ4F_ERROR(LZ4F_read(rf, decoded, errSize), LZ4F_ERROR_parameter_invalid);
+    ASSERT_EQ(LZ4F_OK(LZ4F_read(rf, decoded, sizeof(decoded))), sizeof(payload));
+    ASSERT_MEMEQ(decoded, payload, sizeof(payload));
+    ASSERT_EQ(LZ4F_read(rf, decoded, 1), 0);
+    LZ4F_OK(LZ4F_readClose(rf));
+}
+
+/* after a write failure, subsequent LZ4F_write() calls keep returning the recorded error
+ * instead of silently buffering into a broken frame */
+TEST(lz4file_writeAfterError)
+{
+    size_t const srcSize = 200 KB;
+    const BYTE* const src = (const BYTE*)UT_fixedSample(srcSize);
+    static const BYTE tail[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    FILE* const f = newTmpFile();
+    allocState_t* const mem = newAllocState();
+    LZ4F_CustomMem const cmem = { failingAlloc, NULL, countingFree, mem };
+    LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+    LZ4_writeFile_t* wf = NULL;
+    size_t openAllocs, r;
+
+    /* linked blocks + nbWorkers >= 1 activates job buffers allocated lazily in LZ4F_write()
+     * even in single-threaded builds, giving a portable write failure on all platforms */
+    prefs.frameInfo.blockMode = LZ4F_blockLinked;
+    prefs.nbWorkers = 1;
+    LZ4F_OK(LZ4F_writeOpen_advanced(&wf, f, &prefs, cmem));
+    openAllocs = mem->nbAllocs;
+    mem->failAt = openAllocs + 1;
+    r = LZ4F_write(wf, src, srcSize);
+    mem->failAt = 0;
+    ASSERT_LZ4F_ERROR(r, LZ4F_ERROR_allocation_failed);
+    ASSERT_LZ4F_ERROR(LZ4F_write(wf, tail, sizeof(tail)), LZ4F_ERROR_allocation_failed);
+    ASSERT_LZ4F_ERROR(LZ4F_writeClose(wf), LZ4F_ERROR_allocation_failed);
+    ASSERT_EQ(mem->live, 0);
+}
+
+/* LZ4F_seek() rejects extreme signed offsets cleanly without signed overflow or wraparound */
+TEST(lz4file_seek_bounds)
+{
+    long long const llongMax = (long long)((~(unsigned long long)0) >> 1);
+    long long const llongMin = -llongMax - 1;
+    size_t const srcSize = 4 KB;
+    const BYTE* const src = (const BYTE*)UT_fixedSample(srcSize);
+    BYTE buf[64];
+    FILE* const f = newTmpFile();
+    LZ4_readFile_t* rf;
+
+    fs_writeFrame(f, src, srcSize, NULL);
+    rewind(f);
+    rf = newReadFile(f);
+
+    LZ4F_OK(LZ4F_seek(rf, 1000, SEEK_SET));
+    ASSERT_LZ4F_ERROR(LZ4F_seek(rf, llongMin, SEEK_SET), LZ4F_ERROR_parameter_invalid);
+    ASSERT_LZ4F_ERROR(LZ4F_seek(rf, -1, SEEK_SET), LZ4F_ERROR_parameter_invalid);
+    ASSERT_LZ4F_ERROR(LZ4F_seek(rf, llongMin, SEEK_CUR), LZ4F_ERROR_parameter_invalid);
+    ASSERT_LZ4F_ERROR(LZ4F_seek(rf, -1001, SEEK_CUR), LZ4F_ERROR_parameter_invalid);
+    ASSERT_EQ(LZ4F_tell(rf), 1000);
+
+    ASSERT_EQ(LZ4F_OK(LZ4F_read(rf, buf, sizeof(buf))), sizeof(buf));
+    ASSERT_MEMEQ(buf, src + 1000, sizeof(buf));
+    LZ4F_OK(LZ4F_seek(rf, -64, SEEK_CUR));
+    ASSERT_EQ(LZ4F_tell(rf), 1000);
+    ASSERT_EQ(LZ4F_OK(LZ4F_read(rf, buf, sizeof(buf))), sizeof(buf));
+    ASSERT_MEMEQ(buf, src + 1000, sizeof(buf));
+
+    /* seeking forward to extreme offset hits EOF cleanly without wrapping backward */
+    ASSERT_LZ4F_ERROR(LZ4F_seek(rf, llongMax, SEEK_CUR), LZ4F_ERROR_parameter_invalid);
+    ASSERT_EQ(LZ4F_tell(rf), srcSize);
+}
