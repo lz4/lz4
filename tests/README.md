@@ -6,7 +6,7 @@ This directory is organized as follows :
 - `fuzz/` : randomized tests of the library (`fuzzer`, `frametest`, `frameMT`)
 - `cli/` : tests of the `lz4` command line (`test-lz4-*.sh`)
 - `compat/` : ABI, versions, installation, freestanding and build environment checks
-- `bench/` : `fullbench` (speed of each lz4 function)
+- `bench/` : `fullbench` (speed of each lz4 function), `fullbench-compare.sh` (compares two revisions with it)
 - `tools/` : `datagen` (synthetic data generator), `checkFrame` (frame properties checker)
 - `data/` : sample files
 
