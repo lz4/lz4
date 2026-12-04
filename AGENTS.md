@@ -33,7 +33,8 @@ Pull requests target the `dev` branch.
   and must also compile as C++ : see `CODING_STYLE`. Tests follow the same declaration rule.
 - CI builds with `-Werror` (C90 to C11, C++, 32-bit), and runs tests under sanitizers.
 - Speed matters : changes to compression or decompression code must be measured
-  (`lz4 -b`, `tests/fullbench`), not estimated.
+  (`lz4 -b`, `tests/fullbench`), not estimated. `tests/bench/fullbench-compare.sh` compares two revisions,
+  or a revision and the working tree, at fixed effort (instructions, cycles, speed), in 32 and 64-bit.
 - `NEWS` lists significant user-visible changes, not every change : data corruption or memory safety
   in valid usage, major features, API or behavior changes users must act on, large speed or ratio changes.
   Such a change gets its line in the same pull request : short, in the style of previous versions.
