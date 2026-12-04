@@ -201,9 +201,10 @@ static void LZ4IO_finalTimeDisplay(TIME_t timeStart, double cpuTimeStart, unsign
     DISPLAYLEVEL(1, " \n");                                       \
     TPool_setJobError(error);                                     \
 }
-#define END_PROCESS_OR_JOB_ERROR(fromJob, error, ...)             \
+/* END_PROCESS_OR_JOB_ERROR() : @jobError == NULL : exits ; otherwise, within a job : records the error, and sets *@jobError */
+#define END_PROCESS_OR_JOB_ERROR(jobError, error, ...)            \
 {                                                                 \
-    if (fromJob) JOB_ERROR(error, __VA_ARGS__)                    \
+    if (jobError) { *(jobError) = 1; JOB_ERROR(error, __VA_ARGS__) } \
     else END_PROCESS(error, __VA_ARGS__)                          \
 }
 
@@ -1938,12 +1939,13 @@ static unsigned LZ4IO_readLE32 (const void* p)
 }
 
 
+/* @writeError : NULL : exits on error ; within a job (writing thread) : set to 1 on error, see JOB_ERROR() */
 static unsigned
 LZ4IO_fwriteSparse(FILE* file,
                    const void* buffer, size_t bufferSize,
                    int sparseFileSupport,
                    unsigned storedSkips,
-                   int fromJob)
+                   int* writeError)
 {
     const size_t sizeT = sizeof(size_t);
     const size_t maskT = sizeT -1 ;
@@ -1956,14 +1958,14 @@ LZ4IO_fwriteSparse(FILE* file,
 
     if (!sparseMode) {  /* normal write */
         size_t const sizeCheck = fwrite(buffer, 1, bufferSize, file);
-        if (sizeCheck != bufferSize) END_PROCESS_OR_JOB_ERROR(fromJob, 70, "Write error : cannot write decoded block");
+        if (sizeCheck != bufferSize) END_PROCESS_OR_JOB_ERROR(writeError, 70, "Write error : cannot write decoded block");
         return 0;
     }
 
     /* avoid int overflow */
     if (storedSkips > 1 GB) {
         int const seekResult = UTIL_fseek(file, 1 GB, SEEK_CUR);
-        if (seekResult != 0) { END_PROCESS_OR_JOB_ERROR(fromJob, 71, "1 GB skip error (sparse file support)"); return 0; }
+        if (seekResult != 0) { END_PROCESS_OR_JOB_ERROR(writeError, 71, "1 GB skip error (sparse file support)"); return 0; }
         storedSkips -= 1 GB;
     }
 
@@ -1989,12 +1991,12 @@ LZ4IO_fwriteSparse(FILE* file,
                 if (storedSkips) {
                     errno = 0;
                     {   int const seekResult = UTIL_fseek(file, storedSkips, SEEK_CUR);
-                        if (seekResult) { END_PROCESS_OR_JOB_ERROR(fromJob, 72, "Sparse skip error(%d): %s ; try --no-sparse", (int)errno, strerror(errno)); return 0; }
+                        if (seekResult) { END_PROCESS_OR_JOB_ERROR(writeError, 72, "Sparse skip error(%d): %s ; try --no-sparse", (int)errno, strerror(errno)); return 0; }
                     }
                     storedSkips = 0;
                 }
                 {   size_t const sizeCheck = fwrite(dataT, sizeT, (size_t)(ptrT - dataT), file);
-                    if (sizeCheck != (size_t)(ptrT - dataT)) { END_PROCESS_OR_JOB_ERROR(fromJob, 73, "Write error : cannot write decoded block"); return 0; }
+                    if (sizeCheck != (size_t)(ptrT - dataT)) { END_PROCESS_OR_JOB_ERROR(writeError, 73, "Write error : cannot write decoded block"); return 0; }
             }   }
             storedSkips += (unsigned)(nb0T * sizeT);
             ptrT += nb0T;
@@ -2011,10 +2013,10 @@ LZ4IO_fwriteSparse(FILE* file,
         storedSkips += (unsigned) (restPtr - restStart);
         if (restPtr != restEnd) {
             int const seekResult = UTIL_fseek(file, storedSkips, SEEK_CUR);
-            if (seekResult) { END_PROCESS_OR_JOB_ERROR(fromJob, 74, "Sparse skip error ; try --no-sparse"); return 0; }
+            if (seekResult) { END_PROCESS_OR_JOB_ERROR(writeError, 74, "Sparse skip error ; try --no-sparse"); return 0; }
             storedSkips = 0;
             {   size_t const sizeCheck = fwrite(restPtr, 1, (size_t)(restEnd - restPtr), file);
-                if (sizeCheck != (size_t)(restEnd - restPtr)) { END_PROCESS_OR_JOB_ERROR(fromJob, 75, "Write error : cannot write decoded end of block"); return 0; }
+                if (sizeCheck != (size_t)(restEnd - restPtr)) { END_PROCESS_OR_JOB_ERROR(writeError, 75, "Write error : cannot write decoded end of block"); return 0; }
         }   }
     }
 
@@ -2043,6 +2045,7 @@ typedef struct {
     FILE* f;
     int sparseEnable;
     unsigned* storedSkips;
+    int* writeError;
     unsigned long long* totalSize;
 } ChunkToWrite;
 
@@ -2051,9 +2054,9 @@ static void LZ4IO_writeDecodedChunk(void* arg)
     ChunkToWrite* const ctw = (ChunkToWrite*)arg;
     assert(ctw != NULL);
 
-    if (!TPool_jobError()) {   /* otherwise, nothing more to write */
+    if (!*ctw->writeError) {   /* blocks decoded before a decoding error are written : only a write error stops writing */
         /* note: works because only 1 thread */
-        *ctw->storedSkips = LZ4IO_fwriteSparse(ctw->f, ctw->buffer, ctw->size, ctw->sparseEnable, *ctw->storedSkips, 1);
+        *ctw->storedSkips = LZ4IO_fwriteSparse(ctw->f, ctw->buffer, ctw->size, ctw->sparseEnable, *ctw->storedSkips, ctw->writeError);
         *ctw->totalSize += (unsigned long long)ctw->size;
         DISPLAYUPDATE(2, "\rDecompressed : %u MiB  ", (unsigned)(ctw->totalSize[0] >>20));
     }
@@ -2071,6 +2074,7 @@ typedef struct {
     FILE* foutput;
     int sparseEnable;
     unsigned* storedSkips;
+    int* writeError;
 } LegacyBlockInput;
 
 static void LZ4IO_decompressBlockLegacy(void* arg)
@@ -2098,6 +2102,7 @@ static void LZ4IO_decompressBlockLegacy(void* arg)
         ctw->f = lbi->foutput;
         ctw->sparseEnable = lbi->sparseEnable;
         ctw->storedSkips = lbi->storedSkips;
+        ctw->writeError = lbi->writeError;
         ctw->totalSize = lbi->totalSize;
         TPool_submitJob(lbi->wPool, LZ4IO_writeDecodedChunk, ctw);
     }
@@ -2111,6 +2116,7 @@ LZ4IO_decodeLegacyStream(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs
 {
     unsigned long long streamSize = 0;
     unsigned storedSkips = 0;
+    int writeError = 0;   /* employed by the writing thread */
 
     TPool* const tPool = TPool_create(1, 1);
     TPool* const wPool = TPool_create(1, 1);
@@ -2172,6 +2178,7 @@ LZ4IO_decodeLegacyStream(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs
                 lbi->foutput = foutput;
                 lbi->sparseEnable = prefs->sparseFileSupport;
                 lbi->storedSkips = &storedSkips;
+                lbi->writeError = &writeError;
                 TPool_submitJob(tPool, LZ4IO_decompressBlockLegacy, lbi);
             }
         }
@@ -2233,7 +2240,7 @@ LZ4IO_decodeLegacyStream(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs
             if (decodeSize < 0) END_PROCESS(64, "Decoding Failed ! Corrupted input detected !");
             streamSize += (unsigned long long)decodeSize;
             /* Write Block */
-            storedSkips = LZ4IO_fwriteSparse(foutput, out_buff, (size_t)decodeSize, prefs->sparseFileSupport, storedSkips, 0); /* success or die */
+            storedSkips = LZ4IO_fwriteSparse(foutput, out_buff, (size_t)decodeSize, prefs->sparseFileSupport, storedSkips, NULL); /* success or die */
     }   }
     if (ferror(finput)) END_PROCESS(65, "Read error : ferror");
 
@@ -2280,7 +2287,7 @@ LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs)
     else
         decodedSize = LZ4_decompress_safe(src, dst, (int)srcSize, (int)dstCapacity);
     if (decodedSize < 0) END_PROCESS(64, "Decoding Failed ! Corrupted input detected !");
-    {   unsigned const storedSkips = LZ4IO_fwriteSparse(foutput, dst, (size_t)decodedSize, prefs->sparseFileSupport, 0, 0); /* success or die */
+    {   unsigned const storedSkips = LZ4IO_fwriteSparse(foutput, dst, (size_t)decodedSize, prefs->sparseFileSupport, 0, NULL); /* success or die */
         LZ4IO_fwriteSparseEnd(foutput, storedSkips);
     }
 
@@ -2441,6 +2448,7 @@ typedef struct {
     BufferPool* bp;
     int sparseEnable;
     unsigned* storedSkips;
+    int* writeError;
     unsigned long long* totalSize;
 } LZ4FChunkToWrite;
 
@@ -2449,9 +2457,9 @@ static void LZ4IO_writeDecodedLZ4FChunk(void* arg)
     LZ4FChunkToWrite* const ctw = (LZ4FChunkToWrite*)arg;
     assert(ctw != NULL);
 
-    if (!TPool_jobError()) {   /* otherwise, nothing more to write */
+    if (!*ctw->writeError) {   /* buffers decoded before a decoding error are written : only a write error stops writing */
         /* note: works because only 1 thread */
-        *ctw->storedSkips = LZ4IO_fwriteSparse(ctw->fOut, ctw->bufOut.ptr, ctw->bufOut.size, ctw->sparseEnable, *ctw->storedSkips, 1);
+        *ctw->storedSkips = LZ4IO_fwriteSparse(ctw->fOut, ctw->bufOut.ptr, ctw->bufOut.size, ctw->sparseEnable, *ctw->storedSkips, ctw->writeError);
         *ctw->totalSize += (unsigned long long)ctw->bufOut.size; /* note: works because only 1 thread */
         DISPLAYUPDATE(2, "\rDecompressed : %u MiB  ", (unsigned)(ctw->totalSize[0] >> 20));
     }
@@ -2534,6 +2542,7 @@ typedef struct {
     FILE* foutput;
     int sparseEnable;
     unsigned* storedSkips;
+    int* writeError;
     LZ4IO_frameCheck_t* fc;
 } LZ4FChunk;
 
@@ -2606,6 +2615,7 @@ static void LZ4IO_decompressLZ4FChunk(void* arg)
             ctw->bp = lz4fc->bp;
             ctw->sparseEnable = lz4fc->sparseEnable;
             ctw->storedSkips = lz4fc->storedSkips;
+            ctw->writeError = lz4fc->writeError;
             ctw->totalSize = lz4fc->totalSize;
             TPool_submitJob(lz4fc->wPool, LZ4IO_writeDecodedLZ4FChunk, ctw);
         }
@@ -2637,6 +2647,7 @@ LZ4IO_decompressLZ4F(dRess_t ress,
     LZ4F_errorCode_t nextToLoad;
     LZ4F_errorCode_t lastStatus = 1;
     unsigned storedSkips = 0;
+    int writeError = 0;   /* employed by the writing thread */
     TPool* const tPool = TPool_create(1, 1);
     TPool* const wPool = TPool_create(1, OUTBUFF_QUEUE);
     BufferPool* const bp = LZ4IO_createBufferPool(OUTBUFF_SIZE);
@@ -2719,6 +2730,7 @@ LZ4IO_decompressLZ4F(dRess_t ress,
             lbi->foutput = dstFile;
             lbi->sparseEnable = prefs->sparseFileSupport;
             lbi->storedSkips = &storedSkips;
+            lbi->writeError = &writeError;
             lbi->fc = &fc;
             TPool_submitJob(tPool, LZ4IO_decompressLZ4FChunk, lbi);
         }
@@ -2798,7 +2810,7 @@ LZ4IO_decompressLZ4F(dRess_t ress,
             /* Write Block */
             if (decodedBytes) {
                 if (!prefs->testMode)
-                    storedSkips = LZ4IO_fwriteSparse(dstFile, ress.dstBuffer, decodedBytes, prefs->sparseFileSupport, storedSkips, 0);
+                    storedSkips = LZ4IO_fwriteSparse(dstFile, ress.dstBuffer, decodedBytes, prefs->sparseFileSupport, storedSkips, NULL);
                 filesize += decodedBytes;
                 DISPLAYUPDATE(2, "\rDecompressed : %u MiB  ", (unsigned)(filesize>>20));
             }
@@ -2841,7 +2853,7 @@ LZ4IO_passThrough(FILE* finput, FILE* foutput,
     while (readBytes) {
         readBytes = fread(buffer, 1, sizeof(buffer), finput);
         total += readBytes;
-        storedSkips = LZ4IO_fwriteSparse(foutput, buffer, readBytes, sparseFileSupport, storedSkips, 0);
+        storedSkips = LZ4IO_fwriteSparse(foutput, buffer, readBytes, sparseFileSupport, storedSkips, NULL);
     }
     if (ferror(finput)) END_PROCESS(51, "Read Error");
 

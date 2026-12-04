@@ -28,6 +28,7 @@ ERR=$FPREFIX-err
 # le32 N : N as 4 bytes, little endian ; skip SIZE : skippable frame of SIZE bytes
 le32() { printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 & 255)) $(($1 >> 8 & 255)) $(($1 >> 16 & 255)) $(($1 >> 24 & 255)))"; }
 skip() { printf '\120\052\115\030'; le32 $1; if [ $1 -gt 0 ]; then head -c $1 $SRC; fi; }   # (BSD head : no -c 0)
+flip() { b=$(od -An -tu1 -j$2 -N1 $1 | tr -d ' \n'); printf "$(printf '\\%03o' $((b ^ 255)))" | dd of=$1 bs=1 seek=$2 conv=notrunc 2> /dev/null; }   # flip FILE OFFSET
 # fails COMMAND MESSAGE : COMMAND fails with an error code, not a crash, and displays MESSAGE ("" : nothing)
 fails() {
     rc=0; sh -c "$1" > /dev/null 2> $ERR || rc=$?
@@ -83,7 +84,6 @@ lz4 -q -B4 $R $R.lz4
 test "$(wc -c < $R.lz4)" -eq 4194306
 lz4 -dc $R.lz4 > $OUT;  cmp $R $OUT
 # wrong checksums : detected
-flip() { b=$(od -An -tu1 -j$2 -N1 $1 | tr -d ' \n'); printf "$(printf '\\%03o' $((b ^ 255)))" | dd of=$1 bs=1 seek=$2 conv=notrunc 2> /dev/null; }   # flip FILE OFFSET
 for o in 4194302 4194303 4194304 4194305; do
     cp $R.lz4 $FPREFIX-bad.lz4;  flip $FPREFIX-bad.lz4 $o
     fails "lz4 -dc $FPREFIX-bad.lz4" "contentChecksum_invalid"
@@ -138,6 +138,19 @@ fails "lz4 -t $FPREFIX-bad.lz4" "too large"
 { skip 4; printf 'garbage!'; } > $FPREFIX-bad.lz4
 fails "lz4 -t $FPREFIX-bad.lz4" "undecodable data at position [0-9]* *$"
 fails "lz4 -q -t $FPREFIX-bad.lz4" ""
+# output decoded before an error : written, even right before it (multi-threaded decompression : by another thread)
+I=$FPREFIX-inc;  datagen -g300KB -P0 > $I   # incompressible
+lz4 -q -c $I > $I.lz4;  lz4 -q -l -c $I > $I-l.lz4;  lz4 -q -BX -c $I > $I-x.lz4
+{ cat $I.lz4; printf 'garbage!'; } > $FPREFIX-bad.lz4
+rc=0; lz4 -q -dc $FPREFIX-bad.lz4 > $OUT || rc=$?
+test $rc -gt 0;  cmp $I $OUT
+flip $I-x.lz4 $(($(wc -c < $I-x.lz4) / 2))   # block checksum
+cat $I.lz4 $I-x.lz4 > $FPREFIX-bad.lz4
+rc=0; lz4 -q -dc $FPREFIX-bad.lz4 > $OUT || rc=$?
+test $rc -gt 0;  head -c $(wc -c < $I) $OUT | cmp $I -
+{ cat $I-l.lz4; printf '\001\000\000\000\360'; } > $FPREFIX-bad.lz4   # legacy frame, then an invalid block
+rc=0; lz4 -q -dc $FPREFIX-bad.lz4 > $OUT || rc=$?
+test $rc -gt 0;  cmp $I $OUT
 # input read errors (stdin opened for writing) : not an empty input
 if [ "$(uname)" = Linux ]; then
     fails "lz4 -dc 0>/dev/null" "Read error"
