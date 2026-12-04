@@ -2334,6 +2334,233 @@ LZ4_copyExtDictMatch(BYTE* op, const BYTE* match, size_t length,
     }
 }
 
+/* LZ4_decompress_inPlace_generic() :
+ * Out-of-line decoder path when [src, src+srcSize) and [dst, dst+outputSize)
+ * overlap (in-place decompression). Keeps disjoint decompression loops
+ * untouched while preventing overlapping LZ4_memcpy() / wildcopy calls and
+ * stopping before decoded output can overwrite unread compressed input.
+ */
+LZ4_FORCE_NOINLINE int
+LZ4_decompress_inPlace_generic(
+                 const char* const src,
+                 char* const dst,
+                 int srcSize,
+                 int outputSize,
+                 earlyEnd_directive partialDecoding,
+                 dict_directive dict,
+                 const BYTE* const lowPrefix,
+                 const BYTE* const dictStart,
+                 const size_t dictSize,
+                 inputEnd_directive incompleteInput,
+                 const char** srcEndPtr
+                 )
+{
+    const BYTE* ip = (const BYTE*)src;
+    const BYTE* const iend = ip + srcSize;
+
+    BYTE* op = (BYTE*)dst;
+    BYTE* const oend = op + outputSize;
+
+    const BYTE* const dictEnd = (dictStart == NULL) ? NULL : dictStart + dictSize;
+    const int checkOffset = (dict != withPrefix64k) && (dictSize < (int)(64 KB));
+
+    const BYTE* seqIp = NULL;
+    BYTE* seqOp = NULL;
+
+    assert(src != NULL);
+    assert(srcSize > 0);
+    assert(outputSize > 0);
+    assert(lowPrefix <= op);
+
+    while (1) {
+        unsigned token;
+        size_t ll;
+        size_t offset;
+        size_t ml;
+        BYTE* cpy;
+
+        assert(ip < iend);
+        seqIp = ip; seqOp = op;
+        token = *ip++;
+        ll = token >> ML_BITS;
+
+        /* decode literal length */
+        if (ll == RUN_MASK) {
+            size_t addl;
+            if ((size_t)(iend - ip) <= RUN_MASK) { goto _output_error; }
+            addl = read_variable_length(&ip, iend - RUN_MASK);
+            if (addl == rvl_error) { goto _output_error; }
+            ll += addl;
+            if (unlikely((uptrval)op + ll < (uptrval)op)) { goto _output_error; }
+            if (unlikely((uptrval)ip + ll < (uptrval)ip)) { goto _output_error; }
+        }
+
+        /* copy literals */
+        if ( (ll > (size_t)(oend - op)) || (((size_t)(oend - op) - ll) < MFLIMIT)
+          || (ll > (size_t)(iend - ip)) || (((size_t)(iend - ip) - ll) < (2 + 1 + LASTLITERALS)) ) {
+            /* close to input or output end : last literals (or partial/incomplete stop) */
+            if (incompleteInput) goto _incomplete;
+            if (partialDecoding) {
+                ll = MIN(ll, (size_t)(iend - ip));
+                ll = MIN(ll, (size_t)(oend - op));
+            } else if ((ll != (size_t)(iend - ip)) || (ll > (size_t)(oend - op))) {
+                if ((ll <= (size_t)(iend - ip))
+                 && ((ll > (size_t)(oend - op)) || (((size_t)(oend - op) - ll) < MFLIMIT))) {
+                    goto _dst_too_small;
+                }
+                goto _output_error;
+            }
+            cpy = op + ll;
+            /* If partialDecoding continues past these literals, [op, cpy)
+             * must not overwrite the remaining unread input [ip + ll, iend). */
+            if (partialDecoding && (cpy < oend) && ((size_t)(iend - (ip + ll)) > 2)) {
+                if ((ll > 0) && ((uptrval)cpy > (uptrval)(ip + ll)) && ((uptrval)op < (uptrval)iend)) {
+                    goto _output_error;
+                }
+            }
+            if (ll > 0) { LZ4_memmove(op, ip, ll); }
+            ip += ll;
+            op = cpy;
+            if (!partialDecoding || (op == oend) || ((size_t)(iend - ip) <= 2)) {
+                break;
+            }
+        } else if (ll > 0) {
+            size_t const litGap = ((uptrval)op < (uptrval)ip) ? (size_t)((uptrval)ip - (uptrval)op) : 0;
+#if LZ4_FAST_DEC_LOOP
+            size_t const litDstRem = (size_t)(oend - op) - ll;
+            size_t const litSrcRem = (size_t)(iend - ip) - ll;
+            size_t const litSafe = MIN(MIN(litDstRem, litSrcRem), litGap);
+#endif
+            cpy = op + ll;
+            /* Non-final literals must not overwrite unread input [ip + ll, iend). */
+            if (((uptrval)cpy > (uptrval)(ip + ll)) && ((uptrval)op < (uptrval)iend)) {
+                goto _output_error;
+            }
+            if ( (ll <= 14) && (litGap >= 16)
+              && ((size_t)(oend - op) >= 16) && ((size_t)(iend - ip) >= 16) ) {
+                LZ4_memcpy(op, ip, 16);
+#if LZ4_FAST_DEC_LOOP
+  #if LZ4_WILDCOPY64
+            } else if (litSafe >= 64) {
+                LZ4_wildCopy64(op, ip, cpy);
+  #endif
+            } else if (litSafe >= 32) {
+                LZ4_wildCopy32(op, ip, cpy);
+#endif
+            } else {
+                LZ4_memmove(op, ip, ll);
+            }
+            ip += ll;
+            op = cpy;
+        }
+
+        /* get offset */
+        offset = LZ4_readLE16(ip); ip += 2;
+
+        /* get matchlength */
+        ml = token & ML_MASK;
+        if (ml == ML_MASK) {
+            size_t addl;
+            if ((size_t)(iend - ip) <= (1 + LASTLITERALS)) { goto _output_error; }
+            addl = read_variable_length(&ip, iend - (1 + LASTLITERALS));
+            if (addl == rvl_error) { goto _output_error; }
+            ml += addl;
+            if (unlikely((uptrval)op + ml + MINMATCH < (uptrval)op)) { goto _output_error; }
+        }
+        ml += MINMATCH;
+
+        /* validate offset */
+        if (checkOffset && unlikely((offset > (size_t)(op - lowPrefix))
+            && ((offset - (size_t)(op - lowPrefix)) > dictSize))) {
+            goto _offset_error;
+        }
+
+        /* end of block : the last LASTLITERALS bytes must be literals */
+        assert(op <= oend);
+        if (unlikely((ml > (size_t)(oend - op)) || (((size_t)(oend - op) - ml) < LASTLITERALS))) {
+            if (partialDecoding) ml = MIN(ml, (size_t)(oend - op));
+            else goto _dst_too_small;
+        }
+
+        /* Unless partialDecoding finishes at oend, [op, op + ml) must not
+         * overwrite unread compressed input [ip, iend). */
+        if ( (!partialDecoding || (ml < (size_t)(oend - op)))
+          && ((uptrval)(op + ml) > (uptrval)ip) && ((uptrval)op < (uptrval)iend) ) {
+            goto _output_error;
+        }
+
+        /* match starting within external dictionary */
+        if ((dict == usingExtDict) && (offset > (size_t)(op - lowPrefix))) {
+            size_t const inDict = offset - (size_t)(op - lowPrefix);
+            assert(dictEnd != NULL);
+            assert(inDict <= dictSize);
+            if (ml <= inDict) {
+                LZ4_memmove(op, dictEnd - inDict, ml);
+                op += ml;
+            } else {
+                LZ4_memmove(op, dictEnd - inDict, inDict);
+                op = LZ4_copyMatchExact(op + inDict, lowPrefix, ml - inDict);
+            }
+            if (op == oend) { break; }
+            continue;
+        }
+
+        /* copy match within block, keeping wildcopy overshoot below both oend and ip */
+        {   const BYTE* const match = op - offset;
+            size_t const dstRem = (size_t)(oend - op) - ml;
+            size_t const gapToIp = ((uptrval)op < (uptrval)iend)
+                                   ? (((uptrval)(op + ml) < (uptrval)ip)
+                                      ? (size_t)((uptrval)ip - (uptrval)(op + ml)) : 0)
+                                   : dstRem;
+            size_t const safeOvershoot = MIN(dstRem, gapToIp);
+            cpy = op + ml;
+#if LZ4_FAST_DEC_LOOP
+  #if LZ4_WILDCOPY64
+            if ((offset >= 64) && (safeOvershoot >= 64)) {
+                LZ4_wildCopy64(op, match, cpy);
+                op = cpy;
+            } else
+  #endif
+            if ((offset >= 16) && (safeOvershoot >= 32)) {
+                LZ4_wildCopy32(op, match, cpy);
+                op = cpy;
+            } else if ((offset < 16) && (safeOvershoot >= MATCH_SAFEGUARD_DISTANCE)) {
+                LZ4_memcpy_using_offset(op, match, cpy, offset);
+                op = cpy;
+            } else
+#else
+            if (safeOvershoot >= MATCH_SAFEGUARD_DISTANCE) {
+                LZ4_memcpy_using_offset_base(op, match, cpy, offset);
+                op = cpy;
+            } else
+#endif
+            {
+                op = LZ4_copyMatchExact(op, match, ml);
+                if (op == oend) { break; }
+            }
+        }
+    }
+
+    assert(!incompleteInput);
+    DEBUGLOG(5, "decoded %i bytes (in-place)", (int)(((char*)op) - dst));
+    return (int)(((char*)op) - dst);
+
+_incomplete:
+    DEBUGLOG(5, "incomplete input (in-place) : decoded %i bytes", (int)(seqOp - (BYTE*)dst));
+    *srcEndPtr = (const char*)seqIp;
+    return (int)(seqOp - (BYTE*)dst);
+
+_output_error:
+    if (incompleteInput) goto _incomplete;
+    return -1;
+_dst_too_small:
+    if (incompleteInput) goto _incomplete;
+    return -2;
+_offset_error:
+    if (incompleteInput) goto _incomplete;
+    return -3;
+}
+
 /*! LZ4_decompress_generic() :
  *  This generic decompression function covers all use cases.
  *  It shall be instantiated several times, using different sets of directives.
@@ -2394,6 +2621,15 @@ LZ4_decompress_generic(
             return (srcSize > 1) ? -2 : -1;   /* -2 : output buffer too small */
         }
         if (unlikely(srcSize<=0)) { return -1; }
+
+        /* Overlapping src and dst (in-place decompression) : keep disjoint
+         * decode loops untouched, and guard overlapping copies and unread input. */
+        if (unlikely(((uptrval)src < (uptrval)oend) && ((uptrval)dst < (uptrval)iend))) {
+            return LZ4_decompress_inPlace_generic(
+                       src, dst, srcSize, outputSize,
+                       partialDecoding, dict, lowPrefix, dictStart, dictSize,
+                       incompleteInput, srcEndPtr);
+        }
 
     /* LZ4_FAST_DEC_LOOP:
      * designed for modern OoO performance cpus,
