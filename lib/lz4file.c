@@ -171,6 +171,9 @@ static LZ4F_errorCode_t readAndParseHeader(LZ4_readFile_t* readFile, FILE* fp)
     }
 
     /* Store remaining header data in buffer */
+    if (consumedSize > bytesRead || bytesRead - consumedSize > readFile->srcBufMaxSize) {
+        RETURN_ERROR(GENERIC);
+    }
     readFile->srcBufPos = consumedSize;
     readFile->srcBufSize = bytesRead - consumedSize;
     if (readFile->srcBufSize > 0) {
@@ -238,10 +241,15 @@ static void addResumePoint(LZ4_readFile_t* lz4fRead, unsigned long long cPos, co
 {
   unsigned long long const lastDPos = lz4fRead->nbPoints ? lz4fRead->points[lz4fRead->nbPoints-1].dPos : 0;
   LZ4F_resumePoint* p;
-  if (lz4fRead->decodedPos < lastDPos + LZ4F_RESUME_SPAN) return;
+  if (lz4fRead->decodedPos < lastDPos || lz4fRead->decodedPos - lastDPos < LZ4F_RESUME_SPAN) return;
   if (lz4fRead->nbPoints == lz4fRead->pointsCapacity) {
-    size_t const newCapacity = lz4fRead->pointsCapacity ? 2 * lz4fRead->pointsCapacity : 64;
-    LZ4F_resumePoint* const newPoints = (LZ4F_resumePoint*)fileMalloc(newCapacity * sizeof(*newPoints), lz4fRead->cmem);   /* no realloc() among user functions */
+    size_t const maxCapacity = ((size_t)-1) / sizeof(*lz4fRead->points);
+    size_t newCapacity;
+    LZ4F_resumePoint* newPoints;
+    if (lz4fRead->pointsCapacity > maxCapacity / 2) return;
+    newCapacity = lz4fRead->pointsCapacity ? 2 * lz4fRead->pointsCapacity : 64;
+    if (newCapacity > maxCapacity) return;
+    newPoints = (LZ4F_resumePoint*)fileMalloc(newCapacity * sizeof(*newPoints), lz4fRead->cmem);   /* no realloc() among user functions */
     if (newPoints == NULL) return;
     if (lz4fRead->nbPoints) memcpy(newPoints, lz4fRead->points, lz4fRead->nbPoints * sizeof(*newPoints));
     fileFree(lz4fRead->points, lz4fRead->cmem);
@@ -289,7 +297,8 @@ static void trackPosition(LZ4_readFile_t* lz4fRead, size_t decStatus, size_t pro
     /* fails within a frame header, which isn't followed by a block header yet */
     if (!LZ4F_isError(LZ4F_getFrameInfo(lz4fRead->dctxPtr, &frameInfo, NULL, &noInput))
       && frameInfo.frameType == LZ4F_frame
-      && frameInfo.blockMode == LZ4F_blockIndependent)
+      && frameInfo.blockMode == LZ4F_blockIndependent
+      && cPos >= LZ4F_BLOCK_HEADER_SIZE)
       addResumePoint(lz4fRead, cPos - LZ4F_BLOCK_HEADER_SIZE, &frameInfo);
   }
   lz4fRead->hint = decStatus;
@@ -302,6 +311,8 @@ size_t LZ4F_read(LZ4_readFile_t* lz4fRead, void* buf, size_t size)
 
   if (lz4fRead == NULL || buf == NULL)
     RETURN_ERROR(parameter_null);
+  if (LZ4F_isError(size))
+    RETURN_ERROR(parameter_invalid);
   if (LZ4F_isError(lz4fRead->error))
     return lz4fRead->error;
 
@@ -352,14 +363,16 @@ size_t LZ4F_read(LZ4_readFile_t* lz4fRead, void* buf, size_t size)
   return totalBytesRead;
 }
 
-/* moves @fp by @delta bytes : fseek() offsets are long, which may be 32-bit */
-static int fseekRelative(FILE* fp, long long delta)
+/* moves @fp from @from to @to without signed offset overflow : fseek() offsets are long, which may be 32-bit */
+static int fseekRelative(FILE* fp, unsigned long long from, unsigned long long to)
 {
   long const stepMax = 1L << 30;
-  while (delta != 0) {
-    long const step = (delta > stepMax) ? stepMax : (delta < -stepMax) ? -stepMax : (long)delta;
-    if (fseek(fp, step, SEEK_CUR) != 0) return -1;
-    delta -= step;
+  int const forward = (to >= from);
+  unsigned long long remaining = forward ? (to - from) : (from - to);
+  while (remaining != 0) {
+    long const mag = (remaining > (unsigned long long)stepMax) ? stepMax : (long)remaining;
+    if (fseek(fp, forward ? mag : -mag, SEEK_CUR) != 0) return -1;
+    remaining -= (unsigned long long)mag;
   }
   return 0;
 }
@@ -379,8 +392,11 @@ static const LZ4F_resumePoint* findResumePoint(const LZ4_readFile_t* lz4fRead, u
 static LZ4F_errorCode_t restartFrom(LZ4_readFile_t* lz4fRead, const LZ4F_resumePoint* p)
 {
   unsigned long long const cPos = p ? p->cPos : 0;
-  unsigned long long const filePos = lz4fRead->srcBufPos + lz4fRead->srcBufSize;
-  if (!lz4fRead->seekable || fseekRelative(lz4fRead->fp, (long long)cPos - (long long)filePos))
+  unsigned long long filePos;
+  if (lz4fRead->srcBufPos > ((unsigned long long)-1) - lz4fRead->srcBufSize)
+    RETURN_ERROR(io_read);
+  filePos = lz4fRead->srcBufPos + lz4fRead->srcBufSize;
+  if (!lz4fRead->seekable || fseekRelative(lz4fRead->fp, filePos, cPos))
     RETURN_ERROR(io_read);
   lz4fRead->srcBufPos = cPos;
   lz4fRead->srcBufSize = 0;
@@ -388,7 +404,10 @@ static LZ4F_errorCode_t restartFrom(LZ4_readFile_t* lz4fRead, const LZ4F_resumeP
   lz4fRead->decodedPos = p ? p->dPos : 0;
   if (p && p->isBlockStart) {
     size_t const result = LZ4F_resumeFrame(lz4fRead->dctxPtr, &p->frameInfo, p->dPos - p->frameDPos, NULL, 0);
-    if (LZ4F_isError(result)) return result;
+    if (LZ4F_isError(result)) {
+      lz4fRead->error = result;
+      return result;
+    }
     lz4fRead->hint = LZ4F_BLOCK_HEADER_SIZE;
     lz4fRead->frameDPos = p->frameDPos;
   } else {
@@ -413,9 +432,15 @@ LZ4F_errorCode_t LZ4F_seek(LZ4_readFile_t* lz4fRead, long long offset, int origi
     target = (unsigned long long)offset;
     break;
   case SEEK_CUR:
-    if (offset < 0 && (unsigned long long)-(offset + 1) >= lz4fRead->decodedPos)
-      RETURN_ERROR(parameter_invalid);   /* before start */
-    target = lz4fRead->decodedPos + (unsigned long long)offset;
+    if (offset < 0) {
+      if ((unsigned long long)-(offset + 1) >= lz4fRead->decodedPos)
+        RETURN_ERROR(parameter_invalid);   /* before start */
+      target = lz4fRead->decodedPos - (unsigned long long)(-(offset + 1)) - 1;
+    } else {
+      if ((unsigned long long)offset > ((unsigned long long)-1) - lz4fRead->decodedPos)
+        RETURN_ERROR(parameter_invalid);   /* overflow */
+      target = lz4fRead->decodedPos + (unsigned long long)offset;
+    }
     break;
   default:   /* SEEK_END is not supported */
     RETURN_ERROR(parameter_invalid);
@@ -571,6 +596,10 @@ size_t LZ4F_write(LZ4_writeFile_t* lz4fWrite, const void* buf, size_t size)
   /* Validate parameters */
   if (lz4fWrite == NULL || buf == NULL)
     RETURN_ERROR(parameter_null);
+  if (LZ4F_isError(size))
+    RETURN_ERROR(parameter_invalid);
+  if (LZ4F_isError(lz4fWrite->errCode))
+    return lz4fWrite->errCode;
 
   while (remainingBytes) {
     size_t const chunkSize = (remainingBytes > lz4fWrite->maxWriteSize) ? lz4fWrite->maxWriteSize : remainingBytes;
