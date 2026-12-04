@@ -268,7 +268,7 @@ TEST(decompress_safe_partial_usingDict_srcSizeBeyondBlock)
 /*-************************************
 *  Decoding edge cases
 **************************************/
-/* zero capacity : only an empty block (a single token 0) succeeds, or partial decoding of nothing */
+/* zero capacity : only an empty block (a single token without literals) succeeds, or partial decoding of nothing */
 TEST(decompress_safe_zeroCapacity)
 {
     static const char empty[2] = { 0, 0 };
@@ -278,8 +278,16 @@ TEST(decompress_safe_zeroCapacity)
     char* const cBlock = (char*)UT_malloc(LZ4_COMPRESSBOUND(srcSize));
     int const cSize = LZ4_compress_default(src, cBlock, srcSize, LZ4_COMPRESSBOUND(srcSize));
     char dst[1];
+    char token;
+    int t;
     ASSERT(cSize > 0);
     ASSERT_EQ(LZ4_decompress_safe(empty, dst, 1, 0), 0);
+    for (t = 0; t <= 15; t++) {   /* last token without literal : its matchlength bits are unused */
+        token = (char)t;
+        ASSERT_EQ(LZ4_decompress_safe(&token, dst, 1, 0), 0);
+    }
+    token = 0x10;   /* one literal, missing */
+    ASSERT(LZ4_decompress_safe(&token, dst, 1, 0) < 0);
     ASSERT(LZ4_decompress_safe(empty, dst, 2, 0) < 0);   /* trailing byte */
     ASSERT(LZ4_decompress_safe(literal, dst, 2, 0) < 0);
     ASSERT_EQ(LZ4_decompress_safe_partial(cBlock, dst, cSize, 0, 0), 0);
@@ -1557,4 +1565,22 @@ TEST(decompress_incomplete_errors)
     ASSERT_EQ(size, (int)n);
     ASSERT_EQ(LZ4_decompress_incomplete((const char*)block, decoded, &size, 0, NULL, 0), 0);
     ASSERT_EQ(size, 0);
+}
+
+/* the matchlength bits of the last token are unused : when the sequences before it fill the output,
+ * the rest of the block (that token alone) decodes into zero capacity, as the whole block does */
+TEST(decompress_incomplete_lastTokenMatchLength)
+{
+    const unsigned char* const literals = (const unsigned char*)UT_fixedNoise(64);
+    unsigned char block[64];
+    char* const decoded = (char*)UT_malloc(DECODED_CAPACITY);
+    size_t const n = writeSequence(block, literals, 14, 8, 18);
+    int size = (int)n + 1;
+    int r;
+    block[n] = 0x01;   /* last token : no literal, matchlength bits set */
+    ASSERT_EQ(LZ4_decompress_safe((const char*)block, decoded, size, 32), 32);
+    r = LZ4_decompress_incomplete((const char*)block, decoded, &size, 32, NULL, 0);
+    ASSERT_EQ(r, 32);
+    ASSERT_EQ(size, (int)n);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block + n, decoded + r, 1, 0, decoded, r), 0);
 }
