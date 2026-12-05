@@ -72,6 +72,22 @@ case "$(uname)" in MINGW*|MSYS*|CYGWIN*) ;; *)
     for f in $FPREFIX-perm.lz4 $FPREFIX-perm-l.lz4 $FPREFIX-perm; do
         ls -l $f | grep '^-rw-r-----'
     done
+    # a source of our own keeps its set-user-ID bit : its ownership is copied too
+    printf 'x' > $FPREFIX-setid
+    chmod 4755 $FPREFIX-setid
+    lz4 -f $FPREFIX-setid $FPREFIX-setid.lz4
+    test -u $FPREFIX-setid.lz4
+    # a source owned by another user doesn't : the output would be set-user-ID to its own owner
+    if [ "$(id -u)" != 0 ]; then
+        for f in /usr/bin/passwd /bin/su /bin/ps /usr/bin/at; do
+            if [ -f "$f" ] && [ -r "$f" ] && [ -u "$f" ] \
+            && [ "$(ls -ld "$f" | awk '{print $3}')" != "$(id -un)" ]; then
+                lz4 -f "$f" $FPREFIX-foreign.lz4
+                test ! -u $FPREFIX-foreign.lz4
+                break
+            fi
+        done
+    fi
     ;;
 esac
 # an output which is the input itself is refused, instead of truncating the input before it is read
