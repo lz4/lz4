@@ -240,6 +240,7 @@ UTIL_STATIC int UTIL_isRegFD(int fd);
 UTIL_STATIC int UTIL_setFDStat(int fd, const char* filename, const stat_t* statbuf)
 {
     int res = 0;
+    int mode = (int)(statbuf->st_mode & 07777);
 
     if (!UTIL_isRegFD(fd))
         return -1;
@@ -260,8 +261,12 @@ UTIL_STATIC int UTIL_setFDStat(int fd, const char* filename, const stat_t* statb
 #endif
     }
 
-    res += fchown(fd, statbuf->st_uid, statbuf->st_gid);  /* Copy ownership */
-    res += fchmod(fd, statbuf->st_mode & 07777);  /* Copy file permissions */
+    {   int const chownResult = fchown(fd, statbuf->st_uid, statbuf->st_gid);  /* Copy ownership */
+        res += chownResult;
+        if (chownResult != 0)
+            mode &= ~(S_ISUID | S_ISGID);  /* another owner : the bits would give its identity, not the source's */
+    }
+    res += fchmod(fd, mode);  /* Copy file permissions */
 
     errno = 0;
     return -res; /* number of errors is returned */
@@ -273,6 +278,7 @@ UTIL_STATIC int UTIL_setFDStat(int fd, const char* filename, const stat_t* statb
 UTIL_STATIC int UTIL_setFileStat(const char* filename, const stat_t* statbuf)
 {
     int res = 0;
+    int mode = (int)(statbuf->st_mode & 07777);
 
     if (!UTIL_isRegFile(filename))
         return -1;
@@ -284,10 +290,14 @@ UTIL_STATIC int UTIL_setFileStat(const char* filename, const stat_t* statbuf)
     }
 
 #if !defined(_WIN32)
-    res += chown(filename, statbuf->st_uid, statbuf->st_gid);  /* Copy ownership */
+    {   int const chownResult = chown(filename, statbuf->st_uid, statbuf->st_gid);  /* Copy ownership */
+        res += chownResult;
+        if (chownResult != 0)
+            mode &= ~(S_ISUID | S_ISGID);  /* another owner : the bits would give its identity, not the source's */
+    }
 #endif
 
-    res += chmod(filename, statbuf->st_mode & 07777);  /* Copy file permissions */
+    res += chmod(filename, mode);  /* Copy file permissions */
 
     errno = 0;
     return -res; /* number of errors is returned */
