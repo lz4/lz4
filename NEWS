@@ -17,7 +17,7 @@ perf : lower latency of `lz4 -d` on slow inputs : the first block of a frame is 
 perf : faster multi-threaded compression with a content checksum (the default) : hashed by a dedicated thread, up to +40% at fast levels
 perf : multi-threaded compression with 64 KB and 256 KB blocks : jobs of 512 KB (was 1 MB) : inputs of 0.5 to 1 MB up to x1.9 faster, earlier output, half the memory (linked blocks : output changes)
 perf : faster compression of highly compressible data at fast levels with some gcc versions (gcc 11 : up to +16%)
-perf : faster compression at levels 3-10, notably of program memory (zram, 4 KB pages, level 9 : up to +28% with a dictionary) ; levels 9-10 output changes slightly
+perf : faster compression at levels 3-10, notably without a dictionary (+2-13% on x86-64) and on program memory (zram, 4 KB pages, level 9 : up to +28% with a dictionary), by @mwilczy ; levels 9-10 output changes slightly
 api  : `LZ4F_setProgressiveDecoding()` (static) : `LZ4F_decompress()` outputs the first block of each frame as it arrives
 api  : `LZ4_decompress_incomplete()` (static) : decodes the beginning of a block, before the rest is available
 api  : `LZ4F_decompressOptions_t.skipChecksums` can skip only block checksums, or only the content checksum (`LZ4F_skipChecksums_t`)
