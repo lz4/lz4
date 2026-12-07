@@ -44,3 +44,4 @@ Pull requests target the `dev` branch.
 ## Deliberate limitations
 Not bugs : not to be changed, nor reported.
 - `lz4 -d` : a legacy frame (`lz4 -l`) following a frame is not supported (#2166).
+- in-place decompression : assumes valid input ; corrupted input may overlap copies (#2192).
