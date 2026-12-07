@@ -3052,7 +3052,7 @@ LZ4F_errorCode_t LZ4F_getFrameInfo(LZ4F_dctx* dctx,
     LZ4F_STATIC_ASSERT(dstage_getFrameHeader < dstage_storeFrameHeader);
     if (dctx->dStage == dstage_error) {
         *srcSizePtr = 0;
-        RETURN_ERROR(GENERIC);
+        RETURN_ERROR(decompressionState_needsReset);
     }
     if (dctx->dStage > dstage_storeFrameHeader) {
         /* frameInfo already decoded */
@@ -3749,7 +3749,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
             }
 
         case dstage_error:
-            nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_GENERIC);
+            nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_decompressionState_needsReset);
             goto _error;
         }   /* switch (dctx->dStage) */
     }   /* while (doAnotherStage) */
