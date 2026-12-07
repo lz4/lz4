@@ -1384,6 +1384,73 @@ TEST(decompress_resetAfterError)
     ASSERT_MEMEQ(decoded, src, srcSize);
 }
 
+/* calling LZ4F_decompress() again after an error without resetting must keep failing cleanly
+ * instead of mutating persistent state (e.g. tmpInTarget underflow in dstage_getCBlock) */
+TEST(decompress_errorIsStickyUntilReset)
+{
+    size_t const srcSize = 4 KB;
+    const void* const src = UT_fixedSample(srcSize);
+    char* const decoded = (char*)UT_malloc(srcSize);
+    LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+    size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs);
+    char* const frame = (char*)UT_malloc(capacity);
+    char* const corrupted = (char*)UT_malloc(capacity);
+    size_t frameSize, headerSize, blockSize;
+    LZ4F_dctx* const dctx = newDctx();
+    int mode;
+
+    prefs.frameInfo.blockChecksumFlag = LZ4F_blockChecksumEnabled;
+    prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+    frameSize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, src, srcSize, &prefs));
+    headerSize = LZ4F_OK(LZ4F_headerSize(frame, frameSize));
+    blockSize = readLE32(frame + headerSize);
+    ASSERT((blockSize & 0x80000000U) == 0);   /* compressed block */
+    ASSERT(blockSize > 8);
+
+    /* mode 0 : block checksum mismatch ; mode 1 : block decode failure with block checksum enabled */
+    for (mode = 0; mode < 2; mode++) {
+        LZ4F_decompressOptions_t dOpt;
+        LZ4F_frameInfo_t fi;
+        size_t cSize, dSize, infoSize;
+        int iter;
+        memset(&dOpt, 0, sizeof(dOpt));
+        memcpy(corrupted, frame, frameSize);
+        if (mode == 0) {
+            corrupted[headerSize + 4] ^= (char)0xFF;
+        } else {
+            /* corrupt block payload and skip block checksum so LZ4F_decodeBlock() fails */
+            memset(corrupted + headerSize + 4, 0xFF, blockSize);
+            dOpt.skipChecksums = LZ4F_skipBlockChecksums;
+        }
+
+        cSize = frameSize;
+        dSize = srcSize;
+        ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx, decoded, &dSize, corrupted, &cSize, &dOpt),
+                          mode == 0 ? LZ4F_ERROR_blockChecksum_invalid : LZ4F_ERROR_decompressionFailed);
+
+        /* repeated re-entry without reset keeps failing cleanly without consuming or writing */
+        for (iter = 0; iter < 50; iter++) {
+            cSize = frameSize;
+            dSize = srcSize;
+            ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx, decoded, &dSize, corrupted, &cSize, &dOpt),
+                              LZ4F_ERROR_GENERIC);
+            ASSERT_EQ(cSize, 0);
+            ASSERT_EQ(dSize, 0);
+        }
+        infoSize = frameSize;
+        ASSERT_LZ4F_ERROR(LZ4F_getFrameInfo(dctx, &fi, frame, &infoSize), LZ4F_ERROR_GENERIC);
+        ASSERT_EQ(infoSize, 0);
+
+        /* resetting makes the context usable again */
+        LZ4F_resetDecompressionContext(dctx);
+        cSize = frameSize;
+        dSize = srcSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &cSize, NULL)), 0);
+        ASSERT_EQ(dSize, srcSize);
+        ASSERT_MEMEQ(decoded, src, srcSize);
+    }
+}
+
 /* a frame declaring less content than its blocks hold is rejected at the first block exceeding it,
  * without waiting for the end mark (the frames below are cut before it) */
 TEST(decompress_blockExceedsContentSize)
