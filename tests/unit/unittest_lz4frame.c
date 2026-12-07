@@ -285,7 +285,8 @@ TEST(errorCodes_values)
         UT_CODE(ERROR_compressionState_uninitialized, 20),
         UT_CODE(ERROR_parameter_null, 21),
         UT_CODE(ERROR_io_write, 22),
-        UT_CODE(ERROR_io_read, 23)
+        UT_CODE(ERROR_io_read, 23),
+        UT_CODE(ERROR_decompressionState_needsReset, 24)
     };
 #   undef UT_CODE
     size_t i;
@@ -1433,12 +1434,12 @@ TEST(decompress_errorIsStickyUntilReset)
             cSize = frameSize;
             dSize = srcSize;
             ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx, decoded, &dSize, corrupted, &cSize, &dOpt),
-                              LZ4F_ERROR_GENERIC);
+                              LZ4F_ERROR_decompressionState_needsReset);
             ASSERT_EQ(cSize, 0);
             ASSERT_EQ(dSize, 0);
         }
         infoSize = frameSize;
-        ASSERT_LZ4F_ERROR(LZ4F_getFrameInfo(dctx, &fi, frame, &infoSize), LZ4F_ERROR_GENERIC);
+        ASSERT_LZ4F_ERROR(LZ4F_getFrameInfo(dctx, &fi, frame, &infoSize), LZ4F_ERROR_decompressionState_needsReset);
         ASSERT_EQ(infoSize, 0);
 
         /* resetting makes the context usable again */
