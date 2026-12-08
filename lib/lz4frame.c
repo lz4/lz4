@@ -1008,6 +1008,7 @@ static size_t LZ4F_compressBegin_internal(LZ4F_cctx* cctx,
     RETURN_ERROR_IF((unsigned)preferencesPtr->frameInfo.blockMode > 1, blockMode_invalid);
     RETURN_ERROR_IF((unsigned)preferencesPtr->frameInfo.blockChecksumFlag > 1, parameter_invalid);
     RETURN_ERROR_IF((unsigned)preferencesPtr->frameInfo.contentChecksumFlag > 1, parameter_invalid);
+    assert(dictBuffer != NULL || dictSize == 0);
     RETURN_ERROR_IF(dictSize > INT_MAX, parameter_invalid);
     /* from now on, a failure (allocation) leaves no frame in progress */
     LZ4F_invalidateFrame(cctx);   /* jobs of an abandoned frame : must complete before @cctx is modified */
@@ -3813,6 +3814,7 @@ size_t LZ4F_decompress_usingDict(LZ4F_dctx* dctx,
                        const void* dict, size_t dictSize,
                        const LZ4F_decompressOptions_t* decompressOptionsPtr)
 {
+    assert(dict != NULL || dictSize == 0);
     if (dctx->dStage <= dstage_init) {
         dctx->dict = (const BYTE*)dict;
         dctx->dictSize = dictSize;
@@ -3829,8 +3831,8 @@ size_t LZ4F_resumeFrame(LZ4F_dctx* dctx, const LZ4F_frameInfo_t* frameInfo,
                         const void* dict, size_t dictSize)
 {
     assert(dctx != NULL);
+    assert(dict != NULL || dictSize == 0);
     RETURN_ERROR_IF(frameInfo == NULL, parameter_null);
-    RETURN_ERROR_IF(dict == NULL && dictSize > 0, parameter_null);
     RETURN_ERROR_IF(frameInfo->frameType != LZ4F_frame, frameType_unknown);
     RETURN_ERROR_IF(frameInfo->blockSizeID < LZ4F_max64KB || frameInfo->blockSizeID > LZ4F_max4MB, maxBlockSize_invalid);
     RETURN_ERROR_IF((unsigned)frameInfo->blockMode > 1, blockMode_invalid);

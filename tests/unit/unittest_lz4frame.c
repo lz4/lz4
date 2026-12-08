@@ -4202,7 +4202,6 @@ TEST(resumeFrame)
         fi.blockSizeID = LZ4F_max64KB;
         LZ4F_OK(LZ4F_resumeFrame(dctx, &fi, 0, NULL, 0));   /* valid frameInfo */
         ASSERT_LZ4F_ERROR(LZ4F_resumeFrame(dctx, NULL, 0, NULL, 0), LZ4F_ERROR_parameter_null);   /* NULL frameInfo */
-        ASSERT_LZ4F_ERROR(LZ4F_resumeFrame(dctx, &fi, 0, NULL, 1), LZ4F_ERROR_parameter_null);    /* NULL dict */
         fi.frameType = LZ4F_skippableFrame;
         ASSERT_LZ4F_ERROR(LZ4F_resumeFrame(dctx, &fi, 0, NULL, 0), LZ4F_ERROR_frameType_unknown);
         fi.frameType = LZ4F_frame;
