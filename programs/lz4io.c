@@ -1418,8 +1418,8 @@ size_t LZ4IO_framePreferences(const LZ4IO_prefs_t* io_prefs, LZ4F_preferences_t*
 /* size of liblz4 compression jobs (see LZ4F_MT_JOBSIZE) : a whole nb of blocks, or a single block when larger */
 static size_t LZ4IO_jobSize(const LZ4F_preferences_t* prefs)
 {
-    size_t const bs = LZ4F_getBlockSize(prefs->frameInfo.blockSizeID);
-    size_t const blockSize = LZ4F_isError(bs) ? 4 MB : bs;
+    size_t const blockSize = LZ4F_getBlockSize(prefs->frameInfo.blockSizeID);
+    assert(!LZ4F_isError(blockSize));
     if (blockSize >= LZ4F_MT_JOBSIZE) return blockSize;
     return (LZ4F_MT_JOBSIZE / blockSize) * blockSize;
 }

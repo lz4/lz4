@@ -450,6 +450,16 @@ size_t LZ4F_getBlockSize(LZ4F_blockSizeID_t blockSizeID)
 #undef MIN
 #define MIN(a,b)   ( (a) < (b) ? (a) : (b) )
 
+/*! LZ4F_blockSize() :
+ *  Internal wrapper for callers whose @blockSizeID is guaranteed valid
+ *  (either already validated at a public boundary, or valid by contract). */
+static size_t LZ4F_blockSize(LZ4F_blockSizeID_t blockSizeID)
+{
+    size_t const bs = LZ4F_getBlockSize(blockSizeID);
+    assert(!LZ4F_isError(bs));
+    return bs;
+}
+
 static BYTE LZ4F_headerChecksum (const void* header, size_t length)
 {
     U32 const xxh = XXH32(header, length, 0);
@@ -481,13 +491,15 @@ static LZ4F_blockSizeID_t LZ4F_optimalBSID(const LZ4F_blockSizeID_t requestedBSI
  */
 static size_t LZ4F_compressBound_autoFlush(size_t srcSize, const LZ4F_preferences_t* prefsPtr)
 {
-    size_t const blockSize = LZ4F_getBlockSize(prefsPtr->frameInfo.blockSizeID);
+    size_t const blockSize = LZ4F_blockSize(prefsPtr->frameInfo.blockSizeID);
     size_t const nbFullBlocks = srcSize / blockSize;
     size_t const lastBlockSize = srcSize & (blockSize-1);
     size_t const nbBlocks = nbFullBlocks + (lastBlockSize>0);
     size_t const blockCRCSize = BFSize * prefsPtr->frameInfo.blockChecksumFlag;
     size_t const frameEnd = BHSize + (prefsPtr->frameInfo.contentChecksumFlag*BFSize);
     assert(prefsPtr->autoFlush);
+    assert((unsigned)prefsPtr->frameInfo.blockChecksumFlag <= 1);
+    assert((unsigned)prefsPtr->frameInfo.contentChecksumFlag <= 1);
     return ((BHSize + blockCRCSize) * nbBlocks) +
            (blockSize * nbFullBlocks) + lastBlockSize + frameEnd;
 }
@@ -580,11 +592,12 @@ static size_t LZ4F_blocksBound(size_t srcSize, size_t blockSize, LZ4F_blockCheck
  *  The frame footer is always included, so that the bound grows with @srcSize. */
 static size_t LZ4F_mtCompressBound(size_t srcSize, const LZ4F_preferences_t* prefs)
 {
-    size_t const bs = LZ4F_getBlockSize(prefs->frameInfo.blockSizeID);
-    size_t const blockSize = LZ4F_isError(bs) ? 4 MB : bs;
+    size_t const blockSize = LZ4F_blockSize(prefs->frameInfo.blockSizeID);
     size_t const jobSize = LZ4F_mtJobSize(blockSize);
     size_t const nbJobs = srcSize ? (srcSize / jobSize) + ((srcSize % jobSize) != 0) : 1;
     size_t const frameEnd = BHSize + (prefs->frameInfo.contentChecksumFlag*BFSize);
+    assert((unsigned)prefs->frameInfo.blockChecksumFlag <= 1);
+    assert((unsigned)prefs->frameInfo.contentChecksumFlag <= 1);
     return nbJobs * LZ4F_blocksBound(jobSize, blockSize, prefs->frameInfo.blockChecksumFlag) + frameEnd;
 }
 
@@ -621,13 +634,13 @@ size_t LZ4F_compressFrame_usingCDict(LZ4F_cctx* cctx,
     FORWARD_IF_ERROR(LZ4F_getBlockSize(prefs.frameInfo.blockSizeID));   /* invalid blockSizeID */
     prefs.frameInfo.blockSizeID = LZ4F_optimalBSID(prefs.frameInfo.blockSizeID, srcSize);
     prefs.autoFlush = 1;
-    if (srcSize <= LZ4F_getBlockSize(prefs.frameInfo.blockSizeID))
+    if (srcSize <= LZ4F_blockSize(prefs.frameInfo.blockSizeID))
         prefs.frameInfo.blockMode = LZ4F_blockIndependent;   /* only one block => no need for inter-block link */
 
     if (LZ4F_mtEligible(&prefs)) {
         /* a single job produces the same output as single-threaded compression, without the setup cost */
-        size_t const blockSize = LZ4F_getBlockSize(prefs.frameInfo.blockSizeID);
-        if (LZ4F_isError(blockSize) || srcSize <= LZ4F_mtJobSize(blockSize))
+        size_t const blockSize = LZ4F_blockSize(prefs.frameInfo.blockSizeID);
+        if (srcSize <= LZ4F_mtJobSize(blockSize))
             prefs.nbWorkers = 0;
     }
 
@@ -1040,7 +1053,7 @@ static size_t LZ4F_compressBegin_internal(LZ4F_cctx* cctx,
     /* Buffer Management */
     if (cctx->prefs.frameInfo.blockSizeID == 0)
         cctx->prefs.frameInfo.blockSizeID = LZ4F_BLOCKSIZEID_DEFAULT;
-    cctx->maxBlockSize = LZ4F_getBlockSize(cctx->prefs.frameInfo.blockSizeID);
+    cctx->maxBlockSize = LZ4F_blockSize(cctx->prefs.frameInfo.blockSizeID);
 
     {   size_t const requiredBuffSize = mtFrame ? 0 :   /* jobs employ their own buffers */
                 preferencesPtr->autoFlush ?
@@ -1174,12 +1187,13 @@ size_t LZ4F_compressBound(size_t srcSize, const LZ4F_preferences_t* preferencesP
      * @srcSize == 0 : LZ4F_flush() and LZ4F_compressEnd() emit the buffered block (< blockSize bytes : output
      * remains strictly below the bound, so that a single invocation completes them), then the frame footer.
      * The frame footer is always included, so that the bound grows with @srcSize. */
-    {   size_t const bs = LZ4F_getBlockSize(preferencesPtr ? preferencesPtr->frameInfo.blockSizeID : LZ4F_default);
-        size_t const blockSize = LZ4F_isError(bs) ? 4 MB : bs;
+    {   size_t const blockSize = LZ4F_blockSize(preferencesPtr ? preferencesPtr->frameInfo.blockSizeID : LZ4F_default);
         size_t const contentCRCSize = preferencesPtr
                                     ? BFSize * preferencesPtr->frameInfo.contentChecksumFlag
                                     : BFSize;
         size_t const nbBlocks = srcSize / blockSize + 1;
+        assert(preferencesPtr == NULL || (unsigned)preferencesPtr->frameInfo.blockChecksumFlag <= 1);
+        assert(preferencesPtr == NULL || (unsigned)preferencesPtr->frameInfo.contentChecksumFlag <= 1);
         bound = nbBlocks * (blockSize + BHSize + blockCRCSize) + BHSize + contentCRCSize;
     }
     return bound;
@@ -2981,7 +2995,7 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
     dctx->frameInfo.blockChecksumFlag = (LZ4F_blockChecksum_t)blockChecksumFlag;
     dctx->frameInfo.contentChecksumFlag = (LZ4F_contentChecksum_t)contentChecksumFlag;
     dctx->frameInfo.blockSizeID = (LZ4F_blockSizeID_t)blockSizeID;
-    dctx->maxBlockSize = LZ4F_getBlockSize((LZ4F_blockSizeID_t)blockSizeID);
+    dctx->maxBlockSize = LZ4F_blockSize((LZ4F_blockSizeID_t)blockSizeID);
     if (contentSizeFlag) {
         dctx->frameRemainingSize = dctx->frameInfo.contentSize = LZ4F_readLE64(srcPtr+6);
     }
@@ -3810,7 +3824,7 @@ size_t LZ4F_resumeFrame(LZ4F_dctx* dctx, const LZ4F_frameInfo_t* frameInfo,
 
     LZ4F_resetDecompressionContext(dctx);
     dctx->frameInfo = *frameInfo;
-    dctx->maxBlockSize = LZ4F_getBlockSize(frameInfo->blockSizeID);
+    dctx->maxBlockSize = LZ4F_blockSize(frameInfo->blockSizeID);
     if (frameInfo->contentSize)
         dctx->frameRemainingSize = frameInfo->contentSize - decodedPos;
     dctx->dict = (const BYTE*)dict;
