@@ -35,6 +35,11 @@ Pull requests target the `dev` branch.
 - Speed matters : changes to compression or decompression code must be measured
   (`lz4 -b`, `tests/fullbench`), not estimated. `tests/bench/fullbench-compare.sh` compares two revisions,
   or a revision and the working tree, at fixed effort (instructions, cycles, speed), in 32 and 64-bit.
+- API contracts : untrusted input data (compressed blocks, frames, CLI files) must always be validated,
+  never causing UB or crashes. Caller-supplied C arguments follow documented API contracts :
+  functions without an error return (e.g. `LZ4F_compressBound*()`) assume valid arguments (`assert()` in debug
+  builds) — do not add silent fallbacks or tests for out-of-contract arguments (e.g. uninitialized structs or
+  out-of-range enum values).
 - `NEWS` lists significant user-visible changes, not every change : data corruption or memory safety
   in valid usage, major features, API or behavior changes users must act on, large speed or ratio changes.
   Such a change gets its line in the same pull request : short, in the style of previous versions.
