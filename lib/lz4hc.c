@@ -1206,6 +1206,9 @@ LZ4HC_InsertAndGetWiderMatch (
                 }
         }   }   /* PA optimization */
 
+        /* following current chain is expensive if we are already set to quit by number of attempts */
+        if(!nbAttempts) break;
+        
         /* follow current chain */
         matchIndex -= DELTANEXTU16(chainTable, matchIndex + matchChainPos);
 
