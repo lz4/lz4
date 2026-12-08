@@ -195,7 +195,7 @@ typedef LZ4F_contentChecksum_t LZ4F_DEPRECATE(contentChecksum_t);
  *  makes it possible to set or read frame parameters.
  *  Structure must be first init to 0, using memset() or LZ4F_INIT_FRAMEINFO,
  *  setting all parameters to default.
- *  It's then possible to update selectively some parameters */
+ *  It's then possible to update selectively some parameters, using valid enum values. */
 typedef struct {
   LZ4F_blockSizeID_t     blockSizeID;         /* max64KB, max256KB, max1MB, max4MB; 0 == default (LZ4F_max64KB) */
   LZ4F_blockMode_t       blockMode;           /* LZ4F_blockLinked, LZ4F_blockIndependent; 0 == default (LZ4F_blockLinked) */
@@ -299,6 +299,7 @@ LZ4FLIB_API size_t LZ4F_compressFrame(void* dstBuffer, size_t dstCapacity,
 /*! LZ4F_compressFrameBound() :
  *  Returns the maximum possible compressed size with LZ4F_compressFrame() given srcSize and preferences.
  * `preferencesPtr` is optional. It can be replaced by NULL, in which case, the function will assume default preferences.
+ *  When provided, `preferencesPtr` must be initialized and contain valid enum values.
  *  Note : this result is only usable with LZ4F_compressFrame().
  *         It may also be relevant to LZ4F_compressUpdate() _only if_ no flush() operation is ever performed.
  */
@@ -421,6 +422,7 @@ LZ4FLIB_API size_t LZ4F_compressBegin(LZ4F_cctx* cctx,
  *  one must check if there is enough remaining capacity before each invocation, using LZ4F_compressBound().
  * @return is always the same for a srcSize and prefsPtr.
  *  prefsPtr is optional : when NULL is provided, preferences will be set to cover worst case scenario.
+ *  When provided, prefsPtr must be initialized and contain valid enum values.
  *  tech details :
  * @return if automatic flushing is not enabled, counts (srcSize / blockSize + 1) blocks, stored uncompressed :
  *  internal buffer might already be filled by up to (blockSize-1) bytes, emitted as a separate partial block
