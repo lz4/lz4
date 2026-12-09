@@ -1106,6 +1106,9 @@ LZ4HC_InsertAndGetWiderMatch (
      * live in the hash chain search. */
     while ((matchIndex>=lowestMatchIndex) && (nbAttempts>0)
         && (dict == noExtDictHc ? iLowLimit + longest < iHighLimit : longest < maxLength)) {
+        /* Preload next chain distance before the match comparison so the chainTable
+         * load overlaps with the input window load and branch evaluation. */
+        U32 const distNextMatch = DELTANEXTU16(chainTable, matchIndex + matchChainPos);
         int matchLength=0;
         nbAttempts--;
         assert(matchIndex < ipIndex);
@@ -1159,61 +1162,60 @@ LZ4HC_InsertAndGetWiderMatch (
                 continue;
         }   }
 
-        {   U32 const distNextMatch = DELTANEXTU16(chainTable, matchIndex);
-            if ((patternAnalysis != pa_off) && distNextMatch==1 && matchChainPos==0) {
-                U32 const matchCandidateIdx = matchIndex-1;
-                size_t forwardPatternLength, backLength;
-                /* may be a repeated pattern */
-                if (repeat == rep_untested) {
-                    if ( ((pattern & 0xFFFF) == (pattern >> 16))
-                      &  ((pattern & 0xFF)   == (pattern >> 24)) ) {
-                        DEBUGLOG(7, "Repeat pattern detected, char %02X", pattern >> 24);
-                        srcPatternLength = LZ4HC_countPattern(ip+sizeof(pattern), iHighLimit, pattern) + sizeof(pattern);
-                        repeat = ((patternAnalysis == pa_longRuns) && (srcPatternLength < LZ4HC_PA_RUN_MIN)) ? rep_not : rep_confirmed;
-                    } else {
-                        repeat = rep_not;
-                }   }
-                if ( (repeat == rep_confirmed) && (matchCandidateIdx >= lowestMatchIndex)
-                  && LZ4HC_protectDictEnd(prefixIdx, matchCandidateIdx)
-                  && LZ4HC_patternSegment(hc4, matchCandidateIdx, pattern, iHighLimit, lowestMatchIndex,
-                                          &forwardPatternLength, &backLength) ) {
-                    size_t const currentSegmentLength = backLength + forwardPatternLength;
-                    /* if the full source pattern fits (and hasn't been reached yet), jump to its best position :
-                     * at the end of the segment, it might be followed by more match.
-                     * Otherwise, jump to the farthest position in the segment : the longest match, plus maybe some back */
-                    int const fullPatternFits = (currentSegmentLength >= srcPatternLength)
-                                             && (forwardPatternLength <= srcPatternLength);
-                    U32 const newMatchIndex = fullPatternFits ?
-                                              matchCandidateIdx + (U32)forwardPatternLength - (U32)srcPatternLength :
-                                              matchCandidateIdx - (U32)backLength;
-                    if (!LZ4HC_protectDictEnd(prefixIdx, newMatchIndex)) {
-                        /* Can only happen if started in the prefix */
-                        assert(newMatchIndex >= prefixIdx - 3 && newMatchIndex < prefixIdx && matchCandidateIdx >= prefixIdx);
-                        matchIndex = prefixIdx;
-                        continue;
-                    }
-                    matchIndex = newMatchIndex;
-                    if (!fullPatternFits && lookBackLength==0) {  /* no back possible : the match length is known */
-                        size_t const maxML = MIN(currentSegmentLength, srcPatternLength);
-                        if ((size_t)longest < maxML) {
-                            assert(prefixPtr - prefixIdx + matchIndex != ip);
-                            if ((size_t)(ip - prefixPtr) + prefixIdx - matchIndex > LZ4_DISTANCE_MAX) break;
-                            assert(maxML < 2 GB);
-                            longest = (int)maxML;
-                            offset = (int)(ipIndex - matchIndex);
-                            assert(sBack == 0);
-                            DEBUGLOG(7, "Found repeat pattern match of len=%i, offset=%i", longest, offset);
-                        }
-                        {   U32 const distToNextPattern = DELTANEXTU16(chainTable, matchIndex);
-                            if (distToNextPattern > matchIndex) break;  /* avoid overflow */
-                            matchIndex -= distToNextPattern;
-                    }   }
+        if ((patternAnalysis != pa_off) && (matchChainPos==0) && (distNextMatch==1)) {
+            U32 const matchCandidateIdx = matchIndex-1;
+            size_t forwardPatternLength, backLength;
+            /* may be a repeated pattern */
+            if (repeat == rep_untested) {
+                if ( ((pattern & 0xFFFF) == (pattern >> 16))
+                  &  ((pattern & 0xFF)   == (pattern >> 24)) ) {
+                    DEBUGLOG(7, "Repeat pattern detected, char %02X", pattern >> 24);
+                    srcPatternLength = LZ4HC_countPattern(ip+sizeof(pattern), iHighLimit, pattern) + sizeof(pattern);
+                    repeat = ((patternAnalysis == pa_longRuns) && (srcPatternLength < LZ4HC_PA_RUN_MIN)) ? rep_not : rep_confirmed;
+                } else {
+                    repeat = rep_not;
+            }   }
+            if ( (repeat == rep_confirmed) && (matchCandidateIdx >= lowestMatchIndex)
+              && LZ4HC_protectDictEnd(prefixIdx, matchCandidateIdx)
+              && LZ4HC_patternSegment(hc4, matchCandidateIdx, pattern, iHighLimit, lowestMatchIndex,
+                                      &forwardPatternLength, &backLength) ) {
+                size_t const currentSegmentLength = backLength + forwardPatternLength;
+                /* if the full source pattern fits (and hasn't been reached yet), jump to its best position :
+                 * at the end of the segment, it might be followed by more match.
+                 * Otherwise, jump to the farthest position in the segment : the longest match, plus maybe some back */
+                int const fullPatternFits = (currentSegmentLength >= srcPatternLength)
+                                         && (forwardPatternLength <= srcPatternLength);
+                U32 const newMatchIndex = fullPatternFits ?
+                                          matchCandidateIdx + (U32)forwardPatternLength - (U32)srcPatternLength :
+                                          matchCandidateIdx - (U32)backLength;
+                if (!LZ4HC_protectDictEnd(prefixIdx, newMatchIndex)) {
+                    /* Can only happen if started in the prefix */
+                    assert(newMatchIndex >= prefixIdx - 3 && newMatchIndex < prefixIdx && matchCandidateIdx >= prefixIdx);
+                    matchIndex = prefixIdx;
                     continue;
                 }
-        }   }   /* PA optimization */
+                matchIndex = newMatchIndex;
+                if (!fullPatternFits && lookBackLength==0) {  /* no back possible : the match length is known */
+                    size_t const maxML = MIN(currentSegmentLength, srcPatternLength);
+                    if ((size_t)longest < maxML) {
+                        assert(prefixPtr - prefixIdx + matchIndex != ip);
+                        if ((size_t)(ip - prefixPtr) + prefixIdx - matchIndex > LZ4_DISTANCE_MAX) break;
+                        assert(maxML < 2 GB);
+                        longest = (int)maxML;
+                        offset = (int)(ipIndex - matchIndex);
+                        assert(sBack == 0);
+                        DEBUGLOG(7, "Found repeat pattern match of len=%i, offset=%i", longest, offset);
+                    }
+                    {   U32 const distToNextPattern = DELTANEXTU16(chainTable, matchIndex);
+                        if (distToNextPattern > matchIndex) break;  /* avoid overflow */
+                        matchIndex -= distToNextPattern;
+                }   }
+                continue;
+            }
+        }   /* PA optimization */
 
         /* follow current chain */
-        matchIndex -= DELTANEXTU16(chainTable, matchIndex + matchChainPos);
+        matchIndex -= distNextMatch;
 
     }  /* while ((matchIndex>=lowestMatchIndex) && (nbAttempts)) */
 
@@ -1227,6 +1229,7 @@ LZ4HC_InsertAndGetWiderMatch (
         matchIndex = dictMatchIndex + lowestMatchIndex - (U32)dictEndOffset;
         if (dictMatchIndex>0) DEBUGLOG(7, "dictEndOffset = %zu, dictMatchIndex = %u => relative matchIndex = %i", dictEndOffset, dictMatchIndex, (int)dictMatchIndex - (int)dictEndOffset);
         while (ipIndex - matchIndex <= LZ4_DISTANCE_MAX && longest < maxLength && nbAttempts--) {
+            U32 const nextOffset = DELTANEXTU16(dictCtx->chainTable, dictMatchIndex);
             const BYTE* const matchPtr = dictCtx->prefixStart - dictCtx->dictLimit + dictMatchIndex;
 
             if (LZ4_read32(matchPtr) == pattern) {
@@ -1244,10 +1247,9 @@ LZ4HC_InsertAndGetWiderMatch (
                     DEBUGLOG(7, "found match of length %i within extDictCtx", longest);
             }   }
 
-            {   U32 const nextOffset = DELTANEXTU16(dictCtx->chainTable, dictMatchIndex);
-                dictMatchIndex -= nextOffset;
-                matchIndex -= nextOffset;
-    }   }   }
+            dictMatchIndex -= nextOffset;
+            matchIndex -= nextOffset;
+    }   }
 
     {   LZ4HC_match_t md;
         assert(longest >= 0);
