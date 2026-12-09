@@ -113,15 +113,20 @@ static size_t decompressBySegments(LZ4F_dctx* dctx, void* dst, size_t dstCapacit
 }
 
 /* same as decompressBySegments(), using @dict,
- * into outputs of random capacities (1 byte to 1 MB) when @randomCapacity */
+ * into outputs of random capacities (1 byte to 1 MB) when @randomCapacity,
+ * with @stableDst passed through LZ4F_decompressOptions_t */
 static size_t decompressBySegments_usingDict(LZ4F_dctx* dctx, void* dst, size_t dstCapacity,
                                              const void* src, size_t srcSize, size_t segmentSize,
-                                             const void* dict, size_t dictSize, int randomCapacity)
+                                             const void* dict, size_t dictSize, int randomCapacity,
+                                             int stableDst)
 {
     char* const ostart = (char*)dst;
     const char* ip = (const char*)src;
     const char* const iend = ip + srcSize;
+    LZ4F_decompressOptions_t opts;
     size_t pos = 0, r = 1;
+    memset(&opts, 0, sizeof(opts));
+    opts.stableDst = (unsigned)stableDst;
     while (r != 0) {   /* until the end of the frame */
         size_t iSize = segmentSize;
         size_t oSize = dstCapacity - pos;
@@ -135,7 +140,8 @@ static size_t decompressBySegments_usingDict(LZ4F_dctx* dctx, void* dst, size_t 
             size_t const capacity = (UT_rand() & ((1U << nbBits) - 1)) + 1;
             oSize = MIN(oSize, capacity);
         }
-        r = LZ4F_OK(LZ4F_decompress_usingDict(dctx, ostart + pos, &oSize, ip, &iSize, dict, dictSize, NULL));
+        r = LZ4F_OK(LZ4F_decompress_usingDict(dctx, ostart + pos, &oSize, ip, &iSize, dict, dictSize,
+                                              stableDst ? &opts : NULL));
         ASSERT_MSG(iSize || oSize || !r, "no progress at input position %u", (unsigned)(ip - (const char*)src));
         ip += iSize;
         pos += oSize;
@@ -1097,14 +1103,14 @@ TEST(decompress_progressive_nextLiteralLength)
         ASSERT_EQ(LZ4F_OK(LZ4F_decompress_usingDict(dctx, expected, &dSize, frame, &cSize, dict, sizeof(dict), NULL)), 0);
         ASSERT_EQ(dSize, (c ? 4 : 32) + nbLiterals);
         LZ4F_setProgressiveDecoding(dctx, 1);
-        ASSERT_EQ(decompressBySegments_usingDict(dctx, decoded, capacity, frame, frameSize, 1, dict, sizeof(dict), 0), dSize);
+        ASSERT_EQ(decompressBySegments_usingDict(dctx, decoded, capacity, frame, frameSize, 1, dict, sizeof(dict), 0, 0), dSize);
         ASSERT_MEMEQ(decoded, expected, dSize);
         UT_release(dctx);
     }
 }
 
 /* frames fed by segments of any size, into outputs of any capacity, with LZ4F_setProgressiveDecoding() :
- * the first block, decoded progressively, then the next ones, with or without dictionary */
+ * the first block, decoded progressively, then the next ones, with or without dictionary and stableDst */
 TEST(decompress_progressive_segments)
 {
     size_t const srcSize = 100 KB;
@@ -1116,7 +1122,7 @@ TEST(decompress_progressive_segments)
     LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
     size_t capacity, b, s;
     char* frame;
-    int linked, withDict, randomCapacity;
+    int linked, withDict, randomCapacity, stableDst;
     prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
     capacity = LZ4F_compressFrameBound(srcSize, &prefs);   /* largest bound : 64 KB blocks */
     frame = (char*)UT_malloc(capacity);
@@ -1131,16 +1137,18 @@ TEST(decompress_progressive_segments)
                                         withDict ? dict : NULL, withDict ? 32 KB : 0, NULL, &prefs));
         UT_release(cctx);
         for (s = 0; s < ARRAY_SIZE(segmentSizes); s++)
-        for (randomCapacity = 0; randomCapacity <= 1; randomCapacity++) {
+        for (randomCapacity = 0; randomCapacity <= 1; randomCapacity++)
+        for (stableDst = 0; stableDst <= 1; stableDst++) {
             LZ4F_dctx* const dctx = newDctx();
             size_t dSize;
             LZ4F_setProgressiveDecoding(dctx, 1);
             dSize = decompressBySegments_usingDict(dctx, decoded, srcSize, frame, frameSize, segmentSizes[s],
-                                                                withDict ? dict : NULL, withDict ? 32 KB : 0, randomCapacity);
+                                                                withDict ? dict : NULL, withDict ? 32 KB : 0,
+                                                                randomCapacity, stableDst);
             ASSERT_MSG(dSize == srcSize && !memcmp(decoded, src, srcSize),
-                       "block size ID %u, %s blocks, %s dictionary, segments of %u bytes, %s capacity : %u bytes decoded",
+                       "block size ID %u, %s blocks, %s dictionary, segments of %u bytes, %s capacity, stableDst=%i : %u bytes decoded",
                        (unsigned)blockSizes[b], linked ? "linked" : "independent", withDict ? "with" : "no",
-                       (unsigned)segmentSizes[s], randomCapacity ? "random" : "full", (unsigned)dSize);
+                       (unsigned)segmentSizes[s], randomCapacity ? "random" : "full", stableDst, (unsigned)dSize);
             UT_release(dctx);
         }
     }
