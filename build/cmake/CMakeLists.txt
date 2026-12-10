@@ -403,10 +403,15 @@ if(NOT LZ4_BUNDLED_MODE)
 #-----------------------------------------------------------------------------
   # Install lz4cat and unlz4 symlinks on Unix systems
   if((UNIX OR MINGW) AND LZ4_BUILD_CLI)
+    if(WIN32)
+      set(LZ4_CLI_LINK_CMD copy)
+    else()
+      set(LZ4_CLI_LINK_CMD create_symlink)
+    endif()
     foreach(cli_tool IN ITEMS lz4cat unlz4)
       # Create a custom target for the symlink creation
       add_custom_target("create_${cli_tool}_symlink" ALL
-        COMMAND ${CMAKE_COMMAND} -E $<IF:${WIN32},copy,create_symlink>
+        COMMAND ${CMAKE_COMMAND} -E ${LZ4_CLI_LINK_CMD}
           $<TARGET_FILE_NAME:lz4cli> ${cli_tool}
         DEPENDS lz4cli
         COMMENT "Creating symlink for ${cli_tool}"
