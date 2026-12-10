@@ -402,7 +402,7 @@ if(NOT LZ4_BUNDLED_MODE)
 # SYMLINKS - Create and install Unix symlinks and manpage aliases
 #-----------------------------------------------------------------------------
   # Install lz4cat and unlz4 symlinks on Unix systems
-  if(LZ4_BUILD_CLI)
+  if((UNIX OR MINGW) AND LZ4_BUILD_CLI)
     foreach(cli_tool IN ITEMS lz4cat unlz4)
       # Create a custom target for the symlink creation
       add_custom_target("create_${cli_tool}_symlink" ALL
@@ -424,7 +424,7 @@ if(NOT LZ4_BUNDLED_MODE)
       install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${f}.1"
         DESTINATION "${CMAKE_INSTALL_MANDIR}/man1")
     endforeach()
-  endif(LZ4_BUILD_CLI)
+  endif((UNIX OR MINGW) AND LZ4_BUILD_CLI)
 endif(NOT LZ4_BUNDLED_MODE)
 
 #-----------------------------------------------------------------------------
