@@ -768,24 +768,24 @@ static int LZ4MID_compress (
         const U32 ipIndex = (U32)(ip - prefixPtr) + prefixIdx;
         unsigned matchLength;
         unsigned matchDistance;
-        /* search long match */
+        /* search long match (preload short hash table entry in parallel for MLP) */
         {   U32 const h8 = LZ4MID_hash8Ptr(ip);
+            U32 const h4 = LZ4MID_hash4Ptr(ip);
             U32 const pos8 = hash8Table[h8];
+            U32 const pos4 = hash4Table[h4];
             assert(h8 < LZ4MID_HASHTABLESIZE);
+            assert(h4 < LZ4MID_HASHTABLESIZE);
             assert(pos8 < ipIndex);
+            assert(pos4 < ipIndex);
             LZ4MID_addPosition(hash8Table, h8, ipIndex);
             matchLength = LZ4MID_countMatch(ip, ipIndex, pos8, matchlimit, prefixPtr, prefixIdx, dictStart, dictIdx);
             matchDistance = ipIndex - pos8;
-        }
-        /* search short match */
-        if (matchLength < MINMATCH) {
-            U32 const h4 = LZ4MID_hash4Ptr(ip);
-            U32 const pos4 = hash4Table[h4];
-            assert(h4 < LZ4MID_HASHTABLESIZE);
-            assert(pos4 < ipIndex);
-            LZ4MID_addPosition(hash4Table, h4, ipIndex);
-            matchLength = LZ4MID_countMatch(ip, ipIndex, pos4, matchlimit, prefixPtr, prefixIdx, dictStart, dictIdx);
-            matchDistance = ipIndex - pos4;
+            /* search short match */
+            if (matchLength < MINMATCH) {
+                LZ4MID_addPosition(hash4Table, h4, ipIndex);
+                matchLength = LZ4MID_countMatch(ip, ipIndex, pos4, matchlimit, prefixPtr, prefixIdx, dictStart, dictIdx);
+                matchDistance = ipIndex - pos4;
+            }
         }
         if (matchLength >= MINMATCH) {
             if ((matchLength < 8) && likely(ip < mflimit)) {
