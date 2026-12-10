@@ -148,10 +148,10 @@ if(BUILD_SHARED_LIBS)
     OUTPUT_NAME lz4
     SOVERSION "${LZ4_VERSION_MAJOR}"
     VERSION "${LZ4_VERSION_STRING}")
-  if(MSVC)
+  if(WIN32)
     target_compile_definitions(lz4_shared PRIVATE
       LZ4_DLL_EXPORT=1)
-  endif(MSVC)
+  endif(WIN32)
   list(APPEND LZ4_LIBRARIES_BUILT lz4_shared)
 endif()
 if(BUILD_STATIC_LIBS)
@@ -402,11 +402,11 @@ if(NOT LZ4_BUNDLED_MODE)
 # SYMLINKS - Create and install Unix symlinks and manpage aliases
 #-----------------------------------------------------------------------------
   # Install lz4cat and unlz4 symlinks on Unix systems
-  if(UNIX AND LZ4_BUILD_CLI)
+  if(LZ4_BUILD_CLI)
     foreach(cli_tool IN ITEMS lz4cat unlz4)
       # Create a custom target for the symlink creation
       add_custom_target("create_${cli_tool}_symlink" ALL
-        COMMAND ${CMAKE_COMMAND} -E create_symlink
+        COMMAND ${CMAKE_COMMAND} -E $<IF:${WIN32},copy,create_symlink>
           $<TARGET_FILE_NAME:lz4cli> ${cli_tool}
         DEPENDS lz4cli
         COMMENT "Creating symlink for ${cli_tool}"
@@ -415,7 +415,7 @@ if(NOT LZ4_BUNDLED_MODE)
       # Install the symlink into the binary installation directory
       install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${cli_tool}"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
-        RENAME ${cli_tool})
+        RENAME ${cli_tool}${CMAKE_EXECUTABLE_SUFFIX})
     endforeach()
 
     # create manpage aliases
@@ -424,7 +424,7 @@ if(NOT LZ4_BUNDLED_MODE)
       install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${f}.1"
         DESTINATION "${CMAKE_INSTALL_MANDIR}/man1")
     endforeach()
-  endif(UNIX AND LZ4_BUILD_CLI)
+  endif(LZ4_BUILD_CLI)
 endif(NOT LZ4_BUNDLED_MODE)
 
 #-----------------------------------------------------------------------------
