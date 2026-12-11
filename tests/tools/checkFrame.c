@@ -166,8 +166,8 @@ int frameCheck(cRess_t ress, FILE* const srcFile, unsigned bsid, size_t blockSiz
                     EXM_THROW(23, "Block size ID %u != expected %u",
                                 frameInfo.blockSizeID, bsid);
                 pos += remaining;
-                /* nextToLoad should be block header size */
-                remaining = nextToLoad;
+                /* nextToLoad is only a hint : provide what was actually read */
+                remaining = MIN(nextToLoad, readSize - pos);
                 decodedBytes = ress.dstBufferSize;
                 nextToLoad = LZ4F_decompress(ress.ctx, ress.dstBuffer, &decodedBytes, (char*)(ress.srcBuffer)+pos, &remaining, NULL);
                 if (LZ4F_isError(nextToLoad)) EXM_THROW(24, "Decompression error : %s", LZ4F_getErrorName(nextToLoad));
