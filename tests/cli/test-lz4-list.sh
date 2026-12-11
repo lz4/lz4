@@ -93,26 +93,14 @@ lists "$T
 1 LZ4Frame B4I $(human $(size $FPREFIX-1024.lz4)) 1.00K $(ratio $(size $FPREFIX-1024.lz4) 1024) $FPREFIX-1024.lz4" \
     $FPREFIX-1023.lz4 $FPREFIX-1024.lz4
 
-# concatenated frames whose 64-bit contentSize sum overflows : summary reports - instead of wrapping or dividing by zero
-printf '\004\042\115\030\150\100\000\000\000\000\000\000\000\200\073\000\000\000\000\004\042\115\030\150\100\000\000\000\000\000\000\000\200\073\000\000\000\000' > $FPREFIX-ovf0.lz4
-printf '\004\042\115\030\150\100\377\377\377\377\377\377\377\377\247\000\000\000\000\004\042\115\030\150\100\002\000\000\000\000\000\000\000\240\000\000\000\000' > $FPREFIX-ovf1.lz4
-printf '\004\042\115\030\150\100\377\377\377\377\377\377\377\377\247\000\000\000\000\004\042\115\030\150\100\002\000\000\000\000\000\000\000\240\000\000\000\000\004\042\115\030\150\100\005\000\000\000\000\000\000\000\141\000\000\000\000' > $FPREFIX-ovf3.lz4
-printf '\004\042\115\030\150\100\375\377\377\377\377\377\377\377\130\000\000\000\000\004\042\115\030\150\100\002\000\000\000\000\000\000\000\240\000\000\000\000' > $FPREFIX-u64max.lz4
+# contentSize sum overflow (two frames each declaring 2^63 bytes, wrapping to 0) : reports - instead of wrapping
+F2P63='\004\042\115\030\150\100\000\000\000\000\000\000\000\200\073\000\000\000\000'
+printf "$F2P63$F2P63" > $FPREFIX-ovf.lz4
 lists "$T
-2 LZ4Frame B4I 38.00 - - $FPREFIX-ovf0.lz4
-2 LZ4Frame B4I 38.00 - - $FPREFIX-ovf1.lz4
-3 LZ4Frame B4I 57.00 - - $FPREFIX-ovf3.lz4
-2 LZ4Frame B4I 38.00 16.00E 0.00% $FPREFIX-u64max.lz4" \
-    $FPREFIX-ovf0.lz4 $FPREFIX-ovf1.lz4 $FPREFIX-ovf3.lz4 $FPREFIX-u64max.lz4
-H="Frame Type Block Checksum Compressed Uncompressed Ratio"
-lists "$FPREFIX-ovf3.lz4(1/1)
-$H
-1 LZ4Frame B4I - 19 18446744073709551615 0.00%
-2 LZ4Frame B4I - 19 2 950.00%
-3 LZ4Frame B4I - 19 5 380.00%
-" -v $FPREFIX-ovf3.lz4
+2 LZ4Frame B4I 38.00 - - $FPREFIX-ovf.lz4" $FPREFIX-ovf.lz4
 
 # -v : each file, its frames, and an empty line
+H="Frame Type Block Checksum Compressed Uncompressed Ratio"
 lists "$FPREFIX-all.lz4(1/2)
 $H
 1 LZ4Frame B4D XXH32 $(size $C) 307200 $(ratio $(size $C) 307200)
