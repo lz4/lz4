@@ -75,17 +75,18 @@ lz4 -t $FPREFIX-empty2.lz4
 lz4 --list $FPREFIX-empty.lz4
 lz4 --list $FPREFIX-empty2.lz4
 # single-file and multi-block legacy compression progress display (-vv sets displayLevel=4, flushing every block)
-# must emit valid finite percentages rather than dividing by zero on the first block or over-reporting blockSize
-datagen -s11 -g17M > $FPREFIX-17M
+# must emit valid finite percentages using actual input bytes rather than dividing by zero or over-reporting blockSize
+datagen -s11 -g9M > $FPREFIX-9M
 lz4 -f -l -vv ${FPREFIX}1-orig $FPREFIX-single.lz4 2> $FPREFIX-progress
-lz4 -f -l -vv $FPREFIX-17M $FPREFIX-17M.lz4 2>> $FPREFIX-progress
-grep -q "Read : 0 MiB   ==> " $FPREFIX-progress
-grep -q "Read : 8 MiB   ==> " $FPREFIX-progress
-grep -q "Read : 16 MiB   ==> " $FPREFIX-progress
+lz4 -f -l -vv $FPREFIX-9M $FPREFIX-9M.lz4 2>> $FPREFIX-progress
+grep -qE "Read : 0 MiB   ==> [0-9][0-9]*\.[0-9][0-9]%" $FPREFIX-progress
+grep -qE "Read : 9 MiB   ==> [0-9][0-9]*\.[0-9][0-9]%" $FPREFIX-progress
 ! grep -iE "inf%|nan%" $FPREFIX-progress
-lz4 -dc $FPREFIX-single.lz4 | cmp - ${FPREFIX}1-orig
-lz4 -dc $FPREFIX-17M.lz4 | cmp - $FPREFIX-17M
-rm -f $FPREFIX-17M $FPREFIX-17M.lz4 $FPREFIX-single.lz4 $FPREFIX-progress
+lz4 -dc $FPREFIX-single.lz4 > $FPREFIX-single-dec
+cmp $FPREFIX-single-dec ${FPREFIX}1-orig
+lz4 -dc $FPREFIX-9M.lz4 > $FPREFIX-9M-dec
+cmp $FPREFIX-9M-dec $FPREFIX-9M
+rm -f $FPREFIX-9M $FPREFIX-9M.lz4 $FPREFIX-9M-dec $FPREFIX-single.lz4 $FPREFIX-single-dec $FPREFIX-progress
 # Recursive legacy compression includes files in nested directories.
 mkdir -p $FPREFIX-dir/sub
 cp ${FPREFIX}1-orig $FPREFIX-dir/first
