@@ -24,6 +24,10 @@ Once installed, CMake projects can use `find_package(lz4)` and link target `lz4:
 `liblz4.pc` is also installed, for `pkg-config`.
 
 
+On Linux, CMake enables full RELRO for the shared library and command-line
+programs when the linker supports it. Set `-DLZ4_ENABLE_RELRO=OFF` to
+manage linker hardening through your toolchain settings instead.
+
 #### Projects available within VS2022\lz4.sln
 
 The Visual Studio solution file `lz4.sln` contains many projects that will be compiled to the
