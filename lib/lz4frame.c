@@ -2812,6 +2812,7 @@ struct LZ4F_dctx_s {
     unsigned progressive;    /* see LZ4F_setProgressiveDecoding() */
     unsigned progressiveFrame;   /* progressive decoding of the current frame : set at its start (tmpOutBuffer sized for it) */
     size_t tmpInDecoded;     /* first block, incomplete : bytes of tmpIn already decoded (see LZ4F_decodeProgressive()) */
+    size_t tmpInNextDecode;  /* next tmpInSize at which to retry LZ4F_decodeProgressive() after an incomplete sequence */
     size_t blockDecoded;     /* first block, incomplete : its decoded size so far */
     const BYTE* blockDict;   /* dictionary before the first block : restored after it (independent blocks) */
     size_t blockDictSize;
@@ -3277,11 +3278,18 @@ static size_t LZ4F_decodeBlock(LZ4F_dctx* dctx, const BYTE* src, size_t srcSize,
  * @return : decoded size, or an error code */
 static size_t LZ4F_decodeProgressive(LZ4F_dctx* dctx, BYTE* dst, size_t dstCapacity, const BYTE* dstStart)
 {
-    size_t seqSize;
-    size_t const decodedSize = LZ4F_decodeBlock(dctx,
-                                dctx->tmpIn + dctx->tmpInDecoded, dctx->tmpInSize - dctx->tmpInDecoded,
-                                dst, MIN(dstCapacity, dctx->maxBlockSize - dctx->blockDecoded), &seqSize);
-    if (LZ4F_isError(decodedSize) || (decodedSize == 0)) return decodedSize;
+    size_t const pending = dctx->tmpInSize - dctx->tmpInDecoded;
+    size_t seqSize, decodedSize;
+    if ((dstCapacity == 0) || (pending == 0) || (dctx->tmpInSize < dctx->tmpInNextDecode)) return 0;
+    decodedSize = LZ4F_decodeBlock(dctx,
+                                   dctx->tmpIn + dctx->tmpInDecoded, pending,
+                                   dst, MIN(dstCapacity, dctx->maxBlockSize - dctx->blockDecoded), &seqSize);
+    if (LZ4F_isError(decodedSize)) return decodedSize;
+    if (decodedSize == 0) {
+        /* incomplete sequence : back off exponentially to avoid O(N^2) re-scanning on small chunks */
+        dctx->tmpInNextDecode = dctx->tmpInSize + pending;
+        return 0;
+    }
     if (dctx->blockDecoded == 0) {
         dctx->blockDict = dctx->dict;
         dctx->blockDictSize = dctx->dictSize;
@@ -3290,6 +3298,7 @@ static size_t LZ4F_decodeProgressive(LZ4F_dctx* dctx, BYTE* dst, size_t dstCapac
     LZ4F_updateDict(dctx, dst, decodedSize,
                     (dctx->frameInfo.blockMode == LZ4F_blockLinked) ? dstStart : dst, 0);
     dctx->tmpInDecoded += seqSize;
+    dctx->tmpInNextDecode = 0;
     dctx->blockDecoded += decodedSize;
     return decodedSize;
 }
@@ -3303,6 +3312,7 @@ static void LZ4F_endBlock(LZ4F_dctx* dctx)
         dctx->dictSize = dctx->blockDictSize;
     }
     dctx->tmpInDecoded = 0;
+    dctx->tmpInNextDecode = 0;
     dctx->blockDecoded = 0;
 }
 
@@ -3458,6 +3468,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
             dctx->tmpInTarget = 0;
             dctx->progressiveFrame = dctx->progressive;
             dctx->tmpInDecoded = 0;
+            dctx->tmpInNextDecode = 0;
             dctx->blockDecoded = 0;
             dctx->blockNb = 0;
             dctx->tmpOut = dctx->tmpOutBuffer;
