@@ -1154,6 +1154,44 @@ TEST(decompress_progressive_segments)
     }
 }
 
+/* progressive decoding on a long incomplete sequence (e.g. 0xFF length extension bytes)
+ * fed 1 byte at a time must stay linear (O(N), not O(N^2)) and still fail once the block completes */
+TEST(decompress_progressive_longIncompleteSeq)
+{
+    size_t const payloadSize = 128 KB;
+    size_t const blockSize = 3 + payloadSize;
+    size_t const capacity = LZ4F_HEADER_SIZE_MAX + 4 + blockSize;
+    char* const frame = (char*)UT_malloc(capacity);
+    char dst[256];
+    LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+    LZ4F_cctx* const cctx = newCctx();
+    LZ4F_dctx* const dctx = newDctx();
+    size_t headerSize, frameSize, pos;
+    size_t ret = 0;
+
+    prefs.frameInfo.blockSizeID = LZ4F_max4MB;
+    headerSize = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+    writeLE32(frame + headerSize, (unsigned)blockSize);
+    frame[headerSize + 4] = 0x0F;
+    frame[headerSize + 5] = 0x01;
+    frame[headerSize + 6] = 0x00;
+    memset(frame + headerSize + 7, 0xFF, payloadSize);
+    frameSize = headerSize + 4 + blockSize;
+
+    LZ4F_setProgressiveDecoding(dctx, 1);
+    for (pos = 0; pos < frameSize; pos++) {
+        size_t iSize = 1;
+        size_t oSize = sizeof(dst);
+        ret = LZ4F_decompress(dctx, dst, &oSize, frame + pos, &iSize, NULL);
+        ASSERT_EQ(iSize, 1);
+        ASSERT_EQ(oSize, 0);
+        if (pos + 1 < frameSize) {
+            ASSERT(!LZ4F_isError(ret));
+        }
+    }
+    ASSERT_EQ(LZ4F_getErrorCode(ret), LZ4F_ERROR_decompressionFailed);
+}
+
 /* when the end of the frame is missing, LZ4F_decompress() requests exactly the missing bytes */
 TEST(decompress_missingBytes)
 {
