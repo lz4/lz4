@@ -889,8 +889,8 @@ LZ4_DEPRECATED("This function is deprecated and unsafe. Consider using LZ4_decom
 LZ4LIB_API int LZ4_decompress_fast_usingDict (const char* src, char* dst, int originalSize, const char* dictStart, int dictSize);
 
 /*! LZ4_resetStream() : deprecated (v1.11.0)
- *  LZ4_resetStream(s) is replaced by LZ4_initStream(s, sizeof(*s)) : same behavior, @s may contain garbage.
- *  To start a new stream on an already initialized state, LZ4_resetStream_fast(s) is faster.
+ *  Use LZ4_initStream(s, sizeof(*s)) to initialize a state,
+ *  and LZ4_resetStream_fast(s) to start a new stream on an already initialized state.
  */
 LZ4_DEPRECATED("use LZ4_initStream(s, sizeof(*s)) instead") LZ4LIB_API void LZ4_resetStream (LZ4_stream_t* streamPtr);
 

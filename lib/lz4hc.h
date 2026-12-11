@@ -158,10 +158,11 @@ LZ4LIB_API int             LZ4_freeStreamHC (LZ4_streamHC_t* streamHCPtr);
 */
 
 /*! LZ4_resetStreamHC_fast() : v1.9.0+
- *  When an LZ4_streamHC_t is known to be in a internally coherent state,
+ *  When an LZ4_streamHC_t is known to be in an internally coherent state,
  *  it can be prepared for a new compression with almost no work, instead of
  *  the full, expensive reset that is required when the stream is in an
  *  indeterminate state (i.e., the initialization performed by LZ4_initStreamHC()).
+ *  It is not compatible with memory regions containing garbage data.
  *
  *  LZ4_streamHCs are guaranteed to be in a valid state when:
  *  - returned from LZ4_createStreamHC()
@@ -315,11 +316,8 @@ LZ4LIB_API LZ4_streamHC_t* LZ4_initStreamHC(void* buffer, size_t size);
  * LZ4_slideInputBufferHC() */
 
 /* LZ4_resetStreamHC() : deprecated (v1.11.0)
- * LZ4_resetStreamHC(s, level) is replaced by :
- *     LZ4_initStreamHC(s, sizeof(*s));
- *     LZ4_resetStreamHC_fast(s, level);
- * Same behavior : @s may contain garbage, and is initialized as a state of sizeof(LZ4_streamHC_t) bytes.
- * To start a new stream on an already initialized state, LZ4_resetStreamHC_fast(s, level) alone is faster.
+ * Use LZ4_initStreamHC(s, sizeof(*s)) to initialize a state,
+ * and LZ4_resetStreamHC_fast(s, level) to start a new stream on an already initialized state.
  */
 LZ4_DEPRECATED("use LZ4_initStreamHC(s, sizeof(*s)) then LZ4_resetStreamHC_fast(s, level) instead") LZ4LIB_API void LZ4_resetStreamHC (LZ4_streamHC_t* streamHCPtr, int compressionLevel);
 
