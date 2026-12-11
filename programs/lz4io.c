@@ -3351,15 +3351,15 @@ LZ4IO_getCompressedFileInfo(LZ4IO_cFileInfo_t* cfinfo, const char* input_filenam
                                                     frameInfo.lz4FrameInfo.contentSize,
                                                     ratio);
                                     /* Now we've consumed frameInfo we can use it to store the total contentSize */
-        {   unsigned long long const maxContentSize = ((unsigned long long)0xFFFFFFFFU << 32) | 0xFFFFFFFFU;
-            if (cfinfo->allContentSize) {
-                if (frameInfo.lz4FrameInfo.contentSize <= maxContentSize - cfinfo->frameSummary.lz4FrameInfo.contentSize) {
-                    frameInfo.lz4FrameInfo.contentSize += cfinfo->frameSummary.lz4FrameInfo.contentSize;
-                } else {
-                    cfinfo->allContentSize = 0;
-                }
-            }
-        }
+                                    if (cfinfo->allContentSize) {
+                                        unsigned long long const sum = frameInfo.lz4FrameInfo.contentSize
+                                                                     + cfinfo->frameSummary.lz4FrameInfo.contentSize;
+                                        if (sum < frameInfo.lz4FrameInfo.contentSize) {
+                                            cfinfo->allContentSize = 0;
+                                        } else {
+                                            frameInfo.lz4FrameInfo.contentSize = sum;
+                                        }
+                                    }
                                 }
                                 else {
                                     if (displayNow) DISPLAYOUT(" %20llu %20s %9s \n", totalBlocksSize + hSize, "-", "-");
