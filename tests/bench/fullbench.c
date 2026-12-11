@@ -501,7 +501,7 @@ static int local_LZ4F_decompress_noHint(const char* src, char* dst, int srcSize,
     size_t maxOutSize = (size_t)dstSize;
 
     size_t inPos = 0;
-    size_t inSize = 64 KB;
+    size_t inSize = (totalInSize < 64 KB) ? totalInSize : 64 KB;
     size_t outPos = 0;
     size_t outRemaining = maxOutSize - outPos;
 
