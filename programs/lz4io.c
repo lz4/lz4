@@ -652,6 +652,7 @@ static void LZ4IO_waitJobs(TPool* tPool, TPool* wPool)
 typedef struct {
     void* buf;
     size_t size;
+    size_t inSize;
     unsigned long long rank;
 } BufferDesc;
 
@@ -659,7 +660,7 @@ typedef struct {
     unsigned long long expectedRank;
     BufferDesc* buffers;
     size_t capacity;
-    size_t blockSize;
+    unsigned long long totalInSize;
     unsigned long long totalCSize;
 } WriteRegister;
 
@@ -671,11 +672,10 @@ static void WR_destroy(WriteRegister* wr)
 #define WR_INITIAL_BUFFER_POOL_SIZE 16
 /* Note: WR_init() can fail (allocation)
  * check that wr->buffers!= NULL for success */
-static WriteRegister WR_init(size_t blockSize)
+static WriteRegister WR_init(void)
 {
     WriteRegister wr = { 0, NULL, WR_INITIAL_BUFFER_POOL_SIZE, 0, 0 };
     wr.buffers = (BufferDesc*)calloc(1, WR_INITIAL_BUFFER_POOL_SIZE * sizeof(BufferDesc));
-    wr.blockSize = blockSize;
     return wr;
 }
 
@@ -757,7 +757,7 @@ static void WR_removeBuffID(WriteRegister* wr, unsigned long long id)
         if (wr->buffers[n].buf == NULL)
             return;
     }
-    {   BufferDesc const nullBd = { NULL, 0, 0 };
+    {   BufferDesc const nullBd = { NULL, 0, 0, 0 };
         wr->buffers[wr->capacity-1] = nullBd;
     }
 }
@@ -766,6 +766,7 @@ typedef struct {
     WriteRegister* wr;
     void* cBuf;
     size_t cSize;
+    size_t inSize;
     unsigned long long blockNb;
     FILE* out;
 } WriteJobDesc;
@@ -783,6 +784,7 @@ static void LZ4IO_checkWriteOrder(void* arg)
 {
     WriteJobDesc* const wjd = (WriteJobDesc*)arg;
     size_t const cSize = wjd->cSize;
+    size_t const inSize = wjd->inSize;
     WriteRegister* const wr = wjd->wr;
 
     if (wjd->blockNb != wr->expectedRank) {
@@ -790,6 +792,7 @@ static void LZ4IO_checkWriteOrder(void* arg)
         BufferDesc bd;
         bd.buf = wjd->cBuf;
         bd.size = wjd->cSize;
+        bd.inSize = wjd->inSize;
         bd.rank = wjd->blockNb;
         WR_addBufDesc(wr, &bd);
         free(wjd);  /* because wjd is pod */
@@ -800,26 +803,27 @@ static void LZ4IO_checkWriteOrder(void* arg)
     {   BufferDesc bd;
         bd.buf = wjd->cBuf;
         bd.size = wjd->cSize;
+        bd.inSize = wjd->inSize;
         bd.rank = wjd->blockNb;
         LZ4IO_writeBuffer(bd, wjd->out);
     }
     wr->expectedRank++;
+    wr->totalInSize += inSize;
     wr->totalCSize += cSize;
     free(wjd->cBuf);
     /* and check for more blocks, previously saved */
     while (WR_isPresent(wr, wr->expectedRank)) {
         BufferDesc const bd = WR_getBufID(wr, wr->expectedRank);
         LZ4IO_writeBuffer(bd, wjd->out);
+        wr->totalInSize += bd.inSize;
         wr->totalCSize += bd.size;
         WR_removeBuffID(wr, wr->expectedRank);
         wr->expectedRank++;
     }
     free(wjd);  /* because wjd is pod */
-    {   unsigned long long const processedSize = (unsigned long long)(wr->expectedRank-1) * wr->blockSize;
-        DISPLAYUPDATE(2, "\rRead : %u MiB   ==> %.2f%%   ",
-                (unsigned)(processedSize >> 20),
-                (double)wr->totalCSize / (double)processedSize * 100.);
-    }
+    DISPLAYUPDATE(2, "\rRead : %u MiB   ==> %.2f%%   ",
+            (unsigned)(wr->totalInSize >> 20),
+            (double)wr->totalCSize / (double)(wr->totalInSize + !wr->totalInSize) * 100.);
 }
 
 typedef size_t (*compress_f)(
@@ -861,6 +865,7 @@ static void LZ4IO_compressChunk(void* arg)
             }
             wjd->cBuf = out_buff;
             wjd->cSize = (size_t)cSize;
+            wjd->inSize = cjd->inSize;
             wjd->blockNb = cjd->blockNb;
             wjd->out = cjd->fout;
             wjd->wr = cjd->wr;
@@ -1135,7 +1140,7 @@ static int LZ4IO_compressLegacy_internal(unsigned long long* readSize,
     FILE* foutput = NULL;
     TPool* tPool = NULL;
     TPool* const wPool = TPool_create(1, 4);
-    WriteRegister wr = WR_init(LEGACY_BLOCKSIZE);
+    WriteRegister wr = WR_init();
     LZ4IO_srcState_t srcState;
 
     /* Init & checks */
@@ -3346,7 +3351,15 @@ LZ4IO_getCompressedFileInfo(LZ4IO_cFileInfo_t* cfinfo, const char* input_filenam
                                                     frameInfo.lz4FrameInfo.contentSize,
                                                     ratio);
                                     /* Now we've consumed frameInfo we can use it to store the total contentSize */
-                                    frameInfo.lz4FrameInfo.contentSize += cfinfo->frameSummary.lz4FrameInfo.contentSize;
+        {   unsigned long long const maxContentSize = ((unsigned long long)0xFFFFFFFFU << 32) | 0xFFFFFFFFU;
+            if (cfinfo->allContentSize) {
+                if (frameInfo.lz4FrameInfo.contentSize <= maxContentSize - cfinfo->frameSummary.lz4FrameInfo.contentSize) {
+                    frameInfo.lz4FrameInfo.contentSize += cfinfo->frameSummary.lz4FrameInfo.contentSize;
+                } else {
+                    cfinfo->allContentSize = 0;
+                }
+            }
+        }
                                 }
                                 else {
                                     if (displayNow) DISPLAYOUT(" %20llu %20s %9s \n", totalBlocksSize + hSize, "-", "-");
@@ -3456,8 +3469,9 @@ int LZ4IO_displayCompressedFilesInfo(const char** inFileNames, size_t ifnIdx)
                     cfinfo.eqBlockTypes ? LZ4IO_blockTypeID(cfinfo.frameSummary.lz4FrameInfo.blockSizeID,
                                                             cfinfo.frameSummary.lz4FrameInfo.blockMode, buffers[0]) : "-",
                     LZ4IO_toHuman((long double)cfinfo.fileSize, buffers[1]),
-                    cfinfo.allContentSize ? LZ4IO_toHuman((long double)cfinfo.frameSummary.lz4FrameInfo.contentSize, buffers[2]) : "-");
-            if (cfinfo.allContentSize) {
+                    (cfinfo.allContentSize && cfinfo.frameSummary.lz4FrameInfo.contentSize)
+                        ? LZ4IO_toHuman((long double)cfinfo.frameSummary.lz4FrameInfo.contentSize, buffers[2]) : "-");
+            if (cfinfo.allContentSize && cfinfo.frameSummary.lz4FrameInfo.contentSize) {
                 double const ratio = (double)cfinfo.fileSize / (double)cfinfo.frameSummary.lz4FrameInfo.contentSize * 100;
                 DISPLAYOUT("%8.2f%%  %s \n", ratio, cfinfo.fileName);
             } else {
