@@ -2712,14 +2712,6 @@ static void LZ4IO_decompressLZ4FChunk(void* arg)
     free(lz4fc);
 }
 
-/* waits for decoding jobs, which submit hashing and writing jobs, then for them : see LZ4IO_waitJobs() */
-static void LZ4IO_waitLZ4FJobs(TPool* tPool, const LZ4IO_frameCheck_t* fc, TPool* wPool)
-{
-    TPool_jobsCompleted(tPool);
-    if (fc->hPool) TPool_jobsCompleted(fc->hPool);
-    LZ4IO_waitJobs(tPool, wPool);
-}
-
 #define NB_BUFFSETS 4 /* 1 being read, 1 being processed, 1 being written, 1 being queued */
 #define INBUFF_ALIGN 4096
 
@@ -2728,56 +2720,63 @@ static void LZ4IO_waitLZ4FJobs(TPool* tPool, const LZ4IO_frameCheck_t* fc, TPool
 struct LZ4IO_dMT_s {
     TPool* tPool;
     TPool* wPool;
-    TPool* hPool;
     BufferPool* bp;
     /* Each byte of input is stored at an address equal to its input position, modulo INBUFF_ALIGN (a page),
      * and reads end at multiples of their size : stdio reads straight into the input buffers,
      * and the kernel copies input from page cache (or pipe) pages to the same offsets in memory
      * (copies to 1 to 15 bytes after their source, modulo 4096, are slow on Zen 3 and Zen 4) */
     void* inBuffsMem;
-    char* inBuffs[NB_BUFFSETS];   /* in inBuffsMem, at page boundaries */
-    XXH32_state_t* xxh;
+    char* inBuffs;   /* page-aligned start in inBuffsMem */
+    LZ4IO_frameCheck_t fc;
 };
+
+/* waits for decoding jobs, which submit hashing and writing jobs, then for them : see LZ4IO_waitJobs() */
+static void LZ4IO_waitLZ4FJobs(const LZ4IO_dMT_t* mt)
+{
+    TPool_jobsCompleted(mt->tPool);
+    if (mt->fc.hPool) TPool_jobsCompleted(mt->fc.hPool);
+    LZ4IO_waitJobs(mt->tPool, mt->wPool);
+}
 
 static void LZ4IO_freeDMT(LZ4IO_dMT_t* mt)
 {
     if (mt == NULL) return;
     free(mt->inBuffsMem);
     LZ4IO_freeBufferPool(mt->bp);
-    TPool_free(mt->hPool);
-    XXH32_freeState(mt->xxh);
+    TPool_free(mt->fc.hPool);
+    XXH32_freeState(mt->fc.xxh);
     TPool_free(mt->wPool);
     TPool_free(mt->tPool);
     free(mt);
 }
 
-static LZ4IO_dMT_t* LZ4IO_getDMT(dRess_t* ress, int hashAllowed)
+static LZ4IO_dMT_t* LZ4IO_getDMT(dRess_t* ress, const LZ4IO_prefs_t* prefs)
 {
-    if (ress->mt == NULL) {
-        LZ4IO_dMT_t* const mt = (LZ4IO_dMT_t*)calloc(1, sizeof(*mt));
-        int bSetNb;
-        if (mt == NULL)
-            END_PROCESS(23, "Allocation error : can't allocate decompression pipeline");
-        mt->tPool = TPool_create(1, 1);
-        mt->wPool = TPool_create(1, OUTBUFF_QUEUE);
-        mt->bp = LZ4IO_createBufferPool(OUTBUFF_SIZE);
-        mt->inBuffsMem = malloc((size_t)NB_BUFFSETS * INBUFF_SIZE + INBUFF_ALIGN);
-        if (mt->tPool == NULL || mt->wPool == NULL || mt->bp == NULL)
-            END_PROCESS(22, "threadpool creation error ");
-        if (mt->inBuffsMem == NULL)
-            END_PROCESS(23, "Allocation error : can't allocate input buffers");
-        {   char* const start = (char*)mt->inBuffsMem + (INBUFF_ALIGN - ((size_t)mt->inBuffsMem % INBUFF_ALIGN));
-            for (bSetNb = 0; bSetNb < NB_BUFFSETS; bSetNb++)
-                mt->inBuffs[bSetNb] = start + (size_t)bSetNb * INBUFF_SIZE;
-        }
-        ress->mt = mt;
-    }
-    if (hashAllowed && ress->mt->xxh == NULL) {
-        ress->mt->xxh = XXH32_createState();
-        if (ress->mt->xxh == NULL)
+    LZ4IO_dMT_t* mt;
+    if (ress->mt != NULL) return ress->mt;
+
+    mt = (LZ4IO_dMT_t*)calloc(1, sizeof(*mt));
+    if (mt == NULL)
+        END_PROCESS(23, "Allocation error : can't allocate decompression pipeline");
+    mt->tPool = TPool_create(1, 1);
+    mt->wPool = TPool_create(1, OUTBUFF_QUEUE);
+    mt->bp = LZ4IO_createBufferPool(OUTBUFF_SIZE);
+    mt->inBuffsMem = malloc((size_t)NB_BUFFSETS * INBUFF_SIZE + INBUFF_ALIGN);
+    if (mt->tPool == NULL || mt->wPool == NULL || mt->bp == NULL)
+        END_PROCESS(22, "threadpool creation error ");
+    if (mt->inBuffsMem == NULL)
+        END_PROCESS(23, "Allocation error : can't allocate input buffers");
+    mt->inBuffs = (char*)mt->inBuffsMem + (INBUFF_ALIGN - ((size_t)mt->inBuffsMem % INBUFF_ALIGN));
+
+    mt->fc.hashAllowed = (prefs->skipChecksums == LZ4F_verifyChecksums) || (prefs->skipChecksums == LZ4F_skipBlockChecksums);
+    mt->fc.skipBlockChecksums = (prefs->skipChecksums == LZ4F_skipAllChecksums) || (prefs->skipChecksums == LZ4F_skipBlockChecksums);
+    if (mt->fc.hashAllowed) {
+        mt->fc.xxh = XXH32_createState();
+        if (mt->fc.xxh == NULL)
             END_PROCESS(23, "Allocation error : can't allocate checksum state");
     }
-    return ress->mt;
+    ress->mt = mt;
+    return mt;
 }
 
 static unsigned long long
@@ -2791,7 +2790,6 @@ LZ4IO_decompressLZ4F(dRess_t* ress,
     LZ4F_errorCode_t lastStatus = 1;
     unsigned storedSkips = 0;
     int writeError = 0;   /* employed by the writing thread */
-    LZ4IO_frameCheck_t fc;
     LZ4IO_dMT_t* mt;
     int bSetNb;
     size_t firstReads = MAGICNUMBER_SIZE;   /* input read so far, magic number included, up to INBUFF_SIZE : see INBUFF_FIRST_READS */
@@ -2804,12 +2802,10 @@ LZ4IO_decompressLZ4F(dRess_t* ress,
     }
     LZ4F_setProgressiveDecoding(ress->dCtx, 1);   /* first block decoded as it arrives : see INBUFF_FIRST_READS */
 
-    memset(&fc, 0, sizeof(fc));
-    fc.hashAllowed = (prefs->skipChecksums == LZ4F_verifyChecksums) || (prefs->skipChecksums == LZ4F_skipBlockChecksums);
-    fc.skipBlockChecksums = (prefs->skipChecksums == LZ4F_skipAllChecksums) || (prefs->skipChecksums == LZ4F_skipBlockChecksums);
-    mt = LZ4IO_getDMT(ress, fc.hashAllowed);
-    fc.hPool = mt->hPool;
-    fc.xxh = mt->xxh;
+    mt = LZ4IO_getDMT(ress, prefs);
+    mt->fc.frameKnown = 0;
+    mt->fc.hashing = 0;
+    mt->fc.hashStart = 0;
 
     /* Init feed with magic number (already consumed from FILE* sFile) */
     {   size_t inSize = MAGICNUMBER_SIZE;
@@ -2828,7 +2824,7 @@ LZ4IO_decompressLZ4F(dRess_t* ress,
     assert(nextToLoad);
     for (bSetNb = 0; ; bSetNb = (bSetNb+1) % NB_BUFFSETS) {
         size_t const toRead = (firstReads < INBUFF_SIZE) ? INBUFF_FIRST_READS - (firstReads % INBUFF_FIRST_READS) : INBUFF_SIZE;   /* reads end at multiples of their size */
-        char* const inBuff = mt->inBuffs[bSetNb] + (firstReads % INBUFF_ALIGN);   /* offset of the input position : the first read follows the magic number */
+        char* const inBuff = mt->inBuffs + (size_t)bSetNb * INBUFF_SIZE + (firstReads % INBUFF_ALIGN);   /* offset of the input position : the first read follows the magic number */
         size_t readSize;
 
         if (TPool_jobError()) break;
@@ -2837,16 +2833,14 @@ LZ4IO_decompressLZ4F(dRess_t* ress,
         readSize = fread(inBuff, 1, toRead, srcFile);
         if (firstReads < INBUFF_SIZE) firstReads += readSize;
         if (ferror(srcFile)) {
-            LZ4IO_waitLZ4FJobs(mt->tPool, &fc, mt->wPool);
-            mt->hPool = fc.hPool;
+            LZ4IO_waitLZ4FJobs(mt);
             END_PROCESS(26, "Read error");
         }
 
         /* push to decoding thread */
         {   LZ4FChunk* const lbi = (LZ4FChunk*)malloc(sizeof(*lbi));
             if (lbi==NULL) {
-                LZ4IO_waitLZ4FJobs(mt->tPool, &fc, mt->wPool);
-                mt->hPool = fc.hPool;
+                LZ4IO_waitLZ4FJobs(mt);
                 END_PROCESS(25, "Allocation error : not enough memory to allocate job descriptor");
             }
             lbi->dctx = ress->dCtx;
@@ -2862,13 +2856,12 @@ LZ4IO_decompressLZ4F(dRess_t* ress,
             lbi->sparseEnable = prefs->sparseFileSupport;
             lbi->storedSkips = &storedSkips;
             lbi->writeError = &writeError;
-            lbi->fc = &fc;
+            lbi->fc = &mt->fc;
             TPool_submitJob(mt->tPool, LZ4IO_decompressLZ4FChunk, lbi);
         }
         if (readSize < toRead) break;   /* likely reached end of stream */
     }
-    LZ4IO_waitLZ4FJobs(mt->tPool, &fc, mt->wPool);
-    mt->hPool = fc.hPool;
+    LZ4IO_waitLZ4FJobs(mt);
     assert(feof(srcFile));
 
     /* flush */
