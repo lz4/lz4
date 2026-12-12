@@ -52,7 +52,12 @@ lz4 -t $FPREFIX-huge.jsonlz4 && exit 1     # decompressed size > LZ4_MAX_INPUT_S
 # (exit 64), not as an allocation error (exit 61)
 { printf 'mozLz40\0'; le32 2113929216; } > $FPREFIX-trunc-huge.jsonlz4
 set +e
-( if ulimit -v 1048576 2> /dev/null; then lz4 -t $FPREFIX-trunc-huge.jsonlz4; exit $?; fi )
+( ulimit -v 1048576 2> /dev/null || exit 0
+  # sanitizer builds reserve a huge shadow memory range and cannot even
+  # start under an address-space limit : skip if a valid file cannot be
+  # tested under the limit either
+  lz4 -t $FPREFIX.jsonlz4 > /dev/null 2>&1 || exit 0
+  lz4 -t $FPREFIX-trunc-huge.jsonlz4 )
 status=$?
 set -e
 test $status -eq 64 || test $status -eq 0   # 0 : ulimit -v unsupported here
