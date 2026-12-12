@@ -2304,10 +2304,8 @@ LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs)
 }
 
 
-#if LZ4IO_MULTITHREAD
 typedef struct LZ4IO_dMT_s LZ4IO_dMT_t;
 static void LZ4IO_freeDMT(LZ4IO_dMT_t* mt);
-#endif
 
 typedef struct {
     void*  srcBuffer;
@@ -2318,9 +2316,7 @@ typedef struct {
     LZ4F_decompressionContext_t dCtx;
     void*  dictBuffer;
     size_t dictBufferSize;
-#if LZ4IO_MULTITHREAD
     LZ4IO_dMT_t* mt;   /* multi-threaded pipeline, allocated on first large input and reused across files */
-#endif
 } dRess_t;
 
 static void LZ4IO_loadDDict(dRess_t* ress, const LZ4IO_prefs_t* const prefs)
@@ -2354,9 +2350,7 @@ static dRess_t LZ4IO_createDResources(const LZ4IO_prefs_t* const prefs)
     LZ4IO_loadDDict(&ress, prefs);
 
     ress.dstFile = NULL;
-#if LZ4IO_MULTITHREAD
     ress.mt = NULL;
-#endif
     return ress;
 }
 
@@ -2364,9 +2358,7 @@ static void LZ4IO_freeDResources(dRess_t ress)
 {
     LZ4F_errorCode_t errorCode = LZ4F_freeDecompressionContext(ress.dCtx);
     if (LZ4F_isError(errorCode)) END_PROCESS(69, "Error : can't free LZ4F context resource : %s", LZ4F_getErrorName(errorCode));
-#if LZ4IO_MULTITHREAD
     LZ4IO_freeDMT(ress.mt);
-#endif
     free(ress.srcBuffer);
     free(ress.dstBuffer);
     free(ress.dictBuffer);
@@ -2889,6 +2881,8 @@ LZ4IO_decompressLZ4F(dRess_t* ress,
 }
 
 #else
+
+static void LZ4IO_freeDMT(LZ4IO_dMT_t* mt) { (void)mt; }
 
 static unsigned long long
 LZ4IO_decompressLZ4F(dRess_t* ress,
