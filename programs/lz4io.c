@@ -2270,7 +2270,7 @@ LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs)
 {
     unsigned char sizeStore[4];
     unsigned dstCapacity;
-    size_t srcCapacity, srcSize;
+    size_t srcCapacity, srcSize, dstSize;
     char* src;
     char* dst;
     int decodedSize;
@@ -2282,17 +2282,41 @@ LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs)
         END_PROCESS(62, "Error: mozlz4 decompressed size too large (%u)", dstCapacity);
     srcCapacity = (size_t)LZ4_COMPRESSBOUND(dstCapacity);   /* no valid block is larger */
 
-    src = (char*)malloc(srcCapacity);
-    dst = (char*)malloc(MAX(dstCapacity, 1));   /* malloc(0) may return NULL */
-    if (!src || !dst) END_PROCESS(61, "Allocation error : not enough memory");
-
-    srcSize = fread(src, 1, srcCapacity, finput);
+    /* The decompressed size comes from the (untrusted) header : don't allocate
+     * from it before reading the actual input. Grow the source buffer as data
+     * arrives, up to srcCapacity, so a truncated file claiming a huge output
+     * only costs the memory its real size requires. */
+    src = NULL;
+    srcSize = 0;
+    {   size_t srcAllocated = 0;
+        while (srcSize < srcCapacity) {
+            size_t const chunk = MIN(srcCapacity - srcSize, (size_t)(64 KB));
+            size_t readSize;
+            if (srcSize + chunk > srcAllocated) {
+                size_t const newAllocated = srcAllocated ? srcAllocated * 2 : chunk;
+                char* const newSrc = (char*)realloc(src, MIN(newAllocated, srcCapacity));
+                if (newSrc == NULL) END_PROCESS(61, "Allocation error : not enough memory");
+                src = newSrc;
+                srcAllocated = MIN(newAllocated, srcCapacity);
+            }
+            readSize = fread(src + srcSize, 1, chunk, finput);
+            srcSize += readSize;
+            if (readSize < chunk) break;
+        }
+    }
     if (ferror(finput)) END_PROCESS(65, "Read error : ferror");
+
+    /* A block cannot expand by more than 255x (each match-length extension byte
+     * adds at most 255 output bytes), so the input actually read bounds the
+     * output buffer worth allocating, whatever the header claims. */
+    dstSize = (srcSize > dstCapacity / 255) ? dstCapacity : srcSize * 255;
+    dst = (char*)malloc(MAX(dstSize, 1));   /* malloc(0) may return NULL */
+    if (dst == NULL) END_PROCESS(61, "Allocation error : not enough memory");
 
     if (srcSize == 0 && dstCapacity == 0)
         decodedSize = 0;   /* empty content : Firefox writes no block */
     else
-        decodedSize = LZ4_decompress_safe(src, dst, (int)srcSize, (int)dstCapacity);
+        decodedSize = LZ4_decompress_safe(src, dst, (int)srcSize, (int)dstSize);
     if (decodedSize < 0) END_PROCESS(64, "Decoding Failed ! Corrupted input detected !");
     {   unsigned const storedSkips = LZ4IO_fwriteSparse(foutput, dst, (size_t)decodedSize, prefs->sparseFileSupport, 0, NULL); /* success or die */
         LZ4IO_fwriteSparseEnd(foutput, storedSkips);

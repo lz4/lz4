@@ -47,6 +47,20 @@ lz4 -t $FPREFIX-trunc.jsonlz4 && exit 1    # truncated block
 lz4 -t $FPREFIX-small.jsonlz4 && exit 1    # decompressed size too small
 { printf 'mozLz40\0'; le32 4294967295; printf '\0'; } > $FPREFIX-huge.jsonlz4
 lz4 -t $FPREFIX-huge.jsonlz4 && exit 1     # decompressed size > LZ4_MAX_INPUT_SIZE
+# a truncated file claiming a huge decompressed size must not allocate from
+# the header : under a 1 GB address-space limit it fails as corrupted input
+# (exit 64), not as an allocation error (exit 61)
+{ printf 'mozLz40\0'; le32 2113929216; } > $FPREFIX-trunc-huge.jsonlz4
+set +e
+( ulimit -v 1048576 2> /dev/null || exit 0
+  # sanitizer builds reserve a huge shadow memory range and cannot even
+  # start under an address-space limit : skip if a valid file cannot be
+  # tested under the limit either
+  lz4 -t $FPREFIX.jsonlz4 > /dev/null 2>&1 || exit 0
+  lz4 -t $FPREFIX-trunc-huge.jsonlz4 )
+status=$?
+set -e
+test $status -eq 64 || test $status -eq 0   # 0 : ulimit -v unsupported here
 printf 'mozLz40\0' | lz4 -t && exit 1      # decompressed size missing
 
 # not mozlz4 : pass-through unchanged, including the bytes read to check the magic
