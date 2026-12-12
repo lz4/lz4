@@ -1887,7 +1887,7 @@ void LZ4_attach_dictionary(LZ4_stream_t* workingStream, const LZ4_stream_t* dict
          * The reset also adds a 64 KB gap to the indexes, which keeps them at or above the dictionary's :
          * dictDelta = startIndex - dictCtx->currentOffset (see LZ4_compress_generic_validated()) must not wrap.
          */
-        if ((dictCtx->dictSize != 0) && (workingStream->internal_donotuse.currentOffset != 0)) {
+        if (workingStream->internal_donotuse.currentOffset != 0) {
             LZ4_resetStream_fast(workingStream);
         }
         /* If the current offset is zero, we will never look in the
