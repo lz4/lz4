@@ -1404,6 +1404,42 @@ TEST(getFrameInfo_afterFrame)
     ASSERT(LZ4F_isError(LZ4F_getFrameInfo(dctx, &frameInfo, NULL, &size)));
 }
 
+/* LZ4F_getFrameInfo() on an invalid next header : note 1 (lz4frame.h) promises
+ * dctx is not modified on error, so the parameters of the frame that just ended
+ * remain available, and decoding can resume with a valid header */
+TEST(getFrameInfo_errorKeepsDctx)
+{
+    size_t const srcSize = 1 KB;
+    const void* const src = UT_sample(srcSize);
+    LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+    size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs);
+    BYTE* const frame = (BYTE*)UT_malloc(capacity);
+    BYTE* const badHeader = (BYTE*)UT_malloc(capacity);
+    char* const decoded = (char*)UT_malloc(srcSize);
+    LZ4F_dctx* const dctx = newDctx();
+    LZ4F_frameInfo_t expected, frameInfo;
+    size_t frameSize, size;
+    prefs.frameInfo.contentSize = srcSize;
+    frameSize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, src, srcSize, &prefs));
+    size = frameSize;
+    LZ4F_OK(LZ4F_getFrameInfo(newDctx(), &expected, frame, &size));
+    ASSERT_EQ(decompressBySegments(dctx, decoded, srcSize, frame, frameSize, 0), srcSize);
+    assertFrameInfoAfterFrame(dctx, &expected);
+
+    /* valid magic, wrong version : passes LZ4F_headerSize(), fails header validation */
+    memcpy(badHeader, frame, frameSize);
+    badHeader[4] &= 0x3F;   /* version bits = 0 */
+    size = frameSize;
+    ASSERT_LZ4F_ERROR(LZ4F_getFrameInfo(dctx, &frameInfo, badHeader, &size), LZ4F_ERROR_headerVersion_wrong);
+    ASSERT_EQ(size, 0);   /* nothing consumed */
+    assertFrameInfoAfterFrame(dctx, &expected);   /* dctx unmodified */
+
+    /* resume : the valid header is still accepted */
+    size = frameSize;
+    ASSERT(LZ4F_OK(LZ4F_getFrameInfo(dctx, &frameInfo, frame, &size)) > 0);
+    ASSERT_EQ(frameInfo.contentSize, srcSize);
+}
+
 /* after a decoding error, LZ4F_resetDecompressionContext() makes the context usable again */
 TEST(decompress_resetAfterError)
 {

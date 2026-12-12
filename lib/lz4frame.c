@@ -3094,8 +3094,15 @@ LZ4F_errorCode_t LZ4F_getFrameInfo(LZ4F_dctx* dctx,
                 RETURN_ERROR(frameHeader_incomplete);
             }
 
-            {   size_t decodeResult = LZ4F_decodeHeader(dctx, srcBuffer, hSize);
+            {   /* LZ4F_decodeHeader() clears frameInfo before validating the header :
+                 * snapshot it, so an error leaves dctx unmodified (note 1), including
+                 * the parameters of a frame that just ended */
+                LZ4F_frameInfo_t const savedFrameInfo = dctx->frameInfo;
+                unsigned const savedFrameEnded = dctx->frameEnded;
+                size_t decodeResult = LZ4F_decodeHeader(dctx, srcBuffer, hSize);
                 if (LZ4F_isError(decodeResult)) {
+                    dctx->frameInfo = savedFrameInfo;
+                    dctx->frameEnded = savedFrameEnded;
                     *srcSizePtr = 0;
                 } else {
                     *srcSizePtr = decodeResult;
