@@ -189,3 +189,15 @@ cmp $SRC $FPREFIX-keep
 touch -t 200001010000 $FPREFIX-1.lz4
 lz4 -q -d -f $FPREFIX-1.lz4
 test ! $FPREFIX-1 -nt $FPREFIX-1.lz4
+
+# mixed small (<= 256 KB, synchronous) and large (> 4 MB, multi-threaded pipeline reused) inputs,
+# with and without content/block checksums
+lz4 -q -dc -m $F $B-c.lz4 $F $B-n.lz4 $B-x.lz4 $F > $OUT
+cat $SRC $B $SRC $B $B $SRC | cmp - $OUT
+lz4 -q -t $F $B-c.lz4 $F $B-n.lz4 $B-x.lz4
+lz4 -q -dc -m --no-frame-crc $F $B-c.lz4 $F $B-n.lz4 > $OUT
+cat $SRC $B $SRC $B | cmp - $OUT
+cp $F $FPREFIX-bad-small.lz4;  flip $FPREFIX-bad-small.lz4 $(($(wc -c < $F) - 1))
+cp $B-c.lz4 $FPREFIX-bad-big.lz4;  flip $FPREFIX-bad-big.lz4 $(($(wc -c < $B-c.lz4) - 1))
+fails "lz4 -t $B-c.lz4 $FPREFIX-bad-small.lz4" "contentChecksum_invalid"
+fails "lz4 -t $F $FPREFIX-bad-big.lz4" "contentChecksum_invalid"
