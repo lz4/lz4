@@ -1426,6 +1426,37 @@ TEST(decompress_safe_continue_ringLargerThanEncoders)
 }
 
 
+/* A failed LZ4_decompress_safe_continue() call at another buffer must not commit
+ * the history as external dictionary : a later rolling call would count the same
+ * history twice (prefix + external dictionary) and accept an offset beyond it,
+ * fabricating output instead of returning an error */
+TEST(decompress_safe_continue_failedWrapKeepsState)
+{
+    enum { historySize = 150, outCapacity = 512 };
+    char* const history = (char*)UT_malloc(historySize + outCapacity);
+    char* const other = (char*)UT_malloc(outCapacity);
+    char* const cBuffer = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND(historySize));
+    /* match of length 4 at offset 200 (> historySize), then 5 literals */
+    static const unsigned char block[] = { 0x00, 200, 0, 0x50, '1', '2', '3', '4', '5' };
+    LZ4_streamDecode_t sd;
+    int cSize, i;
+    for (i = 0; i < historySize; i++) history[i] = (char)('a' + (i % 26));
+    cSize = LZ4_compress_default(history, cBuffer, historySize, LZ4_COMPRESSBOUND(historySize));
+    ASSERT(cSize > 0);
+
+    LZ4_setStreamDecode(&sd, NULL, 0);
+    ASSERT_EQ(LZ4_decompress_safe_continue(&sd, cBuffer, history, cSize, historySize), historySize);
+    /* switching buffer with too small an output capacity : error, state unchanged */
+    ASSERT(LZ4_decompress_safe_continue(&sd, (const char*)block, other, (int)sizeof(block), 2) < 0);
+    /* rolling on from the history : offset 200 exceeds the 150 bytes of history */
+    ASSERT(LZ4_decompress_safe_continue(&sd, (const char*)block, history + historySize,
+                                        (int)sizeof(block), outCapacity) < 0);
+    /* control : a fresh decoder with the same history rejects it too */
+    LZ4_setStreamDecode(&sd, history, historySize);
+    ASSERT(LZ4_decompress_safe_continue(&sd, (const char*)block, history + historySize,
+                                        (int)sizeof(block), outCapacity) < 0);
+}
+
 /*-************************************
 *  Decoding of incomplete blocks (LZ4_decompress_incomplete())
 **************************************/
