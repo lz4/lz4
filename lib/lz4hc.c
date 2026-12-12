@@ -1814,8 +1814,9 @@ void LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream, const LZ4_streamHC
     if ((dictCtx != NULL) && (dictCtx->end == dictCtx->prefixStart)) {
         dictCtx = NULL;
     }
-    /* The dictionary replaces the stream history (see lz4hc.h) : drop it, as LZ4F_initStream() does */
-    if ((dictCtx != NULL) && (working_stream->internal_donotuse.prefixStart != NULL)) {
+    /* The dictionary replaces the stream history (see lz4hc.h) : drop it, as LZ4F_initStream() does.
+     * An empty dictionary is still a provided dictionary : it also replaces the history. */
+    if ((dictionary_stream != NULL) && (working_stream->internal_donotuse.prefixStart != NULL)) {
         LZ4_resetStreamHC_fast(working_stream, working_stream->internal_donotuse.compressionLevel);
     }
     working_stream->internal_donotuse.dictCtx = dictCtx;
