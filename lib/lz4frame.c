@@ -748,22 +748,22 @@ LZ4F_createCDict_advanced(LZ4F_CustomMem cmem, const void* dictBuffer, size_t di
         dictStart += dictSize - 64 KB;
         dictSize = 64 KB;
     }
-    cdict->dictContent = LZ4F_malloc(dictSize, cmem);
+    cdict->dictContent = dictSize ? LZ4F_malloc(dictSize, cmem) : NULL;
     /* note: using @cmem to allocate => can't use default create */
     cdict->fastCtx = (LZ4_stream_t*)LZ4F_malloc(sizeof(LZ4_stream_t), cmem);
     cdict->HCCtx = (LZ4_streamHC_t*)LZ4F_malloc(sizeof(LZ4_streamHC_t), cmem);
-    if (!cdict->dictContent || !cdict->fastCtx || !cdict->HCCtx) {
+    if ((dictSize && !cdict->dictContent) || !cdict->fastCtx || !cdict->HCCtx) {
         LZ4F_freeCDict(cdict);
         return NULL;
     }
-    LZ4_memcpy(cdict->dictContent, dictStart, dictSize);
+    if (dictSize) LZ4_memcpy(cdict->dictContent, dictStart, dictSize);
     LZ4_initStream(cdict->fastCtx, sizeof(LZ4_stream_t));
-    LZ4_loadDictSlow(cdict->fastCtx, (const char*)cdict->dictContent, (int)dictSize);
+    if (dictSize) LZ4_loadDictSlow(cdict->fastCtx, (const char*)cdict->dictContent, (int)dictSize);
     LZ4_initStreamHC(cdict->HCCtx, sizeof(LZ4_streamHC_t));
     /* note: we don't know at this point which compression level is going to be used
      * as a consequence, HCCtx is created for the more common HC mode */
     LZ4_setCompressionLevel(cdict->HCCtx, LZ4HC_CLEVEL_DEFAULT);
-    LZ4_loadDictHC(cdict->HCCtx, (const char*)cdict->dictContent, (int)dictSize);
+    if (dictSize) LZ4_loadDictHC(cdict->HCCtx, (const char*)cdict->dictContent, (int)dictSize);
     return cdict;
 }
 

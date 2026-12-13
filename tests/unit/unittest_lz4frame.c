@@ -2228,6 +2228,43 @@ TEST(createCDict_allocFailures)
     ASSERT_EQ(mem->live, 0);
 }
 
+/* allocator returning NULL for 0-byte requests, as ISO C malloc(0) permits */
+static void* zeroNullAlloc(void* state, size_t size)
+{
+    if (size == 0) return NULL;
+    return failingAlloc(state, size);
+}
+
+/* LZ4F_createCDict_advanced() handles dictSize == 0 without requesting a 0-byte allocation */
+TEST(createCDict_emptyZeroAlloc)
+{
+    static const int levels[] = { 1, 2, 9 };
+    char const dummy = 0;
+    size_t const srcSize = 70 KB;
+    const void* const src = UT_fixedSample(srcSize);
+    size_t const capacity = LZ4F_compressFrameBound(srcSize, NULL);
+    char* const frame = (char*)UT_malloc(capacity);
+    allocState_t* const mem = newAllocState();
+    LZ4F_CustomMem const cmem = { zeroNullAlloc, NULL, countingFree, mem };
+    LZ4F_CDict* const cdict = LZ4F_createCDict_advanced(cmem, &dummy, 0);
+    LZ4F_cctx* const cctx = newCctx();
+    size_t n;
+    unsigned bm;
+
+    ASSERT(cdict != NULL);
+    for (n = 0; n < ARRAY_SIZE(levels); n++) {
+        for (bm = 0; bm <= 1; bm++) {
+            LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+            size_t frameSize;
+            prefs.compressionLevel = levels[n];
+            prefs.frameInfo.blockMode = (LZ4F_blockMode_t)bm;
+            frameSize = LZ4F_OK(LZ4F_compressFrame_usingCDict(cctx, frame, capacity, src, srcSize, cdict, &prefs));
+            assertDecodesTo(frame, frameSize, NULL, 0, src, srcSize);
+    }   }
+    LZ4F_freeCDict(cdict);
+    ASSERT_EQ(mem->live, 0);
+}
+
 /* allocation failures of flush and end, when a block doesn't fit into dstBuffer (stage buffer), are reported,
  * and leave the context usable */
 TEST(flushAndEnd_allocFailures)
