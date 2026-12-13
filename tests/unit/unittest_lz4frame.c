@@ -262,12 +262,12 @@ TEST(compressBound_nullPreferences)
         ASSERT_MSG(LZ4F_compressBound(srcSizes[i], NULL) >= LZ4F_compressBound(srcSizes[i], &prefs), "srcSize %u", (unsigned)srcSizes[i]);
 }
 
-/* Programs compare LZ4F_getErrorCode() results with LZ4F_errorCodes values, possibly from another version
+/* Programs compare LZ4F_getErrorCode() results with LZ4F_ErrorEnum values, possibly from another version
  * of the library (shared library) : values never change, new codes are only added before LZ4F_ERROR_maxCode */
 TEST(errorCodes_values)
 {
 #   define UT_CODE(name, value) { LZ4F_##name, value, #name }
-    static const struct { LZ4F_errorCodes code; int value; const char* name; } codes[] = {
+    static const struct { LZ4F_ErrorEnum code; int value; const char* name; } codes[] = {
         UT_CODE(OK_NoError, 0),
         UT_CODE(ERROR_GENERIC, 1),
         UT_CODE(ERROR_maxBlockSize_invalid, 2),
@@ -300,6 +300,9 @@ TEST(errorCodes_values)
         ASSERT_MSG((int)codes[i].code == codes[i].value, "LZ4F_%s == %i, expected %i", codes[i].name, (int)codes[i].code, codes[i].value);
     ASSERT_MSG((int)LZ4F_ERROR_maxCode == (int)ARRAY_SIZE(codes), "LZ4F_ERROR_maxCode == %i : new error code, add it to this test", (int)LZ4F_ERROR_maxCode);
     ASSERT_EQ(LZ4F_ERROR_dstMaxSize_tooSmall, LZ4F_ERROR_dstCapacity_tooSmall);   /* former name, still in use */
+    {   LZ4F_errorCodes const compat = LZ4F_OK_NoError;   /* former type name, kept for compatibility */
+        ASSERT_EQ(compat, LZ4F_OK_NoError);
+    }
 }
 
 TEST(getBlockSize)
@@ -393,7 +396,7 @@ TEST(headerSize_errors)
 }
 
 /* the decoder rejects an unknown magic number, a reserved block size ID, and a wrong header checksum */
-static void assertRejectsHeader(const BYTE* frame, size_t frameSize, size_t pos, BYTE value, LZ4F_errorCodes error)
+static void assertRejectsHeader(const BYTE* frame, size_t frameSize, size_t pos, BYTE value, LZ4F_ErrorEnum error)
 {
     BYTE* const corrupted = (BYTE*)UT_malloc(frameSize);
     char decoded[64];
@@ -3206,7 +3209,7 @@ TEST(decompress_skipChecksums)
                            "checksum %u, skipChecksums %u : %s", corrupted, skip,
                            LZ4F_isError(r) ? LZ4F_getErrorName(r) : "not skipped");
             } else {
-                LZ4F_errorCodes const expected = isContent ? LZ4F_ERROR_contentChecksum_invalid : LZ4F_ERROR_blockChecksum_invalid;
+                LZ4F_ErrorEnum const expected = isContent ? LZ4F_ERROR_contentChecksum_invalid : LZ4F_ERROR_blockChecksum_invalid;
                 ASSERT_MSG(LZ4F_getErrorCode(r) == expected, "checksum %u, skipChecksums %u : %s", corrupted, skip,
                            LZ4F_isError(r) ? LZ4F_getErrorName(r) : "corruption not detected");
                 ASSERT_EQ(srcLen, crcPos + 1);

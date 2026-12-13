@@ -69,7 +69,7 @@ static void fileFree(void* p, LZ4F_CustomMem cmem)
 }
 
 /* =====   Error Handling   ===== */
-static LZ4F_errorCode_t returnErrorCode(LZ4F_errorCodes code)
+static LZ4F_errorCode_t returnErrorCode(LZ4F_ErrorEnum code)
 {
     return (LZ4F_errorCode_t)-(ptrdiff_t)code;
 }

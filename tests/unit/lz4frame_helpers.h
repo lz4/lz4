@@ -32,7 +32,7 @@
 #include <stddef.h>   /* size_t */
 #include <stdio.h>    /* FILE */
 #ifndef LZ4F_STATIC_LINKING_ONLY
-#  define LZ4F_STATIC_LINKING_ONLY   /* LZ4F_errorCodes */
+#  define LZ4F_STATIC_LINKING_ONLY   /* LZ4F_ErrorEnum */
 #endif
 #include "lz4frame.h"
 
@@ -43,7 +43,7 @@ size_t checkLZ4F(size_t r, const char* expr, const char* file, int line);
 
 /* ASSERT_LZ4F_ERROR() : fails the test unless @r is the error code @code */
 #define ASSERT_LZ4F_ERROR(r, code) checkLZ4FError((r), code, #r, #code, __FILE__, __LINE__)
-void checkLZ4FError(size_t r, LZ4F_errorCodes code,
+void checkLZ4FError(size_t r, LZ4F_ErrorEnum code,
                     const char* expr, const char* codeName, const char* file, int line);
 
 /* release functions, for UT_defer() */
