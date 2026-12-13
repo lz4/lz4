@@ -1315,15 +1315,14 @@ _next_match:
                     ip -= matchCode - newMatchCode;
                     assert(newMatchCode < matchCode);
                     matchCode = newMatchCode;
-                    if (unlikely(ip <= filledIp)) {
-                        /* We have already filled up to filledIp so if ip ends up less than filledIp
-                         * we have positions in the hash table beyond the current position. This is
-                         * a problem if we reuse the hash table. So we have to remove these positions
-                         * from the hash table.
+                    if (unlikely(ip - 1 <= filledIp)) {
+                        /* We have already filled up to filledIp, and _resume queries ip - 1
+                         * (for ctxIndex = prevIndex + 1) as well as ip : remove any position
+                         * >= ip - 1 from the hash table.
                          */
                         const BYTE* ptr;
-                        DEBUGLOG(5, "Clearing %u positions", (U32)(filledIp - ip));
-                        for (ptr = ip; ptr <= filledIp; ++ptr) {
+                        DEBUGLOG(5, "Clearing %u positions", (U32)(filledIp - (ip - 1) + 1));
+                        for (ptr = ip - 1; ptr <= filledIp; ++ptr) {
                             U32 const h = LZ4_hashPosition(ptr, tableType);
                             LZ4_clearHash(h, cctx->hashTable, tableType);
                         }
