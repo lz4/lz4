@@ -395,6 +395,46 @@ TEST(compress_destSize_extState_dirtyState)
     ASSERT(cSize == refSize && consumed == refConsumed && !memcmp(dst, ref, (size_t)cSize));
 }
 
+/* LZ4_compress_destSize() : when a match after catch-up is truncated to fit into dst,
+ * ip can end up at or before filledIp + 1 ; positions >= ip - 1 must be cleared from the hash table
+ * so _resume (which queries ip - 1) cannot see prevIndex == curIndex - 1 (ctxIndex == curIndex) */
+TEST(compress_destSize_truncatedMatchClearsPrev)
+{
+    static const int pLens[] = { 782, 1100 };   /* ip == filledIp + 1, and ip < filledIp */
+    enum { srcSize = 72000, tailNoise = 60, matchTail = 4000, dstCap = 2400 };
+    char* const src = (char*)UT_malloc(srcSize);
+    char* const dst = (char*)UT_malloc(dstCap);
+    char* const decoded = (char*)UT_malloc(srcSize);
+    const char* const noise = (const char*)UT_noMatch(2000 + tailNoise);
+    size_t pi;
+    for (pi = 0; pi < ARRAY_SIZE(pLens); pi++) {
+        int const pLen = pLens[pi];
+        int pad, cap;
+        memset(src, 0xEE, srcSize);
+        memcpy(src, noise, 2000);
+        /* copy P at 2000..2000+50+pLen (compressed as a single match starting near 2000 ->
+         * positions 2050..2050+pLen-1 are never hashed), followed by unique bytes (hashed at step 1)
+         * and a long run of 0xDD */
+        memcpy(src + 2000, noise, (size_t)(50 + pLen));
+        memcpy(src + 2050 + pLen, noise + 2000, tailNoise);
+        memset(src + 2050 + pLen + tailNoise, 0xDD, matchTail);
+        /* repeat from 2050 past 64 KB so offset 50..50+pLen is out of reach and 2050..2050+pLen-1
+         * is not hashed : matching happens in tailNoise, catch-up rewinds across all of P, and
+         * fillOutput truncates the match. Varying pad aligns ip - 1 with a hashed search position. */
+        for (pad = 0; pad < 10; pad++) {
+            memset(src + 66000, 0xCC, (size_t)pad);
+            memcpy(src + 66000 + pad, src + 2050, (size_t)(pLen + tailNoise + matchTail));
+            for (cap = 2330; cap <= dstCap; cap++) {
+                int consumed = srcSize;
+                int const cSize = LZ4_compress_destSize(src, dst, &consumed, cap);
+                ASSERT(cSize > 0 && cSize <= cap);
+                ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, srcSize), consumed);
+                ASSERT_MEMEQ(decoded, src, (size_t)consumed);
+            }
+        }
+    }
+}
+
 /* deprecated functions give the same output as their replacements */
 TEST(compress_deprecatedFunctions)
 {
