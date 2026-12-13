@@ -234,7 +234,7 @@ fails "lz4 -t $FPREFIX-many-bad.lz4" "contentChecksum_invalid"
 { cat $FPREFIX-u.lz4 $FPREFIX-u.lz4 $FPREFIX-u.lz4; printf 'garbage!'; } > $FPREFIX-many-garb.lz4
 rc=0; lz4 -q -dc $FPREFIX-many-garb.lz4 > $OUT || rc=$?
 test $rc -gt 0;  cat $FPREFIX-u.raw $FPREFIX-u.raw $FPREFIX-u.raw | cmp - $OUT
-# > 1024 empty frames concatenated with a valid frame (exercises per-buffer slice cap)
+# > HASH_SLICE_MAX (128) empty frames concatenated with a valid frame (exercises per-buffer slice cap)
 cat $FPREFIX-empty.lz4 $FPREFIX-empty.lz4 $FPREFIX-empty.lz4 $FPREFIX-empty.lz4 > $FPREFIX-e4.lz4
 cat $FPREFIX-e4.lz4 $FPREFIX-e4.lz4 $FPREFIX-e4.lz4 $FPREFIX-e4.lz4 > $FPREFIX-e16.lz4
 cat $FPREFIX-e16.lz4 $FPREFIX-e16.lz4 $FPREFIX-e16.lz4 $FPREFIX-e16.lz4 > $FPREFIX-e64.lz4
