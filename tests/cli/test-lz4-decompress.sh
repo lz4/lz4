@@ -201,3 +201,45 @@ cp $F $FPREFIX-bad-small.lz4;  flip $FPREFIX-bad-small.lz4 $(($(wc -c < $F) - 1)
 cp $B-c.lz4 $FPREFIX-bad-big.lz4;  flip $FPREFIX-bad-big.lz4 $(($(wc -c < $B-c.lz4) - 1))
 fails "lz4 -t $B-c.lz4 $FPREFIX-bad-small.lz4" "contentChecksum_invalid"
 fails "lz4 -t $F $FPREFIX-bad-big.lz4" "contentChecksum_invalid"
+
+# many small concatenated frames (> 256 KB compressed, > 4 MB decoded : exercises
+# multi-frame packing into shared output buffers and batched checksum verification)
+S=$FPREFIX-sm;  datagen -g16KB > $S
+lz4 -q $S $S-c.lz4
+lz4 -q --no-frame-crc $S $S-n.lz4
+lz4 -q -BX $S $S-x.lz4
+: > $FPREFIX-empty
+lz4 -q $FPREFIX-empty $FPREFIX-empty.lz4
+skip 12 > $FPREFIX-sk12
+# build a mixed 16-frame unit (~115 KB compressed, 208 KB decoded), repeat 24x (> 2.7 MB compressed, > 4.9 MB decoded)
+cat $S-c.lz4 $S-n.lz4 $FPREFIX-empty.lz4 $FPREFIX-sk12 $S-x.lz4 $S-c.lz4 $S-c.lz4 $S-n.lz4 \
+    $S-c.lz4 $S-x.lz4 $FPREFIX-empty.lz4 $S-c.lz4 $S-n.lz4 $S-c.lz4 $S-x.lz4 $S-c.lz4 > $FPREFIX-u.lz4
+cat $S $S $S $S $S $S $S $S $S $S $S $S $S > $FPREFIX-u.raw
+: > $FPREFIX-many.lz4; : > $FPREFIX-many.raw
+i=0
+while [ $i -lt 24 ]; do
+    cat $FPREFIX-u.lz4 >> $FPREFIX-many.lz4
+    cat $FPREFIX-u.raw >> $FPREFIX-many.raw
+    i=$((i + 1))
+done
+lz4 -q -dc $FPREFIX-many.lz4 > $OUT;  cmp $FPREFIX-many.raw $OUT
+lz4 -q -t $FPREFIX-many.lz4
+lz4 -q -dc --no-frame-crc $FPREFIX-many.lz4 > $OUT;  cmp $FPREFIX-many.raw $OUT
+# bad content checksum on a small frame packed in the middle of valid frames
+cp $S-c.lz4 $S-bad.lz4;  flip $S-bad.lz4 $(($(wc -c < $S-c.lz4) - 1))
+cat $FPREFIX-u.lz4 $FPREFIX-u.lz4 $S-bad.lz4 $FPREFIX-u.lz4 > $FPREFIX-many-bad.lz4
+fails "lz4 -dc $FPREFIX-many-bad.lz4" "contentChecksum_invalid"
+fails "lz4 -t $FPREFIX-many-bad.lz4" "contentChecksum_invalid"
+# output decoded from packed small frames before trailing garbage is still written
+{ cat $FPREFIX-u.lz4 $FPREFIX-u.lz4 $FPREFIX-u.lz4; printf 'garbage!'; } > $FPREFIX-many-garb.lz4
+rc=0; lz4 -q -dc $FPREFIX-many-garb.lz4 > $OUT || rc=$?
+test $rc -gt 0;  cat $FPREFIX-u.raw $FPREFIX-u.raw $FPREFIX-u.raw | cmp - $OUT
+# > 1024 empty frames concatenated with a valid frame (exercises per-buffer slice cap)
+cat $FPREFIX-empty.lz4 $FPREFIX-empty.lz4 $FPREFIX-empty.lz4 $FPREFIX-empty.lz4 > $FPREFIX-e4.lz4
+cat $FPREFIX-e4.lz4 $FPREFIX-e4.lz4 $FPREFIX-e4.lz4 $FPREFIX-e4.lz4 > $FPREFIX-e16.lz4
+cat $FPREFIX-e16.lz4 $FPREFIX-e16.lz4 $FPREFIX-e16.lz4 $FPREFIX-e16.lz4 > $FPREFIX-e64.lz4
+cat $FPREFIX-e64.lz4 $FPREFIX-e64.lz4 $FPREFIX-e64.lz4 $FPREFIX-e64.lz4 > $FPREFIX-e256.lz4
+cat $FPREFIX-e256.lz4 $FPREFIX-e256.lz4 $FPREFIX-e256.lz4 $FPREFIX-e256.lz4 $FPREFIX-e256.lz4 > $FPREFIX-e1280.lz4
+cat $FPREFIX-u.lz4 $FPREFIX-u.lz4 $FPREFIX-u.lz4 $FPREFIX-e1280.lz4 $S-c.lz4 > $FPREFIX-many-empty.lz4
+lz4 -q -dc $FPREFIX-many-empty.lz4 > $OUT
+cat $FPREFIX-u.raw $FPREFIX-u.raw $FPREFIX-u.raw $S | cmp - $OUT
