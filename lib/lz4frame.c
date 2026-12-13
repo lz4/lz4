@@ -372,16 +372,22 @@ static size_t LZ4F_mt_sizeof(const LZ4F_mtCtx_t* mt);
 static const char* LZ4F_errorStrings[] = { LZ4F_LIST_ERRORS(LZ4F_GENERATE_STRING) };
 
 
-unsigned LZ4F_isError(LZ4F_errorCode_t code)
+static LZ4F_errorCode_t LZ4F_encodeError(LZ4F_ErrorEnum code)
 {
-    return (code > (LZ4F_errorCode_t)(-LZ4F_ERROR_maxCode));
+    /* A compilation error here means sizeof(ptrdiff_t) is not large enough */
+    LZ4F_STATIC_ASSERT(sizeof(ptrdiff_t) >= sizeof(size_t));
+    return (LZ4F_errorCode_t)-(ptrdiff_t)code;
 }
 
-const char* LZ4F_getErrorName(LZ4F_errorCode_t code)
+/* Largest size_t result that is not an error code (just below the encoded error range) */
+static size_t LZ4F_maxValidResult(void)
 {
-    static const char* codeError = "Unspecified error code";
-    if (LZ4F_isError(code)) return LZ4F_errorStrings[-(int)(code)];
-    return codeError;
+    return LZ4F_encodeError(LZ4F_ERROR_maxCode);
+}
+
+unsigned LZ4F_isError(LZ4F_errorCode_t code)
+{
+    return (code > LZ4F_maxValidResult());
 }
 
 LZ4F_ErrorEnum LZ4F_getErrorCode(size_t functionResult)
@@ -390,14 +396,14 @@ LZ4F_ErrorEnum LZ4F_getErrorCode(size_t functionResult)
     return (LZ4F_ErrorEnum)(-(ptrdiff_t)functionResult);
 }
 
-static LZ4F_errorCode_t LZ4F_returnErrorCode(LZ4F_ErrorEnum code)
+const char* LZ4F_getErrorName(LZ4F_errorCode_t code)
 {
-    /* A compilation error here means sizeof(ptrdiff_t) is not large enough */
-    LZ4F_STATIC_ASSERT(sizeof(ptrdiff_t) >= sizeof(size_t));
-    return (LZ4F_errorCode_t)-(ptrdiff_t)code;
+    static const char* codeError = "Unspecified error code";
+    if (LZ4F_isError(code)) return LZ4F_errorStrings[LZ4F_getErrorCode(code)];
+    return codeError;
 }
 
-#define RETURN_ERROR(e) return LZ4F_returnErrorCode(LZ4F_ERROR_ ## e)
+#define RETURN_ERROR(e) return LZ4F_encodeError(LZ4F_ERROR_ ## e)
 
 #define RETURN_ERROR_IF(c,e) do {  \
         if (c) {                   \
@@ -662,7 +668,7 @@ size_t LZ4F_compressFrame_usingCDict(LZ4F_cctx* cctx,
       if (!completed) {
           /* the frame doesn't fit */
           LZ4F_invalidateFrame(cctx);
-          return LZ4F_isError(tailSize) ? tailSize : LZ4F_returnErrorCode(LZ4F_ERROR_dstCapacity_tooSmall);
+          return LZ4F_isError(tailSize) ? tailSize : LZ4F_encodeError(LZ4F_ERROR_dstCapacity_tooSmall);
       }
       cctx->cStage = 0;
       cctx->flushStage = 0;
@@ -3458,7 +3464,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                     dctx->tmpInCapacity = 0;
                     dctx->tmpIn = (BYTE*)LZ4F_malloc(tmpInNeeded, dctx->cmem);
                     if (dctx->tmpIn == NULL) {
-                        nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_allocation_failed);
+                        nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_allocation_failed);
                         goto _error;
                     }
                     dctx->tmpInCapacity = tmpInNeeded;
@@ -3466,7 +3472,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                     dctx->tmpOutBufferCapacity = 0;
                     dctx->tmpOutBuffer= (BYTE*)LZ4F_malloc(tmpOutNeeded, dctx->cmem);
                     if (dctx->tmpOutBuffer== NULL) {
-                        nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_allocation_failed);
+                        nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_allocation_failed);
                         goto _error;
                     }
                     dctx->tmpOutBufferCapacity = tmpOutNeeded;
@@ -3504,13 +3510,13 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 }
                 if (dctx->blockNb < 2) dctx->blockNb++;
                 if (nextCBlockSize > dctx->maxBlockSize) {
-                    nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_maxBlockSize_invalid);
+                    nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_maxBlockSize_invalid);
                     goto _error;
                 }
                 if (blockHeader & LZ4F_BLOCKUNCOMPRESSED_FLAG) {
                     /* next block is uncompressed */
                     if (dctx->frameInfo.contentSize && nextCBlockSize > dctx->frameRemainingSize) {
-                        nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_frameSize_wrong);
+                        nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_frameSize_wrong);
                         goto _error;
                     }
                     dctx->tmpInTarget = nextCBlockSize;
@@ -3589,7 +3595,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 if (readCRC != calcCRC) {
                     DEBUGLOG(4, "incorrect block checksum: %08X != %08X",
                             readCRC, calcCRC);
-                    nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_blockChecksum_invalid);
+                    nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_blockChecksum_invalid);
                     goto _error;
                 }
 #else
@@ -3634,7 +3640,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                         U32 const calcBlockCrc = XXH32(selectedIn, blockDataSize, 0);
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
                         if (readBlockCrc != calcBlockCrc) {
-                            nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_blockChecksum_invalid);
+                            nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_blockChecksum_invalid);
                             goto _error;
                         }
 #else
@@ -3721,7 +3727,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
 
         case dstage_getSuffix:
             if (dctx->frameRemainingSize) {   /* incorrect frame size decoded */
-                nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_frameSize_wrong);
+                nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_frameSize_wrong);
                 goto _error;
             }
             if (!dctx->frameInfo.contentChecksumFlag) {  /* no checksum, frame is completed */
@@ -3742,7 +3748,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 DEBUGLOG(4, "frame checksum: stored 0x%0X vs 0x%0X processed", readCRC, resultCRC);
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
                 if (readCRC != resultCRC) {
-                    nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_contentChecksum_invalid);
+                    nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_contentChecksum_invalid);
                     goto _error;
                 }
 #else
@@ -3775,7 +3781,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 dctx->tmpInTarget -= skipSize;
                 doAnotherStage = 0;
                 /* keep hint out of the LZ4F_isError() range on 32-bit targets (skippable size can reach 0xFFFFFFFFU) */
-                nextSrcSizeHint = MIN(dctx->tmpInTarget, LZ4F_returnErrorCode(LZ4F_ERROR_maxCode));
+                nextSrcSizeHint = MIN(dctx->tmpInTarget, LZ4F_maxValidResult());
                 if (nextSrcSizeHint) break;  /* still more to skip */
                 /* frame fully skipped : prepare context for a new frame */
                 LZ4F_endFrame(dctx);
@@ -3783,7 +3789,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
             }
 
         case dstage_error:
-            nextSrcSizeHint = LZ4F_returnErrorCode(LZ4F_ERROR_decompressionState_needsReset);
+            nextSrcSizeHint = LZ4F_encodeError(LZ4F_ERROR_decompressionState_needsReset);
             goto _error;
         }   /* switch (dctx->dStage) */
     }   /* while (doAnotherStage) */
