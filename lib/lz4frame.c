@@ -3774,7 +3774,8 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 srcPtr += skipSize;
                 dctx->tmpInTarget -= skipSize;
                 doAnotherStage = 0;
-                nextSrcSizeHint = dctx->tmpInTarget;
+                /* keep hint out of the LZ4F_isError() range on 32-bit targets (skippable size can reach 0xFFFFFFFFU) */
+                nextSrcSizeHint = MIN(dctx->tmpInTarget, (LZ4F_errorCode_t)(-LZ4F_ERROR_maxCode));
                 if (nextSrcSizeHint) break;  /* still more to skip */
                 /* frame fully skipped : prepare context for a new frame */
                 LZ4F_endFrame(dctx);
