@@ -44,13 +44,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     FUZZ_dataProducer_t *producer = FUZZ_dataProducer_create(data, size);
     LZ4F_preferences_t const prefs = FUZZ_dataProducer_preferences(producer);
-    size_t const dstCapacitySeed = FUZZ_dataProducer_retrieve32(producer);
-    size_t const smallerSeed = FUZZ_dataProducer_retrieve32(producer);
+    uint32_t const capacityMode = FUZZ_dataProducer_range32(producer, 0, 3);
+    uint32_t const capacitySeed = FUZZ_dataProducer_retrieve32(producer);
     size = FUZZ_dataProducer_remainingBytes(producer);
 
     size_t const compressBound = LZ4F_compressFrameBound(size, &prefs);
-    size_t const dstCapacity = FUZZ_getRange_from_uint32(dstCapacitySeed, 0, compressBound);
-
     char* const ref = (char*)malloc(compressBound);
     char* const rt = (char*)malloc(size ? size : 1);
 
@@ -66,10 +64,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         FUZZ_ASSERT_MSG(!memcmp(data, rt, size), "Corruption!");
     }
 
-    checkCapacity(data, size, &prefs, ref, refSize, dstCapacity);
-    checkCapacity(data, size, &prefs, ref, refSize, refSize);
-    checkCapacity(data, size, &prefs, ref, refSize, refSize - 1);
-    checkCapacity(data, size, &prefs, ref, refSize, refSize - 1 - (smallerSeed % refSize));
+    /* Check one capacity per run to avoid multiplying compression time at high HC levels. */
+    {   size_t dstCapacity;
+        switch (capacityMode) {
+        case 0:  dstCapacity = FUZZ_getRange_from_uint32(capacitySeed, 0, compressBound); break;
+        case 1:  dstCapacity = refSize; break;
+        case 2:  dstCapacity = refSize - 1; break;
+        default: dstCapacity = refSize - 1 - (capacitySeed % refSize); break;
+        }
+        checkCapacity(data, size, &prefs, ref, refSize, dstCapacity);
+    }
 
     free(ref);
     free(rt);
