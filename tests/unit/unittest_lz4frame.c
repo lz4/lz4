@@ -2062,6 +2062,43 @@ TEST(decompress_skippableSizeHints)
     }
 }
 
+/* skippable frame with maximum 32-bit payload size (0xFFFFFFFF) never returns an LZ4F_isError() hint */
+TEST(decompress_maxSkippableFrameHint)
+{
+    BYTE header[8];
+    BYTE chunk[64];
+    LZ4F_dctx* const dctx = newDctx();
+    LZ4F_frameInfo_t fi;
+    size_t cSize = sizeof(header);
+    size_t dSize = 0;
+    size_t noInput = 0;
+    size_t hint;
+
+    memset(chunk, 0, sizeof(chunk));
+    writeLE32(header, LZ4F_MAGIC_SKIPPABLE_START);
+    writeLE32(header + 4, 0xFFFFFFFFU);
+
+    hint = LZ4F_decompress(dctx, NULL, &dSize, header, &cSize, NULL);
+    ASSERT(!LZ4F_isError(hint));
+    ASSERT(hint > 0);
+    ASSERT_EQ(cSize, sizeof(header));
+    ASSERT_EQ(dSize, 0);
+
+    hint = LZ4F_getFrameInfo(dctx, &fi, NULL, &noInput);
+    ASSERT(!LZ4F_isError(hint));
+    ASSERT(hint > 0);
+    ASSERT_EQ(fi.frameType, LZ4F_skippableFrame);
+    ASSERT_EQ(fi.contentSize, (unsigned long long)0xFFFFFFFFU);
+
+    cSize = sizeof(chunk);
+    dSize = 0;
+    hint = LZ4F_decompress(dctx, NULL, &dSize, chunk, &cSize, NULL);
+    ASSERT(!LZ4F_isError(hint));
+    ASSERT_EQ(hint, (size_t)0xFFFFFFFFU - sizeof(chunk));
+    ASSERT_EQ(cSize, sizeof(chunk));
+    ASSERT_EQ(dSize, 0);
+}
+
 /* frame of 64 KB blocks, without checksums, containing @block : header (7 bytes), block, endMark */
 static size_t craftFrame(BYTE* frame, const BYTE* block, size_t blockSize, unsigned uncompressed)
 {
