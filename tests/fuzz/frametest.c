@@ -187,7 +187,7 @@ static void locateBuffDiff(const void* buff1, const void* buff2, size_t size, o_
 #undef CHECK
 #define CHECK(cond, ...) { if (cond) { EXIT_MSG(__VA_ARGS__); } }
 
-static LZ4F_errorCode_t LZ4F_returnErrorCode(LZ4F_errorCodes code)
+static LZ4F_errorCode_t LZ4F_returnErrorCode(LZ4F_ErrorEnum code)
 {
     return (LZ4F_errorCode_t)-(ptrdiff_t)code;
 }

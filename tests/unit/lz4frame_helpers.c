@@ -35,7 +35,7 @@ size_t checkLZ4F(size_t r, const char* expr, const char* file, int line)
     return r;
 }
 
-void checkLZ4FError(size_t r, LZ4F_errorCodes code,
+void checkLZ4FError(size_t r, LZ4F_ErrorEnum code,
                     const char* expr, const char* codeName, const char* file, int line)
 {
     if (LZ4F_getErrorCode(r) != code)

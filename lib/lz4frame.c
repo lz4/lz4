@@ -384,13 +384,13 @@ const char* LZ4F_getErrorName(LZ4F_errorCode_t code)
     return codeError;
 }
 
-LZ4F_errorCodes LZ4F_getErrorCode(size_t functionResult)
+LZ4F_ErrorEnum LZ4F_getErrorCode(size_t functionResult)
 {
     if (!LZ4F_isError(functionResult)) return LZ4F_OK_NoError;
-    return (LZ4F_errorCodes)(-(ptrdiff_t)functionResult);
+    return (LZ4F_ErrorEnum)(-(ptrdiff_t)functionResult);
 }
 
-static LZ4F_errorCode_t LZ4F_returnErrorCode(LZ4F_errorCodes code)
+static LZ4F_errorCode_t LZ4F_returnErrorCode(LZ4F_ErrorEnum code)
 {
     /* A compilation error here means sizeof(ptrdiff_t) is not large enough */
     LZ4F_STATIC_ASSERT(sizeof(ptrdiff_t) >= sizeof(size_t));

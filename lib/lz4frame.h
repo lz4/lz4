@@ -848,12 +848,13 @@ extern "C" {
 
 /* enum list is exposed, to handle specific errors */
 typedef enum { LZ4F_LIST_ERRORS(LZ4F_GENERATE_ENUM)
-              _LZ4F_dummy_error_enum_for_c89_never_used } LZ4F_errorCodes;
+              _LZ4F_dummy_error_enum_for_c89_never_used } LZ4F_ErrorEnum;   /* v1.12.0+ */
 
-/* former name, kept for compatibility */
+/* former names, kept for compatibility */
+typedef LZ4F_ErrorEnum LZ4F_errorCodes;   /* < v1.12.0, prefer LZ4F_ErrorEnum */
 #define LZ4F_ERROR_dstMaxSize_tooSmall LZ4F_ERROR_dstCapacity_tooSmall
 
-LZ4FLIB_STATIC_API LZ4F_errorCodes LZ4F_getErrorCode(size_t functionResult);
+LZ4FLIB_STATIC_API LZ4F_ErrorEnum LZ4F_getErrorCode(size_t functionResult);
 
 /**********************************
  *  Advanced compression operations
