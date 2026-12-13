@@ -532,12 +532,20 @@ LZ4F_errorCode_t LZ4F_writeOpen_advanced(LZ4_writeFile_t** lz4fWrite, FILE* fp, 
   if (fp == NULL)
       RETURN_ERROR(parameter_null);
 
-  /* Validate block size */
+  /* Validate block size and frame descriptor flags before LZ4F_compressBound() */
   { LZ4F_blockSizeID_t const blockSizeID = prefsPtr ? prefsPtr->frameInfo.blockSizeID : LZ4F_default;
     blockSize = LZ4F_getBlockSize(blockSizeID);
     if (LZ4F_isError(blockSize)) {
         RETURN_ERROR(maxBlockSize_invalid);
   } }
+  if (prefsPtr != NULL) {
+    if ((unsigned)prefsPtr->frameInfo.blockMode > 1)
+        RETURN_ERROR(blockMode_invalid);
+    if ((unsigned)prefsPtr->frameInfo.blockChecksumFlag > 1)
+        RETURN_ERROR(parameter_invalid);
+    if ((unsigned)prefsPtr->frameInfo.contentChecksumFlag > 1)
+        RETURN_ERROR(parameter_invalid);
+  }
 
   /* Initialize compression context first : it rejects an invalid customMem, before any other allocation */
   { LZ4F_cctx* const cctx = LZ4F_createCompressionContext_advanced(customMem, LZ4F_VERSION);
