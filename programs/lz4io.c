@@ -2549,39 +2549,102 @@ static void LZ4IO_writeDecodedLZ4FChunk(void* arg)
     free(ctw);
 }
 
+#define HASH_SLICE_MAX 1024        /* caps per-buffer slice array (~32 KB) on pathological empty frames */
+#define OUTBUFF_PACK_LIMIT (512 KB) /* cap packed frames per buffer : keeps the 3-buffer ring cache-hot and low-latency */
+
 typedef struct {
     const void* ptr;
     size_t size;
     int frameStart;
     int frameEnd;
     unsigned storedChecksum;   /* frameEnd only */
+} LZ4FHashSlice;
+
+typedef struct {
     XXH32_state_t* xxh;
+    size_t nbSlices;
+    size_t capSlices;
+    LZ4FHashSlice inlineSlice;   /* avoids extra allocation for the common 1-slice buffer */
+    LZ4FHashSlice* slices;
 } LZ4FChunkToHash;
 
+static void LZ4IO_freeChunkToHash(LZ4FChunkToHash* cth)
+{
+    if (cth == NULL) return;
+    if (cth->slices != &cth->inlineSlice) free(cth->slices);
+    free(cth);
+}
+
 /* hashing thread : content checksum of decoded buffers, while the writing thread writes them ;
- * @arg == NULL : buffer of a frame not hashed (see PBUFFERS_NB).
+ * @arg == NULL : buffer of frames not hashed (see PBUFFERS_NB).
  * Also invoked by the decoding thread, while there is no hashing thread (see LZ4IO_frameCheck_t) */
 static void LZ4IO_hashDecodedLZ4FChunk(void* arg)
 {
     LZ4FChunkToHash* const cth = (LZ4FChunkToHash*)arg;
+    size_t i;
     if (cth == NULL) return;
     if (!TPool_jobError()) {
-        if (cth->frameStart) XXH32_reset(cth->xxh, 0);
-        XXH32_update(cth->xxh, cth->ptr, cth->size);
-        if (cth->frameEnd && (XXH32_digest(cth->xxh) != cth->storedChecksum))
-            JOB_ERROR(34, "Decompression error : ERROR_contentChecksum_invalid");   /* as when verified by liblz4 */
+        for (i = 0; i < cth->nbSlices; i++) {
+            const LZ4FHashSlice* const sl = &cth->slices[i];
+            if (sl->frameStart && sl->frameEnd) {
+                if (XXH32(sl->ptr, sl->size, 0) != sl->storedChecksum) {
+                    JOB_ERROR(34, "Decompression error : ERROR_contentChecksum_invalid");   /* as when verified by liblz4 */
+                    break;
+                }
+            } else {
+                if (sl->frameStart) XXH32_reset(cth->xxh, 0);
+                XXH32_update(cth->xxh, sl->ptr, sl->size);
+                if (sl->frameEnd && (XXH32_digest(cth->xxh) != sl->storedChecksum)) {
+                    JOB_ERROR(34, "Decompression error : ERROR_contentChecksum_invalid");   /* as when verified by liblz4 */
+                    break;
+                }
+            }
+        }
     }
-    free(cth);
+    LZ4IO_freeChunkToHash(cth);
+}
+
+static int LZ4IO_addHashSlice(LZ4FChunkToHash** cthPtr, XXH32_state_t* xxh,
+                              const void* ptr, size_t size,
+                              int frameStart, int frameEnd, unsigned storedChecksum)
+{
+    LZ4FChunkToHash* cth = *cthPtr;
+    if (cth == NULL) {
+        cth = (LZ4FChunkToHash*)malloc(sizeof(*cth));
+        if (cth == NULL) return 0;
+        cth->xxh = xxh;
+        cth->nbSlices = 0;
+        cth->capSlices = 1;
+        cth->slices = &cth->inlineSlice;
+        *cthPtr = cth;
+    } else if (cth->nbSlices == cth->capSlices) {
+        size_t const newCap = (cth->capSlices == 1) ? 16 : cth->capSlices * 2;
+        LZ4FHashSlice* const arr = (LZ4FHashSlice*)malloc(newCap * sizeof(*arr));
+        if (arr == NULL) return 0;
+        memcpy(arr, cth->slices, cth->nbSlices * sizeof(*arr));
+        if (cth->slices != &cth->inlineSlice) free(cth->slices);
+        cth->slices = arr;
+        cth->capSlices = newCap;
+    }
+    {   LZ4FHashSlice* const sl = &cth->slices[cth->nbSlices++];
+        sl->ptr = ptr;
+        sl->size = size;
+        sl->frameStart = frameStart;
+        sl->frameEnd = frameEnd;
+        sl->storedChecksum = storedChecksum;
+    }
+    return 1;
 }
 
 /* Content checksums are verified by lz4 itself, instead of liblz4, which skips them (LZ4F_skipContentChecksum)
  * and still verifies block checksums.
  * A frame is known after the LZ4F_decompress() invocation which decodes its header, even if this invocation
  * outputs data, or ends the frame (LZ4F_getFrameInfo() still provides its parameters) : all its output is hashed once.
- * The hashing thread, in parallel with the writing thread, is created for the first frame
- * which doesn't end within its first output buffer : until then, the decoding thread hashes small frames itself,
- * so that small files don't each create a thread.
- * An invocation never goes beyond the end of a frame : each output buffer belongs to a single frame.
+ * The hashing thread, in parallel with the writing thread, is created for the first buffer with multiple
+ * hashed frames or a frame which doesn't end within its first output buffer : until then, the decoding thread
+ * hashes a single small frame itself, so that small single-frame inputs don't create a thread.
+ * Consecutive small frames are packed into the same output buffer ; their checksum slices are recorded in
+ * LZ4FChunkToHash and verified in order.
  * State of the decoding thread, kept from one input buffer to the next. */
 typedef struct {
     int hashAllowed;        /* 0 : content checksums skipped (--no-frame-crc, --no-crc) */
@@ -2634,58 +2697,83 @@ static void LZ4IO_decompressLZ4FChunk(void* arg)
     size_t pos = 0;
 
     while ((pos < lz4fc->inSize) && !TPool_jobError()) {  /* still to read */
-        size_t remainingInSize = lz4fc->inSize - pos;
         Buffer b = BufPool_getBuffer(lz4fc->bp);
-        LZ4F_decompressOptions_t dOpt;
-        int frameEnd;
+        LZ4FChunkToHash* cth = NULL;
+        int error = 0;
         if (b.capacity != OUTBUFF_SIZE) {
             JOB_ERROR(33, "Could not allocate output buffer!");
             break;
         }
         assert(b.size == 0);
-        b.size = b.capacity;
-        memset(&dOpt, 0, sizeof(dOpt));
-        /* liblz4 forgets it at each new frame : set it at every invocation */
-        dOpt.skipChecksums = fc->skipBlockChecksums ? LZ4F_skipAllChecksums   /* --no-crc */
-                                                    : LZ4F_skipContentChecksum;  /* verified by lz4 (see LZ4IO_frameCheck_t), or not at all */
-        {   size_t nextToLoad = LZ4F_decompress_usingDict(lz4fc->dctx,
-                                b.ptr, &b.size,
-                                inPtr + pos, &remainingInSize,
-                                lz4fc->dictBuffer, lz4fc->dictBufferSize,
-                                &dOpt);
-            if (LZ4F_isError(nextToLoad)) {
-                /* includes frameType_unknown : data following a frame which isn't a frame nor a skippable frame,
-                 * ex : a legacy frame, not supported after a frame (see lz4.1, Concatenation, and AGENTS.md) */
-                JOB_ERROR(34, "Decompression error : %s", LZ4F_getErrorName(nextToLoad));
-                break;
+
+        /* Pack consecutive frames into the same output buffer so small
+         * concatenated frames don't each trigger write/hash thread round-trips. */
+        while ((pos < lz4fc->inSize) && (b.size < b.capacity)) {
+            size_t remainingInSize = lz4fc->inSize - pos;
+            size_t outSize = b.capacity - b.size;
+            char* const outPtr = (char*)b.ptr + b.size;
+            LZ4F_decompressOptions_t dOpt;
+            int frameEnd;
+
+            memset(&dOpt, 0, sizeof(dOpt));
+            /* liblz4 forgets it at each new frame : set it at every invocation */
+            dOpt.skipChecksums = fc->skipBlockChecksums ? LZ4F_skipAllChecksums   /* --no-crc */
+                                                        : LZ4F_skipContentChecksum;  /* verified by lz4 (see LZ4IO_frameCheck_t), or not at all */
+            {   size_t nextToLoad = LZ4F_decompress_usingDict(lz4fc->dctx,
+                                    outPtr, &outSize,
+                                    inPtr + pos, &remainingInSize,
+                                    lz4fc->dictBuffer, lz4fc->dictBufferSize,
+                                    &dOpt);
+                if (LZ4F_isError(nextToLoad)) {
+                    /* includes frameType_unknown : data following a frame which isn't a frame nor a skippable frame,
+                     * ex : a legacy frame, not supported after a frame (see lz4.1, Concatenation, and AGENTS.md) */
+                    JOB_ERROR(34, "Decompression error : %s", LZ4F_getErrorName(nextToLoad));
+                    error = 1;
+                    break;
+                }
+                *lz4fc->lastStatus = nextToLoad;
+                frameEnd = (nextToLoad == 0);
             }
-            *lz4fc->lastStatus = nextToLoad;
-            frameEnd = (nextToLoad == 0);
+            assert(remainingInSize <= lz4fc->inSize - pos);
+            LZ4IO_keepFrameTail(fc->tail, inPtr + pos, remainingInSize);
+            pos += remainingInSize;
+            assert(outSize <= b.capacity - b.size);
+            b.size += outSize;
+            if (!fc->frameKnown) LZ4IO_checkFrame(fc, lz4fc->dctx);
+            assert(fc->frameKnown || outSize == 0);   /* no output before the header is decoded */
+
+            if (fc->hashing) {
+                if (!LZ4IO_addHashSlice(&cth, fc->xxh, outPtr, outSize,
+                                        fc->hashStart, frameEnd,
+                                        frameEnd ? LZ4IO_readLE32(fc->tail) : 0)) {
+                    JOB_ERROR(35, "Allocation error : can't describe new write job");
+                    error = 1;
+                    break;
+                }
+            }
+            fc->hashStart = 0;
+            if (frameEnd) {
+                fc->frameKnown = 0;
+                fc->hashing = 0;
+                if (b.size >= OUTBUFF_PACK_LIMIT) break;
+                if (cth && (cth->nbSlices >= HASH_SLICE_MAX)) break;
+            }
         }
-        assert(remainingInSize <= lz4fc->inSize - pos);
-        LZ4IO_keepFrameTail(fc->tail, inPtr + pos, remainingInSize);
-        pos += remainingInSize;
-        assert(b.size <= b.capacity);
-        if (!fc->frameKnown) LZ4IO_checkFrame(fc, lz4fc->dctx);
-        assert(fc->frameKnown || b.size == 0);   /* no output before the header is decoded */
+        /* Flush any valid output decoded before an error (e.g. garbage following a valid frame) */
+        if (error && (b.size == 0)) {
+            LZ4IO_freeChunkToHash(cth);
+            break;
+        }
 
         /* push to hashing and write threads */
         {   LZ4FChunkToWrite* const ctw = (LZ4FChunkToWrite*)malloc(sizeof(*ctw));
-            LZ4FChunkToHash* const cth = fc->hashing ? (LZ4FChunkToHash*)malloc(sizeof(*cth)) : NULL;
-            if (ctw==NULL || (fc->hashing && cth==NULL)) {
-                free(ctw); free(cth);
+            if (ctw == NULL) {
+                LZ4IO_freeChunkToHash(cth);
                 JOB_ERROR(35, "Allocation error : can't describe new write job");
                 break;
             }
-            if (cth) {
-                cth->ptr = b.ptr;
-                cth->size = b.size;
-                cth->frameStart = fc->hashStart;
-                cth->frameEnd = frameEnd;
-                cth->storedChecksum = frameEnd ? LZ4IO_readLE32(fc->tail) : 0;
-                cth->xxh = fc->xxh;
-            }
-            if (cth && (fc->hPool == NULL) && !(cth->frameStart && cth->frameEnd))
+            if (cth && (fc->hPool == NULL)
+              && ((cth->nbSlices > 1) || !(cth->slices[0].frameStart && cth->slices[0].frameEnd)))
                 fc->hPool = TPool_create(1, OUTBUFF_QUEUE);   /* if it fails : hashed by the decoding thread */
             if (fc->hPool) {
                 TPool_submitJob(fc->hPool, LZ4IO_hashDecodedLZ4FChunk, cth);   /* every buffer : see PBUFFERS_NB */
@@ -2700,11 +2788,6 @@ static void LZ4IO_decompressLZ4FChunk(void* arg)
             ctw->writeError = lz4fc->writeError;
             ctw->totalSize = lz4fc->totalSize;
             TPool_submitJob(lz4fc->wPool, LZ4IO_writeDecodedLZ4FChunk, ctw);
-        }
-        fc->hashStart = 0;
-        if (frameEnd) {
-            fc->frameKnown = 0;
-            fc->hashing = 0;
         }
     }
 
