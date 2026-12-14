@@ -632,16 +632,14 @@ size_t LZ4F_compressFrame_usingCDict(LZ4F_cctx* cctx,
                                const LZ4F_CDict* cdict,
                                const LZ4F_preferences_t* preferencesPtr)
 {
-    BYTE emptyDst = 0;
     LZ4F_preferences_t prefs;
     LZ4F_compressOptions_t options;
-    BYTE* const dstStart = dstBuffer ? (BYTE*)dstBuffer : &emptyDst;
+    BYTE* const dstStart = (BYTE*)dstBuffer;
     BYTE* dstPtr = dstStart;
     BYTE* dstEnd;
 
     DEBUGLOG(4, "LZ4F_compressFrame_usingCDict (srcSize=%u)", (unsigned)srcSize);
     assert(dstBuffer != NULL || dstCapacity == 0);
-    dstEnd = dstStart + dstCapacity;
     if (preferencesPtr!=NULL)
         prefs = *preferencesPtr;
     else
@@ -669,6 +667,7 @@ size_t LZ4F_compressFrame_usingCDict(LZ4F_cctx* cctx,
       FORWARD_IF_ERROR(headerSize);
       dstPtr += headerSize;   /* header size */ }
 
+    dstEnd = dstStart + dstCapacity;
     assert(dstEnd >= dstPtr);
     { size_t const cSize = LZ4F_compressUpdate(cctx, dstPtr, (size_t)(dstEnd-dstPtr), srcBuffer, srcSize, &options);
       FORWARD_IF_ERROR(cSize);
@@ -2107,6 +2106,7 @@ static size_t LZ4F_mt_emitOldest(LZ4F_mtCtx_t* mt, BYTE* dst, size_t dstCapacity
     LZ4F_pool_waitDone(mt->pool, &job->pending);
     FORWARD_IF_ERROR(job->cSize);
     toEmit = job->cSize - mt->emitted;   /* part already emitted by an incomplete LZ4F_flush() */
+    assert(toEmit > 0);
     RETURN_ERROR_IF(toEmit > dstCapacity - pos, dstCapacity_tooSmall);
     LZ4_memcpy(dst + pos, job->outBuff + mt->emitted, toEmit);
     LZ4F_mt_retireOldest(mt);
@@ -3279,6 +3279,7 @@ static size_t LZ4F_decodeBlock(LZ4F_dctx* dctx, const BYTE* src, size_t srcSize,
     size_t dictSize = dctx->dictSize;
     int decodedSize;
     assert(dst != NULL);
+    assert(dict != NULL || dictSize == 0);
     if (dict && dictSize > 1 GB) {
         /* the dictSize param is an int, avoid truncation / sign issues */
         dict += dictSize - 64 KB;
