@@ -607,15 +607,36 @@ LZ4IO_openDstFile(const UTIL_dir_t* dir, const char* dstFileName, const LZ4IO_pr
 #if PLATFORM_POSIX_VERSION >= 1
         {
             stat_t srcStat;
-            int const flags = O_WRONLY | O_CREAT
-                            | ((overwrite || LZ4IO_isDevNull(dstFileName)) ? O_TRUNC : O_EXCL);
-            /* a new file stays private until the source's permissions are copied, once it is complete */
-            int const mode = (srcFileName != NULL && !LZ4IO_isStdin(srcFileName)
-                           && !LZ4IO_isDevNull(dstFileName) && UTIL_getFileStatAt(dir, srcFileName, &srcStat))
-                           ? (S_IRUSR | S_IWUSR) : 0666;
-            int const fd = UTIL_openAt(dir, dstFileName, flags, mode);
-            f = (fd < 0) ? NULL : fdopen(fd, "wb");
-            if (f == NULL && fd >= 0) close(fd);
+            int createNew = !LZ4IO_isDevNull(dstFileName);
+            /* Like gzip/xz, overwrite creates a new inode rather than truncating in place,
+             * so a pre-existing file's permissions/readers are not inherited and symlinks
+             * are replaced rather than followed. */
+            if (overwrite && createNew) {
+                struct stat dstStat;
+                if (UTIL_lstatAt(dir, dstFileName, &dstStat) == 0) {
+                    if (S_ISREG(dstStat.st_mode) || (S_ISLNK(dstStat.st_mode) && !UTIL_isInSubdir(dir))) {
+                        if (UTIL_removeAt(dir, dstFileName) != 0 && errno != ENOENT) {
+                            DISPLAYLEVEL(1, "%s: %s\n", dstFileName, strerror(errno));
+                            return NULL;
+                        }
+                    } else {
+                        /* Special files (FIFO, device) and directories are not unlinked;
+                         * symlinks below -r fail with O_NOFOLLOW in UTIL_openAt(). */
+                        createNew = 0;
+                    }
+                } else if (errno != ENOENT) {
+                    createNew = 0;
+                }
+            }
+            {   int const flags = O_WRONLY | O_CREAT | (createNew ? O_EXCL : O_TRUNC);
+                /* a new file stays private until the source's permissions are copied, once it is complete */
+                int const mode = (srcFileName != NULL && !LZ4IO_isStdin(srcFileName)
+                               && !LZ4IO_isDevNull(dstFileName) && UTIL_getFileStatAt(dir, srcFileName, &srcStat))
+                               ? (S_IRUSR | S_IWUSR) : 0666;
+                int const fd = UTIL_openAt(dir, dstFileName, flags, mode);
+                f = (fd < 0) ? NULL : fdopen(fd, "wb");
+                if (f == NULL && fd >= 0) close(fd);
+            }
         }
 #else
         (void)overwrite;

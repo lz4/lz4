@@ -124,12 +124,41 @@ case "$(uname)" in MINGW*|MSYS*|CYGWIN*) ;; *)
     fi
     chmod 600 $FPREFIX-writeonly
     cmp $FPREFIX-writeonly $FPREFIX-writeonly.orig
-    # A dangling output link must not create its target without overwrite authorization.
+    # A dangling output link is refused without overwrite, and replaced (not followed) with -f.
     ln -s $FPREFIX-absent $FPREFIX-dangling
     lz4 -q $FPREFIX-same $FPREFIX-dangling && exit 1
-    test ! -f $FPREFIX-absent
+    test ! -e $FPREFIX-absent
     lz4 -f $FPREFIX-same $FPREFIX-dangling
-    lz4 -d -c $FPREFIX-absent | cmp $FPREFIX-same -
+    test ! -e $FPREFIX-absent
+    test ! -L $FPREFIX-dangling
+    lz4 -d -c $FPREFIX-dangling | cmp $FPREFIX-same -
+    # Overwriting a symlink replaces the link without modifying its target (like gzip/xz).
+    echo "keep victim" > $FPREFIX-victim
+    ln -s $FPREFIX-victim $FPREFIX-outlink
+    lz4 -f $FPREFIX-same $FPREFIX-outlink
+    test ! -L $FPREFIX-outlink
+    test "$(cat $FPREFIX-victim)" = "keep victim"
+    lz4 -d -c $FPREFIX-outlink | cmp $FPREFIX-same -
+    # Overwriting a regular file replaces its inode (existing open readers do not see new data).
+    cp $FPREFIX-same $FPREFIX-secret
+    chmod 600 $FPREFIX-secret
+    echo "old public" > $FPREFIX-secret.lz4
+    chmod 644 $FPREFIX-secret.lz4
+    exec 3< $FPREFIX-secret.lz4
+    lz4 -f $FPREFIX-secret $FPREFIX-secret.lz4
+    test "$(cat <&3)" = "old public"
+    exec 3<&-
+    lz4 -d -c $FPREFIX-secret.lz4 | cmp $FPREFIX-secret -
+    # Overwriting a FIFO writes to it rather than unlinking it.
+    if command -v mkfifo > /dev/null 2>&1; then
+        mkfifo $FPREFIX-fifo
+        lz4 -d -c < $FPREFIX-fifo > $FPREFIX-fifo-out &
+        fifo_pid=$!
+        lz4 -f $FPREFIX-same $FPREFIX-fifo
+        wait $fifo_pid
+        test -p $FPREFIX-fifo
+        cmp $FPREFIX-same $FPREFIX-fifo-out
+    fi
     printf 'n\n' | lz4 $FPREFIX-same $FPREFIX-writeonly && exit 1
     cmp $FPREFIX-writeonly $FPREFIX-writeonly.orig
     printf 'y\n' | lz4 $FPREFIX-same $FPREFIX-writeonly
