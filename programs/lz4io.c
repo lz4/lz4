@@ -544,18 +544,20 @@ static FILE* LZ4IO_openSrcFile(const UTIL_dir_t* dir, const char* srcFileName, i
 }
 
 /* @return : 1 if @dstFileName designates the file @srcFileName (same name, link, ...) :
- *           opening it for writing would truncate the source before it is read */
-static int LZ4IO_isSameFile(const UTIL_dir_t* dir, const char* srcFileName, const char* dstFileName)
+ *           opening it for writing would truncate the source before it is read.
+ *           @srcDir and @dstDir : directories the names are relative to */
+static int LZ4IO_isSameFile(const UTIL_dir_t* srcDir, const char* srcFileName,
+                            const UTIL_dir_t* dstDir, const char* dstFileName)
 {
 #if defined(_WIN32)
-    (void)dir;
+    (void)srcDir; (void)dstDir;
     return !LZ4IO_isStdin(srcFileName) && UTIL_sameString(srcFileName, dstFileName);   /* no inode numbers */
 #else
     stat_t srcStat, dstStat;
     int const srcIsFile = LZ4IO_isStdin(srcFileName)
         ? (UTIL_fstat(UTIL_fileno(stdin), &srcStat) == 0 && UTIL_STAT_MODE_ISREG(srcStat.st_mode))
-        : UTIL_getFileStatAt(dir, srcFileName, &srcStat);
-    return srcIsFile && UTIL_getFileStatAt(dir, dstFileName, &dstStat)
+        : UTIL_getFileStatAt(srcDir, srcFileName, &srcStat);
+    return srcIsFile && UTIL_getFileStatAt(dstDir, dstFileName, &dstStat)
         && (srcStat.st_dev == dstStat.st_dev) && (srcStat.st_ino == dstStat.st_ino);
 #endif
 }
@@ -578,8 +580,16 @@ LZ4IO_openDstFile(const UTIL_dir_t* dir, const char* dstFileName, const LZ4IO_pr
         f = stdout;
         SET_BINARY_MODE(stdout);
     } else {
-        if (srcFileName != NULL && LZ4IO_isSameFile(dir, srcFileName, dstFileName)) {
+        if (srcFileName != NULL && LZ4IO_isSameFile(dir, srcFileName, dir, dstFileName)) {
             DISPLAYLEVEL(1, "%s: input and output are the same file; not overwritten \n", dstFileName);
+            return NULL;
+        }
+        /* the dictionary is an input too : overwriting it would destroy the very
+         * dictionary the output needs to be decompressed (its name is as given,
+         * not relative to @dir, see LZ4IO_createDict()) */
+        if (prefs->useDictionary
+         && LZ4IO_isSameFile(&g_namesAsGiven, prefs->dictionaryFilename, dir, dstFileName)) {
+            DISPLAYLEVEL(1, "%s: dictionary and output are the same file; not overwritten \n", dstFileName);
             return NULL;
         }
         if (!prefs->overwrite && !LZ4IO_isDevNull(dstFileName)) {
@@ -1376,7 +1386,9 @@ static void* LZ4IO_createDict(size_t* dictSize, const char* dictFilename)
         memcpy(dictBuf + circularBufSize - dictStart, circularBuf, dictLen - (circularBufSize - dictStart));
     }
 
-    fclose(dictFile);
+    /* stdin stays open : LZ4IO_openDstFile() still needs its identity to refuse
+     * an output which is the file the dictionary was read from */
+    if (dictFile != stdin) fclose(dictFile);
     free(circularBuf);
 
     return dictBuf;

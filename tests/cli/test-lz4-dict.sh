@@ -47,6 +47,36 @@ for l in 0 1 4 128 32767 32768 32769 65535 65536 65537 98303 98304 98305 131071 
     < $FPREFIX-$l-tail lz4 -D stdin $FPREFIX-data-128KB -c | lz4 -dD $FPREFIX-$l      | diff - $FPREFIX-data-128KB; \
 done
 
+# an output which is the dictionary itself is refused, like an output which is
+# the input : overwriting it would destroy the dictionary the output needs
+cp $FPREFIX $FPREFIX-orig
+lz4 -f -D $FPREFIX $FPREFIX-sample-32k $FPREFIX && exit 1
+cmp $FPREFIX $FPREFIX-orig
+lz4 -q -f -D $FPREFIX $FPREFIX-sample-32k $FPREFIX-same.lz4
+lz4 -d -f -D $FPREFIX $FPREFIX-same.lz4 $FPREFIX && exit 1
+cmp $FPREFIX $FPREFIX-orig
+case "$(uname)" in MINGW*|MSYS*|CYGWIN*) ;; *)
+    ln $FPREFIX $FPREFIX-hard
+    lz4 -f -D $FPREFIX $FPREFIX-sample-32k $FPREFIX-hard && exit 1
+    cmp $FPREFIX $FPREFIX-orig
+    ln -s $FPREFIX $FPREFIX-sym
+    lz4 -f -D $FPREFIX $FPREFIX-sample-32k $FPREFIX-sym && exit 1
+    cmp $FPREFIX $FPREFIX-orig
+    # dictionary read from a regular file redirected to stdin, output is that file
+    lz4 -f -D stdin $FPREFIX-sample-32k $FPREFIX < $FPREFIX && exit 1
+    cmp $FPREFIX $FPREFIX-orig
+    # multiple inputs : the automatic output name of the first input is the
+    # dictionary ; that file is refused, the next one still compresses
+    datagen -g32KB > $FPREFIX-m1
+    datagen -g32KB > $FPREFIX-m2
+    cp $FPREFIX $FPREFIX-m1.lz4
+    lz4 -m -f -D $FPREFIX-m1.lz4 $FPREFIX-m1 $FPREFIX-m2 && exit 1
+    cmp $FPREFIX-m1.lz4 $FPREFIX-orig
+    lz4 -d -f -D $FPREFIX-m1.lz4 $FPREFIX-m2.lz4 $FPREFIX-m2.out
+    cmp $FPREFIX-m2 $FPREFIX-m2.out
+    ;;
+esac
+
 # dictionary read errors (stdin opened for writing) : not an empty dictionary
 if [ "$(uname)" = Linux ]; then
     lz4 -q -D $FPREFIX $FPREFIX-sample-32k $FPREFIX-sample-32k.lz4
