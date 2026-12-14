@@ -11,8 +11,9 @@ usage() {
   echo "     FUNCS='c1 c2 c3 c9 c14 d4'; PASSES=5; ROUNDS=3; JOBS=4"
   echo "     CORE=auto|none|N; PERF_MODE=auto|off|required; RUN_DIR"
   echo "     FULLBENCH_SOURCE, DICTBENCH_SOURCE, DICT_CASES=all, DICT_BYTES=268435456"
-  echo "     CHECK_OUTPUT=0|1; REGRESSION_PCT=1"
-  echo "Builds, raw logs and TSV reports are retained in RUN_DIR."
+  echo "     CHECK_OUTPUT=0|1; REGRESSION_PCT=1; VERBOSE=0|1"
+  echo "Builds, measurements and TSV reports are retained in RUN_DIR."
+  echo "VERBOSE=1 also prints every case and retains successful invocation logs."
 }
 if [[ ${1-} == --help ]]; then usage; exit 0; fi
 if (( $# < 2 || $# > 3 )); then usage >&2; exit 2; fi
@@ -20,6 +21,7 @@ F=$1; A=$2; B=${3-}
 FUNCS=${FUNCS:-"c1 c2 c3 c9 c14 d4"}; BITS=${BITS:-"32 64"}
 BLOCKS=${BLOCKS:-7}; PASSES=${PASSES:-5}; ROUNDS=${ROUNDS:-3}; JOBS=${JOBS:-4}
 CORE=${CORE:-auto}; PERF_MODE=${PERF_MODE:-auto}; CHECK_OUTPUT=${CHECK_OUTPUT:-0}
+VERBOSE=${VERBOSE:-0}
 FULLBENCH_SOURCE=${FULLBENCH_SOURCE:-}
 DICTBENCH_SOURCE=${DICTBENCH_SOURCE:-}; DICT_CASES=${DICT_CASES:-all}
 DICT_BYTES=${DICT_BYTES:-268435456}; REGRESSION_PCT=${REGRESSION_PCT:-1}
@@ -31,6 +33,7 @@ for n in "$PASSES" "$ROUNDS" "$JOBS" "$DICT_BYTES"; do
 done
 (( PASSES < 1000000000 )) || die "PASSES is too large"
 [[ $CHECK_OUTPUT == 0 || $CHECK_OUTPUT == 1 ]] || die "CHECK_OUTPUT must be 0 or 1"
+[[ $VERBOSE == 0 || $VERBOSE == 1 ]] || die "VERBOSE must be 0 or 1"
 [[ $REGRESSION_PCT =~ ^[0-9]+([.][0-9]+)?$ ]] || die "invalid REGRESSION_PCT"
 for f in $FUNCS; do
   [[ $f =~ ^[cd][0-9][0-9]?$ ]] || die "invalid fullbench function: $f"
@@ -105,7 +108,7 @@ fi
   echo "CFLAGS=${CFLAGS-}"; echo "CPPFLAGS=${CPPFLAGS-}"; echo "LDFLAGS=${LDFLAGS-}"
   echo "JCC_ERRATUM=${JCC_ERRATUM-default}"; echo "BITS=$BITS BLOCKS=$BLOCKS"
   echo "PASSES=$PASSES ROUNDS=$ROUNDS CORE=$CORE PERF_MODE=$PERF_MODE"
-  echo "DICT_BYTES=$DICT_BYTES CHECK_OUTPUT=$CHECK_OUTPUT"
+  echo "DICT_BYTES=$DICT_BYTES CHECK_OUTPUT=$CHECK_OUTPUT VERBOSE=$VERBOSE"
   uname -a
   checksum "$F"
   if [[ -n $FULLBENCH_SOURCE ]]; then checksum "$FULLBENCH_SOURCE"; fi
@@ -169,9 +172,10 @@ MAKE
   fi
 done
 
-# Prints instructions, cycles, MB/s and output signature. Every invocation is logged.
+# Prints instructions, cycles, MB/s and output signature. Failures are always logged.
 measure() {
   local abi=$1 rev=$2 block=$3 func=$4 count=$5 round=$6 out ins=- cyc=- mbs sig=-
+  local log=$LOGS/${abi}_${round}_${rev}_${block}_${func}_${count}.txt
   local binary=$BUILD/$rev-$abi/tests/fullbench
   local args=(--no-prompt "-B$block" -i1 "-n$count" "-$func" "$F")
   if [[ $func == x* ]]; then
@@ -179,25 +183,31 @@ measure() {
     args=("${func#x}" "$count")
   fi
   if ! out=$("${PIN[@]}" "${PERF[@]}" "$binary" "${args[@]}" 2>&1); then
-    printf '%s\n' "$out" >"$LOGS/${abi}_${round}_${rev}_${block}_${func}_${count}.txt"
+    printf '%s\n' "$out" >"$log"
     echo "$out" >&2; return 1
   fi
   out=${out//$'\r'/$'\n'}
-  printf '%s\n' "$out" >"$LOGS/${abi}_${round}_${rev}_${block}_${func}_${count}.txt"
+  if [[ $VERBOSE == 1 ]]; then printf '%s\n' "$out" >"$log"; fi
   if [[ $func == x* ]]; then
     mbs=$(awk '$1=="dictbench" {print $9}' <<<"$out")
     sig=$(awk '$1=="dictbench" {print $5 ":" $6 ":" $7}' <<<"$out")
   else
-    mbs=$(grep -oE '[0-9]+([.][0-9]+)? MB/s' <<<"$out" | tail -1 | cut -d' ' -f1)
+    mbs=$(grep -oE '[0-9]+([.][0-9]+)? MB/s' <<<"$out" | tail -1 | cut -d' ' -f1) || mbs=
     if [[ $func == c* ]]; then
       sig=$(sed -nE 's/.*->[[:space:]]*([0-9]+)[[:space:]]+\(.*/\1/p' <<<"$out" | tail -1)
     fi
   fi
-  [[ -n $mbs && -n $sig ]] || { echo "unrecognized result: $binary $func" >&2; return 1; }
+  if [[ -z $mbs || -z $sig ]] || ! awk -v n="$mbs" 'BEGIN {exit !(n>0)}'; then
+    printf '%s\n' "$out" >"$log"
+    echo "invalid result or timing too short: $binary $func; see $log" >&2; return 1
+  fi
   if [[ ${#PERF[@]} != 0 ]]; then
     ins=$(awk -F, '$3=="instructions:u" {print $1}' <<<"$out")
     cyc=$(awk -F, '$3=="cycles:u" {print $1}' <<<"$out")
-    [[ $ins =~ ^[0-9]+$ && $cyc =~ ^[0-9]+$ ]] || { echo "invalid perf counters" >&2; return 1; }
+    if [[ ! $ins =~ ^[0-9]+$ || ! $cyc =~ ^[0-9]+$ ]]; then
+      printf '%s\n' "$out" >"$log"
+      echo "invalid perf counters; see $log" >&2; return 1
+    fi
   fi
   printf '%s %s %s %s\n' "$ins" "$cyc" "$mbs" "$sig"
 }
@@ -206,16 +216,17 @@ RAW=$RUN_DIR/measurements.tsv
 printf '# abi\tbits\tblock\tfunc\trev\tround\tinstructions\tcycles\tMBps\tsignature\tpasses\n' >"$RAW"
 compareCase() {
   local abi=$1 bits=$2 block=$3 func=$4 passes=$5 round rev order
-  local ins cyc mbs sig ins1 cyc1 sigA sigB result
+  local ins cyc mbs sig ins1 cyc1 sigA sigB result count
   (( passes > 0 && passes < 1000000000 )) || die "invalid effort: $passes"
-  echo "measuring $abi/$bits B$block $func ($passes passes)"
+  count=$passes
+  if [[ ${#PERF[@]} != 0 ]]; then count=$((passes+1)); fi
+  if [[ $VERBOSE == 1 ]]; then echo "measuring $abi/$bits B$block $func ($passes passes)"; fi
   for ((round=1; round<=ROUNDS; round++)); do
     order="A B"; (( round % 2 == 0 )) && order="B A"
     sigA=; sigB=
     for rev in $order; do
-      result=$(measure "$abi" "$rev" "$block" "$func" "$((passes+1))" "$round") || die "measurement failed"
+      result=$(measure "$abi" "$rev" "$block" "$func" "$count" "$round") || die "measurement failed"
       read -r ins cyc mbs sig <<<"$result"
-      awk -v n="$mbs" 'BEGIN {exit !(n>0)}' || die "timing too short; increase PASSES or DICT_BYTES"
       if [[ ${#PERF[@]} != 0 ]]; then
         result=$(measure "$abi" "$rev" "$block" "$func" 1 "$round") || die "initialization measurement failed"
         read -r ins1 cyc1 _ <<<"$result"
@@ -231,9 +242,11 @@ compareCase() {
 }
 while read -r abi bits; do
   for block in $BLOCKS; do
+    echo "measuring $abi/$bits B$block ($PASSES passes, $ROUNDS rounds)"
     for func in $FUNCS; do compareCase "$abi" "$bits" "$block" "$func" "$PASSES"; done
   done
   if [[ -n $DICTBENCH_SOURCE ]]; then
+    echo "measuring $abi/$bits dictionary cases ($DICT_BYTES bytes/case, $ROUNDS rounds)"
     while read -r id _ _ size; do
       if [[ $DICT_CASES == all || " $DICT_CASES " == *" $id "* ]]; then
         compareCase "$abi" "$bits" 0 "x$id" "$(((DICT_BYTES+size-1)/size))"
@@ -271,6 +284,12 @@ END {
     }
     print k,delta(k,1),delta(k,2),stat(k,"A",3,"median"),stat(k,"B",3,"median"),delta(k,3),spread(k,"A"),spread(k,"B"),assessment
   }
-}' "$RAW" | tee "$RUN_DIR/summary.tsv"
-echo "raw results: $RAW"
-echo "builds and invocation logs retained in: $RUN_DIR"
+}' "$RAW" >"$RUN_DIR/summary.tsv"
+if [[ $VERBOSE == 1 ]]; then
+  cat "$RUN_DIR/summary.tsv"
+else
+  awk -F '\t' 'NR>1 {n++; count[$NF]++} END {
+    printf "completed %d cases: %d regression, %d check-noise, %d need-more-rounds\n", n, count["REGRESSION"], count["CHECK_NOISE"], count["MORE_ROUNDS"]
+  }' "$RUN_DIR/summary.tsv"
+fi
+echo "reports: $RUN_DIR/{summary,measurements}.tsv"

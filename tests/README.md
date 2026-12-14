@@ -26,8 +26,9 @@ Test programs are built in this directory, by `make <program>`, and run by `make
 #### Comparing the dictionary-bounds candidate
 
 `bench/dict-bounds-compare.sh` runs an A/B performance matrix against the fixed
-reference revision `be335fe8`. Its default candidate is `cb94b246`, the isolated
-32-bit dictionary-bounds change. It never downloads input data.
+reference revision `be335fe8`. Its default candidate is `34885e57`, which isolates
+the uncommon 32-bit address case outside the normal compressor. It never
+downloads input data.
 
 ```sh
 tests/bench/dict-bounds-compare.sh /path/to/local/corpus.tar
@@ -35,6 +36,12 @@ tests/bench/dict-bounds-compare.sh /path/to/local/corpus.tar
 # Select particular installed compiler versions and build settings.
 COMPILERS="gcc-13 clang-18" DIALECTS="default gnu90 c11" \
   BITS="native 32" ROUNDS=7 CFLAGS="-O3 -march=native" \
+  tests/bench/dict-bounds-compare.sh /path/to/local/corpus.tar
+
+# Shorter, targeted comparison of the previously sensitive cases.
+COMPILERS="gcc clang" BITS=32 BLOCKS="4 7" \
+  FUNCS="c1 c8 c9 c13 c14 c15" DICT_CASES="5 9 13" \
+  PASSES=1 ROUNDS=3 DICT_BYTES=67108864 \
   tests/bench/dict-bounds-compare.sh /path/to/local/corpus.tar
 ```
 
@@ -59,16 +66,20 @@ cases. `dictbench --list` describes those cases; it validates round trips and
 reports compressed-output fingerprints.
 
 Results are kept under `tests/.dict-bounds-bench/run.*/`: compiler and machine
-details, input hash, exact revisions, build commands, per-invocation logs,
-`measurements.tsv`, `status.tsv`, and a combined `summary.tsv`. Runs alternate A/B
+details, input hash, exact revisions, build commands, `measurements.tsv`,
+`status.tsv`, and a combined `summary.tsv`. The default console output is compact.
+Use `VERBOSE=1` to print every case and retain successful per-invocation logs;
+failed invocations are always logged. Runs alternate A/B
 order. The summary reports medians and min-to-max spread, never an average across
 unrelated workloads. Losses beyond `REGRESSION_PCT` (default 1%) are marked
 `REGRESSION` when the observed speed ranges do not overlap, otherwise `CHECK_NOISE`
 (`MORE_ROUNDS` when fewer than three rounds were requested).
 These are prompts for further measurement, not an automatic merge decision.
 
-`perf` counters are optional (`PERF_MODE=off` disables them); `CORE=none` disables
-CPU pinning. `PASSES` overrides the normal fixed effort, while `DICT_BYTES` sets
+`perf` counters are optional (`PERF_MODE=off` disables them). With counters, the
+script subtracts a one-pass run from a `PASSES+1` run to remove initialization;
+without counters it runs exactly `PASSES`. `CORE=none` disables CPU pinning.
+`PASSES` overrides the normal fixed effort, while `DICT_BYTES` sets
 the effort per synthetic case. `REV_A`/`REV_B`, `FUNCS`, `BLOCKS`, `DICT_CASES`,
 `MAKE`, `JOBS`, and `BENCH_ROOT` are also configurable; see `--help`.
 

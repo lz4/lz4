@@ -11,7 +11,8 @@ usage() {
   echo "     REV_A, REV_B; ROUNDS=5; BENCH_BYTES=268435456; PASSES (overrides bytes)"
   echo "     DICT_BYTES=268435456; DICT_CASES=all; FUNCS; JOBS=4"
   echo "     MAKE, CFLAGS, CPPFLAGS, LDFLAGS; CORE=auto|none|N; PERF_MODE=auto|off|required"
-  echo "     REGRESSION_PCT=1; BENCH_ROOT=tests/.dict-bounds-bench"
+  echo "     REGRESSION_PCT=1; VERBOSE=0|1; BENCH_ROOT=tests/.dict-bounds-bench"
+  echo "VERBOSE=1 prints all results and retains successful invocation logs."
   echo "No downloads. Requires Bash, GNU make, git, tar, awk and a working C toolchain."
 }
 die() { echo "$*" >&2; exit 1; }
@@ -24,13 +25,15 @@ F=$(cd "$(dirname "$F")" && pwd)/$(basename "$F")
 fileBytes=$(wc -c <"$F")
 (( fileBytes >= 8 )) || die "input must contain at least 8 bytes"
 REV_A=${REV_A:-be335fe86737f80050784c7791b562f5fd5a7bd0}
-REV_B=${REV_B:-cb94b24676bbe7eb82acf2699754b88e8ac8dc2f}
+REV_B=${REV_B:-34885e5749b351873e99eaa9e033c367639d4f1a}
 REV_A=$(git -C "$TOP" rev-parse --verify "$REV_A^{commit}")
 REV_B=$(git -C "$TOP" rev-parse --verify "$REV_B^{commit}")
 autoCompilers=0; [[ -z ${COMPILERS+x} ]] && autoCompilers=1
 COMPILERS=${COMPILERS:-"cc gcc clang"}
 DIALECTS=${DIALECTS:-"default gnu90"}; BITS=${BITS:-"native 32"}
 BLOCKS=${BLOCKS:-"4 5 7"}; ROUNDS=${ROUNDS:-5}; JOBS=${JOBS:-4}
+VERBOSE=${VERBOSE:-0}
+[[ $VERBOSE == 0 || $VERBOSE == 1 ]] || die "VERBOSE must be 0 or 1"
 FUNCS=${FUNCS:-"c1 c2 c3 c5 c7 c8 c9 c13 c14 c15 d4"}
 BENCH_BYTES=${BENCH_BYTES:-268435456}; DICT_BYTES=${DICT_BYTES:-268435456}
 [[ $BENCH_BYTES =~ ^[1-9][0-9]*$ ]] || die "invalid BENCH_BYTES"
@@ -57,7 +60,7 @@ export TMPDIR=$RUN/tmp
   echo "A=$REV_A"; echo "B=$REV_B"; echo "FILE=$F BYTES=$fileBytes"
   echo "COMPILERS=$COMPILERS DIALECTS=$DIALECTS BITS=$BITS"
   echo "BLOCKS=$BLOCKS FUNCS=$FUNCS PASSES=$PASSES ROUNDS=$ROUNDS"
-  echo "DICT_BYTES=$DICT_BYTES DICT_CASES=${DICT_CASES:-all}"
+  echo "DICT_BYTES=$DICT_BYTES DICT_CASES=${DICT_CASES:-all} VERBOSE=$VERBOSE"
   echo "CFLAGS=${CFLAGS-}"; echo "CPPFLAGS=${CPPFLAGS-}"; echo "LDFLAGS=${LDFLAGS-}"
   echo "JCC_ERRATUM=${JCC_ERRATUM-default}"
 } >"$RUN/environment.txt"
@@ -128,7 +131,7 @@ for name in $COMPILERS; do
           FUNCS="$FUNCS" PASSES="$PASSES" ROUNDS="$ROUNDS" JOBS="$JOBS" \
           RUN_DIR="$config" FULLBENCH_SOURCE="$TOP/tests/bench/fullbench.c" \
           DICTBENCH_SOURCE="$TOP/tests/bench/dictbench.c" \
-          DICT_BYTES="$DICT_BYTES" CHECK_OUTPUT=1 \
+          DICT_BYTES="$DICT_BYTES" CHECK_OUTPUT=1 VERBOSE="$VERBOSE" \
           bash "$TOP/tests/bench/fullbench-compare.sh" "$F" "$REV_A" "$REV_B" \
           2>&1 | tee "$config/run.log"; then
         completed=$((completed+1))
@@ -151,8 +154,14 @@ echo "Completed configurations: $completed; failed: $failed"
 echo "Status: $STATUS"
 if [[ -s $SUMMARY ]]; then
   echo "Combined results: $SUMMARY"
-  echo "Cases to inspect (no averaging across workloads):"
-  awk -F '\t' 'NR==1 || $NF=="REGRESSION" || $NF=="CHECK_NOISE" || $NF=="MORE_ROUNDS"' "$SUMMARY"
+  if [[ $VERBOSE == 1 ]]; then
+    echo "Cases to inspect (no averaging across workloads):"
+    awk -F '\t' 'NR==1 || $NF=="REGRESSION" || $NF=="CHECK_NOISE" || $NF=="MORE_ROUNDS"' "$SUMMARY"
+  else
+    awk -F '\t' 'NR>1 {count[$NF]++} END {
+      printf "Cases to inspect: %d regression, %d check-noise, %d need-more-rounds\n", count["REGRESSION"], count["CHECK_NOISE"], count["MORE_ROUNDS"]
+    }' "$SUMMARY"
+  fi
 fi
 echo "All binaries, build commands and raw measurements remain in $RUN"
 (( completed > 0 && failed == 0 ))
