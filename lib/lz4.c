@@ -1664,18 +1664,27 @@ int LZ4_compress_fast_extState_fastReset(void* state, const char* src, char* dst
 int LZ4_compress_fast(const char* src, char* dest, int srcSize, int dstCapacity, int acceleration)
 {
     int result;
+    if (unlikely((U32)srcSize < (U32)LZ4_minLength)) {
+        /* < LZ4_minLength : no match possible, emit a single literal run */
+        if (dstCapacity < srcSize + 1) return 0;
+        *(BYTE*)dest = (BYTE)(srcSize << ML_BITS);
+        if (srcSize) LZ4_memcpy(dest + 1, src, (size_t)srcSize);
+        return srcSize + 1;
+    }
+    {
 #if (LZ4_HEAPMODE)
-    LZ4_stream_t* const ctxPtr = (LZ4_stream_t*)ALLOC(sizeof(LZ4_stream_t));   /* malloc-calloc always properly aligned */
-    if (ctxPtr == NULL) return 0;
+        LZ4_stream_t* const ctxPtr = (LZ4_stream_t*)ALLOC(sizeof(LZ4_stream_t));   /* malloc-calloc always properly aligned */
+        if (ctxPtr == NULL) return 0;
 #else
-    LZ4_stream_t ctx;
-    LZ4_stream_t* const ctxPtr = &ctx;
+        LZ4_stream_t ctx;
+        LZ4_stream_t* const ctxPtr = &ctx;
 #endif
-    result = LZ4_compress_fast_extState(ctxPtr, src, dest, srcSize, dstCapacity, acceleration);
+        result = LZ4_compress_fast_extState(ctxPtr, src, dest, srcSize, dstCapacity, acceleration);
 
 #if (LZ4_HEAPMODE)
-    FREEMEM(ctxPtr);
+        FREEMEM(ctxPtr);
 #endif
+    }
     return result;
 }
 
