@@ -23,6 +23,56 @@ Test programs are built in this directory, by `make <program>`, and run by `make
 - `make test` : all tests (long)
 
 
+#### Comparing the dictionary-bounds candidate
+
+`bench/dict-bounds-compare.sh` runs an A/B performance matrix against the fixed
+reference revision `be335fe8`. Its default candidate is `cb94b246`, the isolated
+32-bit dictionary-bounds change. It never downloads input data.
+
+```sh
+tests/bench/dict-bounds-compare.sh /path/to/local/corpus.tar
+
+# Select particular installed compiler versions and build settings.
+COMPILERS="gcc-13 clang-18" DIALECTS="default gnu90 c11" \
+  BITS="native 32" ROUNDS=7 CFLAGS="-O3 -march=native" \
+  tests/bench/dict-bounds-compare.sh /path/to/local/corpus.tar
+```
+
+Run from the repository root. Without a file argument, it uses `lib/lz4frame.c`
+as a small smoke-test input; that does not replace a representative corpus.
+The default compiler list is `cc gcc clang`, with identical compiler aliases
+deduplicated. An explicit `COMPILERS` list is always used as written. Each entry
+is one executable name or path, without command-line arguments. `gnu90` exercises
+the library's older-C inlining behavior while still compiling the fullbench
+driver. The default matrix uses the native ABI and, when available, `-m32`.
+Unsupported toolchains/ABIs are reported as `SKIP`; project build and benchmark
+failures are reported as `ERROR` and give the script a nonzero exit status.
+
+The script builds both revisions with the project's Makefiles, including their
+normal compiler-dependent branch-alignment options. The same benchmark sources
+are supplied to both revisions, including the corrected `fullbench` speed display
+for incompressible inputs. `fullbench` covers ordinary
+compression, several accelerations, streaming, external dictionaries, frames and
+a decompression control, at block sizes 64 KB, 256 KB and 4 MB. The same portable
+`dictbench.c` is supplied to both revisions for the loaded/attached-dictionary
+cases. `dictbench --list` describes those cases; it validates round trips and
+reports compressed-output fingerprints.
+
+Results are kept under `tests/.dict-bounds-bench/run.*/`: compiler and machine
+details, input hash, exact revisions, build commands, per-invocation logs,
+`measurements.tsv`, `status.tsv`, and a combined `summary.tsv`. Runs alternate A/B
+order. The summary reports medians and min-to-max spread, never an average across
+unrelated workloads. Losses beyond `REGRESSION_PCT` (default 1%) are marked
+`REGRESSION` when the observed speed ranges do not overlap, otherwise `CHECK_NOISE`
+(`MORE_ROUNDS` when fewer than three rounds were requested).
+These are prompts for further measurement, not an automatic merge decision.
+
+`perf` counters are optional (`PERF_MODE=off` disables them); `CORE=none` disables
+CPU pinning. `PASSES` overrides the normal fixed effort, while `DICT_BYTES` sets
+the effort per synthetic case. `REV_A`/`REV_B`, `FUNCS`, `BLOCKS`, `DICT_CASES`,
+`MAKE`, `JOBS`, and `BENCH_ROOT` are also configurable; see `--help`.
+
+
 #### Adding tests
 
 Unit tests of the library go to `unit/`, in the file of the corresponding library source
