@@ -20,6 +20,7 @@ fix  : multi-threaded `lz4 -d` could discard output decoded before an error, suc
 fix  : `LZ4F_decompress()` could corrupt linked blocks decoded into outputs smaller than a block, when an output starts right after the decoder's internal buffer (allocators without headers, like jemalloc), reported by @othmanekn
 perf : faster decompression with a dictionary (up to +38% on small blocks)
 perf : faster streaming decompression of linked blocks (`LZ4F_decompress()`, `lz4file`, `lz4 -d`) : up to +24%
+perf : faster streaming compression of 64 KB linked blocks (`LZ4F_compressUpdate()`, `LZ4F_write()`) : +12-21% (and better ratio at level 2)
 perf : faster content checksums in gcc builds for x86-64 without SSE4.1, the default of most distributions (compression and decompression up to +133%)
 perf : faster `lz4 -d` and `lz4 -t` on frames with a content checksum (the default) : verified by a dedicated thread, up to +39% on silesia
 perf : faster `lz4 -d` and `lz4 -t` on multiple, small, or concatenated frames (up to 5x) : reuses decompression threads and buffers, batches small concatenated frames, single-threaded for small inputs
