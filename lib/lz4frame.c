@@ -3674,13 +3674,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 }   }
 
                 /* decode directly into destination buffer if there is enough room */
-                if ( (dstPtr != NULL)
-                  && ((size_t)(dstEnd-dstPtr) >= dctx->maxBlockSize - dctx->blockDecoded)
-                     /* unless the dictionary is stored in tmpOut:
-                      * in which case it's faster to decode within tmpOut
-                      * to benefit from prefix speedup (but the rest of a block decoded progressively would be copied) */
-                  && ( dctx->blockDecoded
-                    || !(dctx->dict!= NULL && (const BYTE*)dctx->dict + dctx->dictSize == dctx->tmpOut) ) )
+                if ((dstPtr != NULL) && ((size_t)(dstEnd - dstPtr) >= dctx->maxBlockSize - dctx->blockDecoded))
                 {   size_t const decodedSize = LZ4F_decodeBlock(dctx,
                                     selectedIn + dctx->tmpInDecoded, blockDataSize - dctx->tmpInDecoded,
                                     dstPtr, dctx->maxBlockSize - dctx->blockDecoded, NULL);
