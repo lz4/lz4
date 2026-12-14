@@ -1141,10 +1141,12 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
             do {
                 U32 const h = forwardH;
                 ip = forwardIp;
+                /* 32-bit : the search step can wrap around the address space. */
+                if ((sizeof(void*) == 4) && unlikely((size_t)step > (size_t)(mflimitPlusOne - forwardIp))) goto _last_literals;
                 forwardIp += step;
                 step = (searchMatchNb++ >> LZ4_skipTrigger);
 
-                if (unlikely(forwardIp > mflimitPlusOne)) goto _last_literals;
+                if ((sizeof(void*) != 4) && unlikely(forwardIp > mflimitPlusOne)) goto _last_literals;
                 assert(ip < mflimitPlusOne);
 
                 match = LZ4_getPositionOnHash(h, cctx->hashTable, tableType);
@@ -1166,10 +1168,11 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
                 assert(matchIndex <= curIndex);
                 assert(forwardIp - base < (ptrdiff_t)(2 GB - 1));
                 ip = forwardIp;
+                if ((sizeof(void*) == 4) && unlikely((size_t)step > (size_t)(mflimitPlusOne - forwardIp))) goto _last_literals;
                 forwardIp += step;
                 step = (searchMatchNb++ >> LZ4_skipTrigger);
 
-                if (unlikely(forwardIp > mflimitPlusOne)) goto _last_literals;
+                if ((sizeof(void*) != 4) && unlikely(forwardIp > mflimitPlusOne)) goto _last_literals;
                 assert(ip < mflimitPlusOne);
 
                 if (dictDirective == usingDictCtx) {
