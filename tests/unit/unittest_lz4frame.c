@@ -4870,6 +4870,70 @@ TEST(lz4file_seek_restartInAnotherFrame)
     }
 }
 
+/* resume points are still recorded for independent-block frames following an empty skippable frame
+ * (where LZ4F_readOpen() finishes the first frame) or an uncapped linked-block / skippable frame. */
+TEST(lz4file_seek_afterSkippableAndLinked)
+{
+    size_t const frameSize = 2 MB;
+    size_t const totalSize = 3 * frameSize;
+    size_t const skipPayloadSize = 100 KB;
+    const BYTE* const ref = (const BYTE*)UT_fixedSample(totalSize);
+    BYTE* const decoded = (BYTE*)UT_malloc(totalSize);
+    BYTE* const skipBuf = (BYTE*)UT_malloc(8 + skipPayloadSize);
+    BYTE skipEmpty[8];
+    BYTE buf[1];
+    FILE* const f = newTmpFile();
+    LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+    long startF2, startF5;
+    LZ4_readFile_t* rf;
+
+    /* Frame 1 : empty 8-byte skippable frame */
+    writeLE32(skipEmpty, LZ4F_MAGIC_SKIPPABLE_START);
+    writeLE32(skipEmpty + 4, 0);
+    ASSERT_EQ(fwrite(skipEmpty, 1, sizeof(skipEmpty), f), sizeof(skipEmpty));
+
+    /* Frame 2 : 2 MB independent blocks with checksums */
+    startF2 = ftell(f);
+    prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+    prefs.frameInfo.blockMode = LZ4F_blockIndependent;
+    prefs.frameInfo.blockChecksumFlag = LZ4F_blockChecksumEnabled;
+    fs_writeFrame(f, ref, frameSize, &prefs);
+
+    /* Frame 3 : 100 KB skippable frame */
+    memset(skipBuf, 0xA5, 8 + skipPayloadSize);
+    writeLE32(skipBuf, LZ4F_MAGIC_SKIPPABLE_START + 2);
+    writeLE32(skipBuf + 4, (unsigned)skipPayloadSize);
+    ASSERT_EQ(fwrite(skipBuf, 1, 8 + skipPayloadSize, f), 8 + skipPayloadSize);
+
+    /* Frame 4 : 2 MB linked blocks (decoded uncapped) */
+    prefs.frameInfo.blockMode = LZ4F_blockLinked;
+    prefs.frameInfo.blockChecksumFlag = LZ4F_noBlockChecksum;
+    fs_writeFrame(f, ref + frameSize, frameSize, &prefs);
+
+    /* Frame 5 : 2 MB independent blocks with checksums (must re-enable block tracking) */
+    startF5 = ftell(f);
+    prefs.frameInfo.blockMode = LZ4F_blockIndependent;
+    prefs.frameInfo.blockChecksumFlag = LZ4F_blockChecksumEnabled;
+    fs_writeFrame(f, ref + 2 * frameSize, frameSize, &prefs);
+
+    rewind(f);
+    rf = newReadFile(f);
+    /* single large read exercises uncapped multi-block decoding and indexes resume points */
+    ASSERT_EQ(LZ4F_OK(LZ4F_read(rf, decoded, totalSize)), totalSize);
+    ASSERT_MEMEQ(decoded, ref, totalSize);
+    ASSERT_EQ(LZ4F_read(rf, buf, 1), 0);
+
+    /* corrupt first block of Frame 2 and Frame 5 : seeks to their 1 MB block resume points must skip them */
+    fs_flipByte(f, startF2 + LZ4F_HEADER_SIZE_MIN + 4 + 10);
+    fs_flipByte(f, startF5 + LZ4F_HEADER_SIZE_MIN + 4 + 10);
+
+    fs_checkSeekRead(rf, ref, 1 MB, 64 KB);            /* block resume point in Frame 2 */
+    fs_checkSeekRead(rf, ref, 2 MB, 64 KB);            /* start of Frame 4 (linked) */
+    fs_checkSeekRead(rf, ref, 5 MB, 64 KB);            /* block resume point in Frame 5 */
+    ASSERT_LZ4F_ERROR(LZ4F_seek(rf, 1, SEEK_SET), LZ4F_ERROR_blockChecksum_invalid);
+    ASSERT_LZ4F_ERROR(LZ4F_seek(rf, 4 MB + 1, SEEK_SET), LZ4F_ERROR_blockChecksum_invalid);
+}
+
 /* the index of resume points grows beyond its initial capacity (64 points), with the custom allocator */
 TEST(lz4file_seek_manyResumePoints)
 {
