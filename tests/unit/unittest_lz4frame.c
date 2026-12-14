@@ -296,9 +296,24 @@ TEST(errorCodes_values)
     };
 #   undef UT_CODE
     size_t i;
-    for (i = 0; i < ARRAY_SIZE(codes); i++)
+    for (i = 0; i < ARRAY_SIZE(codes); i++) {
+        LZ4F_errorCode_t const encoded = LZ4F_encodeError(codes[i].code);
         ASSERT_MSG((int)codes[i].code == codes[i].value, "LZ4F_%s == %i, expected %i", codes[i].name, (int)codes[i].code, codes[i].value);
+        ASSERT_EQ(LZ4F_getErrorCode(encoded), codes[i].code);
+        if (codes[i].code == LZ4F_OK_NoError) {
+            ASSERT_EQ(encoded, (size_t)0);
+            ASSERT(!LZ4F_isError(encoded));
+        } else {
+            ASSERT(LZ4F_isError(encoded));
+            ASSERT_MSG(strcmp(LZ4F_getErrorName(encoded), codes[i].name) == 0,
+                       "LZ4F_getErrorName(%i) == \"%s\", expected \"%s\"",
+                       codes[i].value, LZ4F_getErrorName(encoded), codes[i].name);
+        }
+    }
     ASSERT_MSG((int)LZ4F_ERROR_maxCode == (int)ARRAY_SIZE(codes), "LZ4F_ERROR_maxCode == %i : new error code, add it to this test", (int)LZ4F_ERROR_maxCode);
+    ASSERT_LZ4F_ERROR(LZ4F_encodeError(LZ4F_ERROR_maxCode), LZ4F_ERROR_GENERIC);
+    ASSERT_LZ4F_ERROR(LZ4F_encodeError((LZ4F_ErrorEnum)999), LZ4F_ERROR_GENERIC);
+    ASSERT_LZ4F_ERROR(LZ4F_encodeError((LZ4F_ErrorEnum)-1), LZ4F_ERROR_GENERIC);
     ASSERT_EQ(LZ4F_ERROR_dstMaxSize_tooSmall, LZ4F_ERROR_dstCapacity_tooSmall);   /* former name, still in use */
     {   LZ4F_errorCodes const compat = LZ4F_OK_NoError;   /* former type name, kept for compatibility */
         ASSERT_EQ(compat, LZ4F_OK_NoError);
