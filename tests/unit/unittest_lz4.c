@@ -1139,6 +1139,60 @@ TEST(compress_srcNearAddressSpaceEnd)
     }
 }
 
+/* An external match must be bounded before computing its end address.
+ * Small attached inputs use the dictionary context ; larger ones copy it. */
+TEST(compress_extDictNearAddressSpaceEnd)
+{
+    int const sizes[] = { 64, 4 KB };
+    char* const mapping = (char*)UT_allocNearAddressSpaceEnd(4 KB);
+    char* dictionary;
+    char* compressed;
+    char* decoded;
+    LZ4_stream_t* stream;
+    LZ4_stream_t* dictStream;
+    unsigned s, attached;
+    if (mapping == NULL) return;
+    dictionary = (char*)UT_malloc(64 KB);
+    compressed = (char*)UT_malloc(LZ4_COMPRESSBOUND(4 KB));
+    decoded = (char*)UT_malloc(4 KB);
+    stream = newStream();
+    dictStream = newStream();
+
+    for (s = 0; s < ARRAY_SIZE(sizes); ++s) {
+        char* const start = mapping + 4 KB - sizes[s];
+        unsigned const lowAddress = (unsigned)((uintptr_t)start & 65535U);
+        unsigned const shift = 5 - lowAddress % 3;
+        unsigned const dictIndex = lowAddress + shift + 1;
+        char* const src = start + shift;
+        int const srcSize = sizes[s] - (int)shift;
+        int const capacity = LZ4_COMPRESSBOUND(srcSize);
+        ASSERT(dictIndex + 4 < 64 KB);
+        /* LZ4_loadDict() indexes every third byte. The first match's
+         * unbounded end would be exactly 2^32. */
+        memset(dictionary, 'Q', dictIndex);
+        memcpy(dictionary + dictIndex, "ABCD", 4);
+        memset(dictionary + dictIndex + 4, 'Z', 64 KB - dictIndex - 4);
+        memset(src, 'Z', (size_t)srcSize);
+        src[0] = 'X';
+        memcpy(src + 1, "ABCD", 4);
+        ASSERT_EQ(LZ4_loadDict(dictStream, dictionary, 64 KB), 64 KB);
+
+        for (attached = 0; attached < 2; ++attached) {
+            int cSize;
+            ASSERT(LZ4_initStream(stream, sizeof(*stream)) != NULL);
+            if (attached)
+                LZ4_attach_dictionary(stream, dictStream);
+            else
+                ASSERT_EQ(LZ4_loadDict(stream, dictionary, 64 KB), 64 KB);
+            cSize = LZ4_compress_fast_continue(stream, src, compressed, srcSize, capacity, 1);
+            ASSERT(cSize > 0 && cSize <= capacity);
+            ASSERT_EQ(LZ4_decompress_safe_usingDict(compressed, decoded, cSize, srcSize,
+                                                   dictionary, 64 KB), srcSize);
+            ASSERT_MEMEQ(decoded, src, (size_t)srcSize);
+        }
+    }
+}
+
 /* The length extension fits, but adding MINMATCH changes the end address.
  * Exercise both decoding loops, with and without an external dictionary. */
 TEST(decompress_safe_matchLengthEnd)

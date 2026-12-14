@@ -1293,9 +1293,17 @@ _next_match:
 
             if ( (dictDirective==usingExtDict || dictDirective==usingDictCtx)
               && (lowLimit==dictionary) /* match within extDict */ ) {
-                const BYTE* limit = ip + (dictEnd-match);
+                const BYTE* limit;
                 assert(dictEnd > match);
-                if (limit > matchlimit) limit = matchlimit;
+                if (sizeof(void*) == 4) {
+                    /* Bound the length before adding it to a high input address. */
+                    size_t const dictRemaining = (size_t)(dictEnd - match);
+                    size_t const inputRemaining = (size_t)(matchlimit - ip);
+                    limit = ip + (dictRemaining < inputRemaining ? dictRemaining : inputRemaining);
+                } else {
+                    limit = ip + (dictEnd-match);
+                    if (limit > matchlimit) limit = matchlimit;
+                }
                 matchCode = LZ4_count(ip+MINMATCH, match+MINMATCH, limit);
                 ip += (size_t)matchCode + MINMATCH;
                 if (ip==limit) {
