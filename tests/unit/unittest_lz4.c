@@ -48,6 +48,8 @@ int LZ4_compress_limitedOutput_withState (void* state, const char* source, char*
 int LZ4_compress_continue (LZ4_stream_t* LZ4_streamPtr, const char* source, char* dest, int inputSize);
 int LZ4_compress_limitedOutput_continue (LZ4_stream_t* LZ4_streamPtr, const char* source, char* dest, int inputSize, int maxOutputSize);
 int LZ4_resetStreamState(void* state, char* inputBuffer);
+/* Internal test entry point. */
+int LZ4_compress_forceExtDict (LZ4_stream_t* stream, const char* source, char* dest, int srcSize);
 #if defined (__cplusplus)
 }
 #endif
@@ -1139,27 +1141,33 @@ TEST(compress_srcNearAddressSpaceEnd)
     }
 }
 
-/* An external match must be bounded before computing its end address.
- * Small attached inputs use the dictionary context ; larger ones copy it. */
+/* A source in the last address-space window cannot use the normal extDict path.
+ * Small attached inputs use the dictionary context ; larger ones copy it.
+ * The following block must still be able to use the preceding input. */
 TEST(compress_extDictNearAddressSpaceEnd)
 {
+    enum { highInputSize = 96 KB };
     int const sizes[] = { 64, 4 KB };
-    char* const mapping = (char*)UT_allocNearAddressSpaceEnd(4 KB);
+    char* const mapping = (char*)UT_allocNearAddressSpaceEnd(highInputSize);
     char* dictionary;
     char* compressed;
+    char* nextCompressed;
+    char* next;
     char* decoded;
     LZ4_stream_t* stream;
     LZ4_stream_t* dictStream;
-    unsigned s, attached;
+    unsigned s, api;
     if (mapping == NULL) return;
     dictionary = (char*)UT_malloc(64 KB);
-    compressed = (char*)UT_malloc(LZ4_COMPRESSBOUND(4 KB));
-    decoded = (char*)UT_malloc(4 KB);
+    compressed = (char*)UT_malloc(LZ4_COMPRESSBOUND(highInputSize));
+    nextCompressed = (char*)UT_malloc(LZ4_COMPRESSBOUND(4 KB));
+    next = (char*)UT_malloc(4 KB);
+    decoded = (char*)UT_malloc(highInputSize);
     stream = newStream();
     dictStream = newStream();
 
     for (s = 0; s < ARRAY_SIZE(sizes); ++s) {
-        char* const start = mapping + 4 KB - sizes[s];
+        char* const start = mapping + highInputSize - sizes[s];
         unsigned const lowAddress = (unsigned)((uintptr_t)start & 65535U);
         unsigned const shift = 5 - lowAddress % 3;
         unsigned const dictIndex = lowAddress + shift + 1;
@@ -1175,21 +1183,46 @@ TEST(compress_extDictNearAddressSpaceEnd)
         memset(src, 'Z', (size_t)srcSize);
         src[0] = 'X';
         memcpy(src + 1, "ABCD", 4);
+        memcpy(next, src, (size_t)srcSize);
         ASSERT_EQ(LZ4_loadDict(dictStream, dictionary, 64 KB), 64 KB);
 
-        for (attached = 0; attached < 2; ++attached) {
-            int cSize;
+        for (api = 0; api < 3; ++api) {
+            LZ4_streamDecode_t sd;
+            int cSize, nextSize;
             ASSERT(LZ4_initStream(stream, sizeof(*stream)) != NULL);
-            if (attached)
+            if (api == 1)
                 LZ4_attach_dictionary(stream, dictStream);
             else
                 ASSERT_EQ(LZ4_loadDict(stream, dictionary, 64 KB), 64 KB);
-            cSize = LZ4_compress_fast_continue(stream, src, compressed, srcSize, capacity, 1);
+            cSize = api == 2 ? LZ4_compress_forceExtDict(stream, src, compressed, srcSize)
+                             : LZ4_compress_fast_continue(stream, src, compressed, srcSize, capacity, 1);
             ASSERT(cSize > 0 && cSize <= capacity);
-            ASSERT_EQ(LZ4_decompress_safe_usingDict(compressed, decoded, cSize, srcSize,
-                                                   dictionary, 64 KB), srcSize);
+            nextSize = LZ4_compress_fast_continue(stream, next, nextCompressed, srcSize, capacity, 1);
+            ASSERT(nextSize > 0 && nextSize <= capacity);
+            ASSERT(LZ4_setStreamDecode(&sd, dictionary, 64 KB));
+            ASSERT_EQ(LZ4_decompress_safe_continue(&sd, compressed, decoded, cSize, srcSize), srcSize);
             ASSERT_MEMEQ(decoded, src, (size_t)srcSize);
+            ASSERT_EQ(LZ4_decompress_safe_continue(&sd, nextCompressed, decoded + srcSize, nextSize, srcSize), srcSize);
+            ASSERT_MEMEQ(decoded + srcSize, next, (size_t)srcSize);
         }
+    }
+
+    /* Ending near the address-space limit is harmless when the source starts
+     * outside the final window. This block can still reference its dictionary. */
+    {   int cSize;
+        ASSERT((uintptr_t)mapping <= (uintptr_t)-1 - LZ4_DISTANCE_MAX);
+        memset(dictionary, 'Z', 64 KB);
+        memset(mapping, 'Z', highInputSize);
+        mapping[0] = 'X';
+        ASSERT_EQ(LZ4_loadDict(stream, dictionary, 64 KB), 64 KB);
+        cSize = LZ4_compress_fast_continue(stream, mapping, compressed, highInputSize,
+                                          LZ4_COMPRESSBOUND(highInputSize), 1);
+        ASSERT(cSize > 0);
+        if (LZ4_DISTANCE_MAX >= 16)
+            ASSERT(LZ4_decompress_safe(compressed, decoded, cSize, highInputSize) < 0);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict(compressed, decoded, cSize, highInputSize,
+                                               dictionary, 64 KB), highInputSize);
+        ASSERT_MEMEQ(decoded, mapping, highInputSize);
     }
 }
 

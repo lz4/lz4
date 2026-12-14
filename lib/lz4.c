@@ -1293,17 +1293,9 @@ _next_match:
 
             if ( (dictDirective==usingExtDict || dictDirective==usingDictCtx)
               && (lowLimit==dictionary) /* match within extDict */ ) {
-                const BYTE* limit;
+                const BYTE* limit = ip + (dictEnd-match);
                 assert(dictEnd > match);
-                if (sizeof(void*) == 4) {
-                    /* Bound the length before adding it to a high input address. */
-                    size_t const dictRemaining = (size_t)(dictEnd - match);
-                    size_t const inputRemaining = (size_t)(matchlimit - ip);
-                    limit = ip + (dictRemaining < inputRemaining ? dictRemaining : inputRemaining);
-                } else {
-                    limit = ip + (dictEnd-match);
-                    if (limit > matchlimit) limit = matchlimit;
-                }
+                if (limit > matchlimit) limit = matchlimit;
                 matchCode = LZ4_count(ip+MINMATCH, match+MINMATCH, limit);
                 ip += (size_t)matchCode + MINMATCH;
                 if (ip==limit) {
@@ -1616,8 +1608,18 @@ static int LZ4_outputMayWrap(const char* dst, int srcSize)
     return (sizeof(void*) == 4) & ((size_t)0 - (uptrval)dst < (size_t)LZ4_COMPRESSBOUND(srcSize));   /* & : both parameters stay referenced (MSVC C4100) */
 }
 
+/* An external match's virtual end is src + offset, with offset <= LZ4_DISTANCE_MAX.
+ * Only a source starting in the last window of the 32-bit address space can wrap.
+ * Keep this check outside the functions holding the inlined compressors. */
+static int LZ4_dictInputMayWrap(const char* src, int srcSize)
+{
+    return (sizeof(void*) == 4) &
+           (srcSize >= LZ4_minLength && (U32)srcSize <= (U32)LZ4_MAX_INPUT_SIZE &&
+            (uptrval)src > (uptrval)-1 - LZ4_DISTANCE_MAX);
+}
+
 /* LZ4_compress_exact() :
- * replaces the compressors when LZ4_outputMayWrap() : 32-bit only, practically never.
+ * replaces the compressors when an input or output address may wrap : 32-bit only, practically never.
  * A single instance, not inlined, to keep it small : its output checks compare sizes, exact wherever dst lies.
  * Starts from a clean state, without dictionary : its output is a valid block in any context */
 LZ4_FORCE_NOINLINE int LZ4_compress_exact(LZ4_stream_t* state, const char* src, char* dst, int srcSize, int dstCapacity, int acceleration)
@@ -2065,7 +2067,8 @@ int LZ4_compress_fast_continue (LZ4_stream_t* LZ4_stream,
                                 int inputSize, int maxOutputSize,
                                 int acceleration)
 {
-    if (LZ4_outputMayWrap(dest, inputSize)) {   /* the block doesn't reference history ; the stream continues from it */
+    if (LZ4_outputMayWrap(dest, inputSize) || LZ4_dictInputMayWrap(source, inputSize)) {
+        /* The block doesn't reference history ; the stream continues from it. */
         int const r = LZ4_compress_exact(LZ4_stream, source, dest, inputSize, maxOutputSize, acceleration);
         LZ4_loadDict(LZ4_stream, source, inputSize);
         return r;
@@ -2079,6 +2082,9 @@ int LZ4_compress_forceExtDict (LZ4_stream_t* LZ4_dict, const char* source, char*
 {
     LZ4_stream_t_internal* const streamPtr = &LZ4_dict->internal_donotuse;
     int result;
+
+    if (LZ4_dictInputMayWrap(source, srcSize))
+        return LZ4_compress_fast_continue(LZ4_dict, source, dest, srcSize, LZ4_compressBound(srcSize), 1);
 
     LZ4_renormDictT(streamPtr, srcSize);
 
