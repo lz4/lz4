@@ -372,17 +372,22 @@ static size_t LZ4F_mt_sizeof(const LZ4F_mtCtx_t* mt);
 static const char* LZ4F_errorStrings[] = { LZ4F_LIST_ERRORS(LZ4F_GENERATE_STRING) };
 
 
-static LZ4F_errorCode_t LZ4F_encodeError(LZ4F_ErrorEnum code)
+static LZ4F_errorCode_t LZ4F_encodeError_internal(LZ4F_ErrorEnum code)
 {
     /* A compilation error here means sizeof(ptrdiff_t) is not large enough */
     LZ4F_STATIC_ASSERT(sizeof(ptrdiff_t) >= sizeof(size_t));
     return (LZ4F_errorCode_t)-(ptrdiff_t)code;
 }
 
+LZ4F_errorCode_t LZ4F_encodeError(LZ4F_ErrorEnum code)
+{
+    return LZ4F_encodeError_internal(code);
+}
+
 /* Largest size_t result that is not an error code (just below the encoded error range) */
 static size_t LZ4F_maxValidResult(void)
 {
-    return LZ4F_encodeError(LZ4F_ERROR_maxCode);
+    return LZ4F_encodeError_internal(LZ4F_ERROR_maxCode);
 }
 
 unsigned LZ4F_isError(LZ4F_errorCode_t code)
