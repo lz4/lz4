@@ -854,8 +854,17 @@ typedef enum { LZ4F_LIST_ERRORS(LZ4F_GENERATE_ENUM)
 typedef LZ4F_ErrorEnum LZ4F_errorCodes;   /* < v1.12.0, prefer LZ4F_ErrorEnum */
 #define LZ4F_ERROR_dstMaxSize_tooSmall LZ4F_ERROR_dstCapacity_tooSmall
 
+/*! LZ4F_getErrorCode() :
+ *  Extract the LZ4F_ErrorEnum value from a function result.
+ * @return : LZ4F_OK_NoError if @functionResult is not an error,
+ *           otherwise the corresponding LZ4F_ErrorEnum value. */
 LZ4FLIB_STATIC_API LZ4F_ErrorEnum LZ4F_getErrorCode(size_t functionResult);
-LZ4FLIB_STATIC_API LZ4F_errorCode_t LZ4F_encodeError(LZ4F_ErrorEnum code);   /* v1.12.0+ */
+
+/*! LZ4F_encodeError() : v1.12.0+
+ *  Encode an LZ4F_ErrorEnum value into an LZ4F_errorCode_t return value.
+ * @return : 0 for LZ4F_OK_NoError, otherwise an error code testable with LZ4F_isError().
+ *           Out-of-range values (>= LZ4F_ERROR_maxCode or negative) map to LZ4F_ERROR_GENERIC. */
+LZ4FLIB_STATIC_API LZ4F_errorCode_t LZ4F_encodeError(LZ4F_ErrorEnum code);
 
 /**********************************
  *  Advanced compression operations
