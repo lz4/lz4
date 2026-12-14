@@ -251,8 +251,8 @@ int LZ4HC_countBack(const BYTE* const ip, const BYTE* const match,
 **************************************/
 static void LZ4HC_clearTables (LZ4HC_CCtx_internal* hc4)
 {
+    /* chainTable entries are written by LZ4HC_Insert() before any hashTable entry can reference them */
     MEM_INIT(hc4->hashTable, 0, sizeof(hc4->hashTable));
-    MEM_INIT(hc4->chainTable, 0xFF, sizeof(hc4->chainTable));
 }
 
 static void LZ4HC_init_internal (LZ4HC_CCtx_internal* hc4, const BYTE* start)
@@ -1592,16 +1592,24 @@ LZ4HC_compress_generic_dictCtx (
 {
     const size_t position = (size_t)(ctx->end - ctx->prefixStart) + (ctx->dictLimit - ctx->lowLimit);
     assert(ctx->dictCtx != NULL);
-    if (position >= 64 KB) {
+    if ( (position >= 64 KB)
+      || (!isStateCompatible(ctx, ctx->dictCtx) && (LZ4HC_getCLevelParams(cLevel).strat != lz4mid)) ) {
         ctx->dictCtx = NULL;
         return LZ4HC_compress_generic_noDictCtx(ctx, src, dst, srcSizePtr, dstCapacity, cLevel, limit);
     } else if (position == 0 && *srcSizePtr >= LZ4HC_getCLevelParams(cLevel).dictCopyMin && isStateCompatible(ctx, ctx->dictCtx)) {
         /* parameters and extension belong to the working context, not to the dictionary */
         LZ4_i8 const favorDecSpeed = ctx->favorDecSpeed;
         LZ4_i8 const hasWorkspace = ctx->hasWorkspace;
-        LZ4_memcpy(ctx, ctx->dictCtx, sizeof(LZ4HC_CCtx_internal));
-        LZ4HC_setExternalDict(ctx, (const BYTE *)src);
+        if (LZ4HC_getCLevelParams(cLevel).strat == lz4mid) {
+            /* lz4mid does not use chainTable (128 KB) */
+            const LZ4HC_CCtx_internal* const d = ctx->dictCtx;
+            LZ4_memcpy(ctx->hashTable, d->hashTable, sizeof(ctx->hashTable));
+            LZ4_memcpy(&ctx->end, &d->end, sizeof(*ctx) - offsetof(LZ4HC_CCtx_internal, end));
+        } else {
+            LZ4_memcpy(ctx, ctx->dictCtx, sizeof(LZ4HC_CCtx_internal));
+        }
         ctx->compressionLevel = (short)cLevel;
+        LZ4HC_setExternalDict(ctx, (const BYTE *)src);
         ctx->favorDecSpeed = favorDecSpeed;
         ctx->hasWorkspace = hasWorkspace;
         return LZ4HC_compress_generic_noDictCtx(ctx, src, dst, srcSizePtr, dstCapacity, cLevel, limit);
@@ -1667,8 +1675,10 @@ int LZ4_compress_HC(const char* src, char* dst, int srcSize, int dstCapacity, in
     int cSize;
     DEBUGLOG(5, "LZ4_compress_HC")
 #if defined(LZ4HC_HEAPMODE) && LZ4HC_HEAPMODE==1
-    {   /* extended state : a single allocation, including the temporary buffer of levels >= 10 */
-        LZ4_streamHC_t* const statePtr = LZ4_initStreamHC(ALLOC(LZ4_STREAMHC_EXTSIZE), LZ4_STREAMHC_EXTSIZE);
+    {   /* extended state (with optimal workspace) for levels >= 10 only */
+        size_t const stateSize = (LZ4HC_getCLevelParams(compressionLevel).strat == lz4opt)
+                               ? LZ4_STREAMHC_EXTSIZE : sizeof(LZ4_streamHC_t);
+        LZ4_streamHC_t* const statePtr = LZ4_initStreamHC(ALLOC(stateSize), stateSize);
         if (statePtr==NULL) return 0;
         cSize = LZ4_compress_HC_extStateHC_fastReset(statePtr, src, dst, srcSize, dstCapacity, compressionLevel);
         FREEMEM(statePtr);
@@ -1726,7 +1736,9 @@ LZ4_streamHC_t* LZ4_initStreamHC (void* buffer, size_t size)
     if (!LZ4_isAligned(buffer, LZ4_streamHC_t_alignment())) return NULL;
     /* init */
     { LZ4HC_CCtx_internal* const hcstate = &(LZ4_streamHCPtr->internal_donotuse);
-      MEM_INIT(hcstate, 0, sizeof(*hcstate));
+      /* chainTable entries are written by LZ4HC_Insert() before any hashTable entry can reference them */
+      MEM_INIT(hcstate->hashTable, 0, sizeof(hcstate->hashTable));
+      MEM_INIT(&hcstate->end, 0, sizeof(*hcstate) - offsetof(LZ4HC_CCtx_internal, end));
       hcstate->hasWorkspace = (size >= LZ4_STREAMHC_EXTSIZE); }
     LZ4_setCompressionLevel(LZ4_streamHCPtr, LZ4HC_CLEVEL_DEFAULT);
     return LZ4_streamHCPtr;

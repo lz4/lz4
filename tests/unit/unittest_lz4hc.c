@@ -1241,3 +1241,84 @@ TEST(compress_HC_extendedState)
     ASSERT_EQ(LZ4_compress_HC_continue(s, src, dst, srcSize, capacity), refSize);
     ASSERT(!extEmployed(ext));
 }
+
+/* LZ4_initStreamHC() leaves chainTable uninitialized (every entry is written by LZ4HC_Insert()
+ * before hashTable can reference it), and lz4mid skips copying chainTable on dictCopy :
+ * pre-existing garbage in the state buffer must not affect output at any level,
+ * including cross-strategy dictionary attachment (lz4mid <-> lz4hc). */
+TEST(initStreamHC_uninitChainTable)
+{
+    static const int levels[] = { 2, 3, 9, 10, 12 };
+    size_t const dictSize = 32 KB;
+    int const blockSize = 8 KB;
+    const char* const src = (const char*)UT_sample(dictSize + (size_t)blockSize);
+    const char* const block = src + dictSize;
+    int const capacity = LZ4_compressBound(blockSize);
+    char* const ref = (char*)UT_malloc((size_t)capacity);
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const decoded = (char*)UT_malloc((size_t)blockSize);
+    LZ4_streamHC_t* const zeroState = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const junkState = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const dictZero  = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const dictJunk  = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    size_t l;
+
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        int const level = levels[l];
+        int refSize, cSize;
+        memset(zeroState, 0x00, sizeof(*zeroState));
+        memset(junkState, 0xA5, sizeof(*junkState));
+        refSize = LZ4_compress_HC_extStateHC(zeroState, block, ref, blockSize, capacity, level);
+        cSize   = LZ4_compress_HC_extStateHC(junkState, block, dst, blockSize, capacity, level);
+        ASSERT(refSize > 0);
+        ASSERT_EQ(cSize, refSize);
+        ASSERT_MEMEQ(dst, ref, (size_t)refSize);
+        ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, blockSize), blockSize);
+        ASSERT_MEMEQ(decoded, block, (size_t)blockSize);
+    }
+
+    /* lz4mid attached dictionary (dictCopy skips chainTable) + cross-strategy attach (L2 dict -> L9 stream) */
+    memset(dictZero, 0x00, sizeof(*dictZero));
+    memset(dictJunk, 0xA5, sizeof(*dictJunk));
+    LZ4_initStreamHC(dictZero, sizeof(*dictZero));
+    LZ4_initStreamHC(dictJunk, sizeof(*dictJunk));
+    LZ4_setCompressionLevel(dictZero, 2);
+    LZ4_setCompressionLevel(dictJunk, 2);
+    ASSERT_EQ(LZ4_loadDictHC(dictZero, src, (int)dictSize), (int)dictSize);
+    ASSERT_EQ(LZ4_loadDictHC(dictJunk, src, (int)dictSize), (int)dictSize);
+
+    {   static const int sizes[] = { 1 KB, 8 KB };   /* < dictCopyMin and >= dictCopyMin */
+        size_t si;
+        for (si = 0; si < ARRAY_SIZE(sizes); si++) {
+            int const sz = sizes[si];
+            int refSize, cSize;
+            memset(zeroState, 0x00, sizeof(*zeroState));
+            memset(junkState, 0xA5, sizeof(*junkState));
+            LZ4_initStreamHC(zeroState, sizeof(*zeroState));
+            LZ4_initStreamHC(junkState, sizeof(*junkState));
+            LZ4_resetStreamHC_fast(zeroState, 2);
+            LZ4_resetStreamHC_fast(junkState, 2);
+            LZ4_attach_HC_dictionary(zeroState, dictZero);
+            LZ4_attach_HC_dictionary(junkState, dictJunk);
+            refSize = LZ4_compress_HC_continue(zeroState, block, ref, sz, capacity);
+            cSize   = LZ4_compress_HC_continue(junkState, block, dst, sz, capacity);
+            ASSERT(refSize > 0);
+            ASSERT_EQ(cSize, refSize);
+            ASSERT_MEMEQ(dst, ref, (size_t)refSize);
+            ASSERT_EQ(LZ4_decompress_safe_usingDict(dst, decoded, cSize, sz, src, (int)dictSize), sz);
+            ASSERT_MEMEQ(decoded, block, (size_t)sz);
+        }
+    }
+
+    /* L2 (lz4mid) dict attached to L9 (lz4hc) stream : safely ignored without reading uninitialized chainTable */
+    {   int cSize;
+        memset(junkState, 0xA5, sizeof(*junkState));
+        LZ4_initStreamHC(junkState, sizeof(*junkState));
+        LZ4_resetStreamHC_fast(junkState, 9);
+        LZ4_attach_HC_dictionary(junkState, dictJunk);
+        cSize = LZ4_compress_HC_continue(junkState, block, dst, blockSize, capacity);
+        ASSERT(cSize > 0);
+        ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, blockSize), blockSize);
+        ASSERT_MEMEQ(decoded, block, (size_t)blockSize);
+    }
+}
