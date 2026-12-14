@@ -5,7 +5,15 @@ cli  : decompression keeps an existing output file when the source can't be open
 cli  : `lz4 - file` no longer consumes a line of piped input as the overwrite confirmation, by @immanuwell
 cli  : automatic nb of compression threads (default) leaves more cores to the rest of the system : 1 + 1/4 of them (was 1 + 1/8)
 cli  : `--no-frame-crc` no longer skips block checksums on decompression (`--no-crc` does)
-cli  : like `gzip`, a source which is a symbolic link is refused when writing a file, unless `-f` ; `-r` ignores symbolic links, even with `-f`
+cli  : like `gzip`, a source which is a symbolic link is refused when writing a file, unless `-f` ; `-r` ignores symbolic links and Windows junctions, even with `-f`
+cli  : safer file handling : `-r` accesses files via directory descriptors, output attributes are applied via file descriptor without copying setuid bits
+cli  : various fixes (exit status on many file failures, read/write error reporting, `--list`, `--rm`, `-r` on Windows, redirected `stdin`, benchmark)
+fix  : 32-bit decompression: stricter bounds checks on malformed input
+fix  : 32-bit compression: fix output bounds checks in `lz4` and `lz4hc`
+fix  : `LZ4_saveDictHC()` handles prefixes of 2 GB or more
+fix  : `LZ4_compress_destSize()` rare edge case on truncated matches (since v1.11.0)
+fix  : `LZ4_attach_dictionary()` and `LZ4_attach_HC_dictionary()` replace previous stream history as documented
+fix  : `lz4file` bounds checks and persistent write error reporting
 fix  : in-place decompression: wrong margin since v1.11.0 due to larger stripes: recompile with the enlarged `LZ4_DECOMPRESS_INPLACE_MARGIN()`, reported by @arshsmith1
 fix  : `lz4 -l` started a thread per core at once, and could fail under a limit of processes, notably from standard input (since v1.10.0)
 fix  : multi-threaded `lz4 -d` could discard output decoded before an error, such as data following a frame (since v1.10.0), reported by @akashdeshmukh-git
@@ -23,6 +31,8 @@ api  : `LZ4F_setProgressiveDecoding()` (static) : `LZ4F_decompress()` outputs th
 api  : `LZ4_decompress_incomplete()` (static) : decodes the beginning of a block, before the rest is available
 api  : `LZ4F_decompressOptions_t.skipChecksums` can skip only block checksums, or only the content checksum (`LZ4F_skipChecksums_t`)
 api  : `LZ4F_getFrameInfo()` invoked without input after the end of a frame provides the parameters of this frame
+api  : `LZ4F_decompress()` now requires `LZ4F_resetDecompressionContext()` after an error (returns `LZ4F_ERROR_decompressionState_needsReset`)
+api  : `LZ4F_ErrorEnum` (replaces `LZ4F_errorCodes`, typedef preserved) and `LZ4F_encodeError()` (static)
 api  : promoted to stable : `LZ4F_getBlockSize()`
 build: `LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION` (implied by `LZ4_FREESTANDING`) : functions which would allocate return `NULL` (with a compile-time warning) instead of being removed, `LZ4_USER_MEMORY_FUNCTIONS` can provide an allocator, and `lz4frame.c`, `lz4file.c` no longer call `malloc()`
 build: frame decoder in freestanding mode (`LZ4_FREESTANDING`), for environments such as the Linux kernel (see `lib/README.md`), requested by @paulmenzel
