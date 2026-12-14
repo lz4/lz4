@@ -69,13 +69,8 @@ static void fileFree(void* p, LZ4F_CustomMem cmem)
 }
 
 /* =====   Error Handling   ===== */
-static LZ4F_errorCode_t returnErrorCode(LZ4F_ErrorEnum code)
-{
-    return (LZ4F_errorCode_t)-(ptrdiff_t)code;
-}
-
 #undef RETURN_ERROR
-#define RETURN_ERROR(e) return returnErrorCode(LZ4F_ERROR_ ## e)
+#define RETURN_ERROR(e) return LZ4F_encodeError(LZ4F_ERROR_ ## e)
 
 /* =====    Read API Implementation    ===== */
 
@@ -615,7 +610,7 @@ size_t LZ4F_write(LZ4_writeFile_t* lz4fWrite, const void* buf, size_t size)
     }
 
     if (cSize != 0 && cSize != fwrite(lz4fWrite->dstBuf, 1, cSize, lz4fWrite->fp)) {
-      lz4fWrite->errCode = returnErrorCode(LZ4F_ERROR_io_write);
+      lz4fWrite->errCode = LZ4F_encodeError(LZ4F_ERROR_io_write);
       RETURN_ERROR(io_write);
     }
 
@@ -647,7 +642,7 @@ LZ4F_errorCode_t LZ4F_writeClose(LZ4_writeFile_t* lz4fWrite)
         break;
       }
       if (endSize != fwrite(lz4fWrite->dstBuf, 1, endSize, lz4fWrite->fp)) {
-        ret = returnErrorCode(LZ4F_ERROR_io_write);
+        ret = LZ4F_encodeError(LZ4F_ERROR_io_write);
         break;
       }
     } while (endSize == lz4fWrite->dstBufMaxSize);

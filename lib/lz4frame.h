@@ -855,6 +855,7 @@ typedef LZ4F_ErrorEnum LZ4F_errorCodes;   /* < v1.12.0, prefer LZ4F_ErrorEnum */
 #define LZ4F_ERROR_dstMaxSize_tooSmall LZ4F_ERROR_dstCapacity_tooSmall
 
 LZ4FLIB_STATIC_API LZ4F_ErrorEnum LZ4F_getErrorCode(size_t functionResult);
+LZ4FLIB_STATIC_API LZ4F_errorCode_t LZ4F_encodeError(LZ4F_ErrorEnum code);   /* v1.12.0+ */
 
 /**********************************
  *  Advanced compression operations
