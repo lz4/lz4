@@ -2802,6 +2802,68 @@ TEST(flush_zeroCapacity)
     ASSERT_LZ4F_ERROR(LZ4F_flush(cctx, dst, 0, NULL), LZ4F_ERROR_dstCapacity_tooSmall);
 }
 
+/* zero-size NULL buffers in compression and decompression avoid NULL pointer arithmetic and memcpy(..., NULL, 0) */
+TEST(zeroSizeNullBuffers)
+{
+    const void* const src = UT_fixedSample(64 KB);
+    size_t const smallSize = 64;
+    size_t const capacity = LZ4F_compressFrameBound(smallSize, NULL);
+    char* const frame = (char*)UT_malloc(capacity);
+    char decoded[64];
+    LZ4F_cctx* const cctx = newCctx();
+    LZ4F_dctx* const dctx = newDctx();
+    unsigned workers;
+
+    ASSERT_LZ4F_ERROR(LZ4F_compressFrame(NULL, 0, src, smallSize, NULL), LZ4F_ERROR_dstCapacity_tooSmall);
+    {   size_t const emptySize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, NULL, 0, NULL));
+        assertDecodesTo(frame, emptySize, NULL, 0, src, 0);
+    }
+
+    for (workers = 0; workers <= 2; workers += 2) {
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t pos;
+        prefs.nbWorkers = workers;
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        pos = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+        ASSERT_EQ(LZ4F_OK(LZ4F_compressUpdate(cctx, NULL, 0, src, 32, NULL)), 0);
+        ASSERT_EQ(LZ4F_OK(LZ4F_compressUpdate(cctx, NULL, 0, NULL, 0, NULL)), 0);
+        ASSERT_EQ(LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, NULL, 0, NULL)), 0);
+        ASSERT_EQ(LZ4F_OK(LZ4F_compressUpdate(cctx, NULL, 0, (const char*)src + 32, smallSize - 32, NULL)), 0);
+        pos += LZ4F_OK(LZ4F_compressEnd(cctx, frame + pos, capacity - pos, NULL));
+        assertDecodesTo(frame, pos, NULL, 0, src, smallSize);
+
+        if (workers == 0) {
+            /* decompress with (NULL, 0) dst through header and dstage_getCBlock, then drain */
+            size_t inPos = 0, outPos = 0, hint = 1;
+            LZ4F_resetDecompressionContext(dctx);
+            {   size_t cSize = pos, dSize = 0;
+                hint = LZ4F_OK(LZ4F_decompress(dctx, NULL, &dSize, frame, &cSize, NULL));
+                ASSERT_EQ(dSize, 0);
+                inPos += cSize;
+            }
+            {   size_t cSize = pos - inPos, dSize = 0;
+                hint = LZ4F_OK(LZ4F_decompress(dctx, NULL, &dSize, frame + inPos, &cSize, NULL));
+                ASSERT_EQ(dSize, 0);
+                ASSERT(cSize > 0);
+                inPos += cSize;
+            }
+            while (hint != 0) {
+                size_t cSize = pos - inPos;
+                size_t dSize = sizeof(decoded) - outPos;
+                hint = LZ4F_OK(LZ4F_decompress(dctx, decoded + outPos, &dSize, frame + inPos, &cSize, NULL));
+                inPos += cSize;
+                outPos += dSize;
+            }
+            ASSERT_EQ(inPos, pos);
+            ASSERT_EQ(outPos, smallSize);
+            ASSERT_MEMEQ(decoded, src, smallSize);
+    }   }
+
+    /* emitting a full block into (NULL, 0) fails cleanly */
+    LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, NULL));
+    ASSERT_LZ4F_ERROR(LZ4F_compressUpdate(cctx, NULL, 0, src, 64 KB, NULL), LZ4F_ERROR_dstCapacity_tooSmall);
+}
+
 /* an update first emits output left pending by an incomplete flush, entirely : with too little capacity, it fails,
  * and an end in progress no longer accepts input */
 TEST(compressUpdate_afterIncompleteFlush)
