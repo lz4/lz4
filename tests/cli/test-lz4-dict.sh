@@ -58,3 +58,5 @@ if [ "$(uname)" = Linux ]; then
         grep -q "Dictionary error" $FPREFIX-read-error
     done
 fi
+# dictionary from stdin with stdin input must not fclose(stdin) twice
+< $FPREFIX lz4 -D stdin -c | lz4 -d -D $FPREFIX | diff - $FPREFIX-sample-0

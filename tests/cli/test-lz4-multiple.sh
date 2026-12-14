@@ -62,4 +62,10 @@ for mode in -m -lm -dm; do
     rc=0; lz4 -qq $mode -c $notHere256 > /dev/null || rc=$?
     test $rc -eq 1
 done
+# repeated stdin operands must not fclose(stdin) and reuse a closed FILE*
+lz4 -m -c - - < ${FPREFIX}1-orig > $FPREFIX-stdin-twice.lz4
+lz4 -d -c $FPREFIX-stdin-twice.lz4 | cmp - ${FPREFIX}1-orig
+lz4 -d -m -c - - < $FPREFIX-stdin-twice.lz4 | cmp - ${FPREFIX}1-orig
+lz4 -tm - - < $FPREFIX-stdin-twice.lz4
+lz4 -l -m -c - - < ${FPREFIX}1-orig | lz4 -d -c | cmp - ${FPREFIX}1-orig
 true
