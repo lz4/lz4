@@ -3068,9 +3068,9 @@ size_t LZ4F_headerSize(const void* src, size_t srcSize)
  *  note 1 : in case of error, dctx is not modified. Decoding operations can resume from where they stopped.
  *  note 2 : frame parameters are *copied into* an already allocated LZ4F_frameInfo_t structure.
  */
-LZ4F_errorCode_t LZ4F_getFrameInfo(LZ4F_dctx* dctx,
-                                   LZ4F_frameInfo_t* frameInfoPtr,
-                             const void* srcBuffer, size_t* srcSizePtr)
+size_t LZ4F_getFrameInfo(LZ4F_dctx* dctx,
+                         LZ4F_frameInfo_t* frameInfoPtr,
+                   const void* srcBuffer, size_t* srcSizePtr)
 {
     assert(dctx != NULL);
     RETURN_ERROR_IF(frameInfoPtr == NULL, parameter_null);
