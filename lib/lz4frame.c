@@ -1076,7 +1076,7 @@ static size_t LZ4F_compressBegin_internal(LZ4F_cctx* cctx,
 
     {   size_t const requiredBuffSize = mtFrame ? 0 :   /* jobs employ their own buffers */
                 preferencesPtr->autoFlush ?
-                ((cctx->prefs.frameInfo.blockMode == LZ4F_blockLinked) ? 128 KB : 0) :  /* history, then inputs < 64 KB (see LZ4F_st_update()) */
+                ((cctx->prefs.frameInfo.blockMode == LZ4F_blockLinked) ? 128 KB : 0) :  /* history, then inputs <= 64 KB (see LZ4F_st_update()) */
                 cctx->maxBlockSize + ((cctx->prefs.frameInfo.blockMode == LZ4F_blockLinked) ? 128 KB : 0);
 
         if (cctx->tmpBuffCapacity < requiredBuffSize) {
@@ -2551,14 +2551,13 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
     /* compress full blocks; with autoFlush, remaining input (< blockSize) is compressed too */
     {   size_t const remaining = (size_t)(srcEnd - srcPtr);
         size_t const toCompress = cctxPtr->prefs.autoFlush ? remaining : remaining - (remaining % blockSize);
-        /* autoFlush, linked blocks, unstable input smaller than the history window (64 KB) :
-         * compressed from @srcBuffer, it would become the only history of next blocks.
-         * It's compressed from tmpBuff instead, right after the history, which remains whole. */
-        int const viaTmp = cctxPtr->prefs.autoFlush
-                        && (cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked)
+        /* linked blocks, unstable input <= 64 KB :
+         * compressing from tmpBuff right after the saved history avoids extDict mode
+         * (same copy cost as LZ4F_localSaveDict()) and, with autoFlush, keeps the 64 KB window whole. */
+        int const viaTmp = (cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked)
                         && !compressOptionsPtr->stableSrc
                         && (blockCompression == LZ4B_COMPRESSED)
-                        && (toCompress > 0) && (toCompress < 64 KB);
+                        && (toCompress > 0) && (toCompress <= 64 KB);
         if (viaTmp) {
             if (cctxPtr->tmpIn + toCompress > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity)
                 LZ4F_localSaveDict(cctxPtr);   /* tmpBuff >= 128 KB : room after the history */

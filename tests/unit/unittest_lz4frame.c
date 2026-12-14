@@ -3126,39 +3126,56 @@ TEST(compressUpdate_uncompressedValues)
 }
 
 /* linked blocks, with an input buffer reused between invocations (LZ4F_srcUnstable) :
- * the history needed by next blocks is saved within cctx, so that they compress as well as from the input in place
- * (as dictionary instead of prefix : a few bytes of difference) */
+ * updates <= 64 KB are compressed from cctx's tmpBuff right after the saved history (prefix mode),
+ * producing the exact same output as input in place, regardless of autoFlush or prior cctx reuse. */
 TEST(compressUpdate_reusedInputBuffer)
 {
-    static const int levels[] = { 1, 9 };
+    static const int levels[] = { 1, 2, 9 };
     size_t const blockSize = 64 KB;
     size_t const srcSize = 8 * blockSize;
-    const char* const src = (const char*)UT_fixedSample(srcSize);   /* ratio check */
+    const char* const src = (const char*)UT_fixedSample(srcSize);
     char* const buffer = (char*)UT_malloc(blockSize);
     LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;   /* linked blocks */
     size_t capacity;
+    char* ref;
     char* dst;
     size_t li;
+    unsigned af, reused;
     prefs.frameInfo.blockSizeID = LZ4F_max64KB;
     capacity = LZ4F_compressFrameBound(srcSize, &prefs);
+    ref = (char*)UT_malloc(capacity);
     dst = (char*)UT_malloc(capacity);
     for (li = 0; li < ARRAY_SIZE(levels); li++) {
-        LZ4F_cctx* const cctx = newCctx();
-        size_t inPlaceSize, pos, consumed;
         prefs.compressionLevel = levels[li];
-        inPlaceSize = LZ4F_OK(streamFrame(cctx, dst, capacity, src, srcSize, NULL, 0, NULL, &prefs));
-
-        pos = LZ4F_OK(LZ4F_compressBegin(cctx, dst, capacity, &prefs));
-        for (consumed = 0; consumed < srcSize; consumed += blockSize) {   /* full blocks, compressed from @buffer */
-            memcpy(buffer, src + consumed, blockSize);
-            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, dst + pos, capacity - pos, buffer, blockSize, NULL));
+        for (af = 0; af <= 1; af++) {
+            size_t inPlaceSize;
+            prefs.autoFlush = af;
+            {   LZ4F_cctx* const refCtx = newCctx();
+                inPlaceSize = LZ4F_OK(streamFrame(refCtx, ref, capacity, src, srcSize, NULL, 0, NULL, &prefs));
+                UT_release(refCtx);
+            }
+            for (reused = 0; reused <= 1; reused++) {
+                LZ4F_cctx* const cctx = newCctx();
+                size_t pos, consumed;
+                if (reused) {   /* grow tmpBuff with a larger block size first */
+                    LZ4F_preferences_t big = LZ4F_INIT_PREFERENCES;
+                    big.frameInfo.blockSizeID = LZ4F_max4MB;
+                    big.frameInfo.blockMode = LZ4F_blockLinked;
+                    LZ4F_OK(streamFrame(cctx, dst, capacity, src, blockSize, NULL, 0, NULL, &big));
+                }
+                pos = LZ4F_OK(LZ4F_compressBegin(cctx, dst, capacity, &prefs));
+                for (consumed = 0; consumed < srcSize; consumed += blockSize) {
+                    memcpy(buffer, src + consumed, blockSize);
+                    pos += LZ4F_OK(LZ4F_compressUpdate(cctx, dst + pos, capacity - pos, buffer, blockSize, NULL));
+                    memset(buffer, 0, blockSize);
+                }
+                pos += LZ4F_OK(LZ4F_compressEnd(cctx, dst + pos, capacity - pos, NULL));
+                assertDecodesTo(dst, pos, NULL, 0, src, srcSize);
+                ASSERT_EQ(pos, inPlaceSize);
+                ASSERT_MEMEQ(dst, ref, inPlaceSize);
+                UT_release(cctx);
+            }
         }
-        memset(buffer, 0, blockSize);
-        pos += LZ4F_OK(LZ4F_compressEnd(cctx, dst + pos, capacity - pos, NULL));
-        assertDecodesTo(dst, pos, NULL, 0, src, srcSize);
-        ASSERT_MSG(pos <= inPlaceSize + inPlaceSize / 100, "level %i : %u bytes, %u bytes with input in place : history lost",
-                   levels[li], (unsigned)pos, (unsigned)inPlaceSize);
-        UT_release(cctx);
     }
 }
 
@@ -3186,14 +3203,13 @@ static size_t autoFlushFrame(LZ4F_cctx* cctx, char* dst, size_t capacity, const 
 }
 
 /* autoFlush, linked blocks, input buffer reused by each update :
- * history remains whole (64 KB) with updates smaller than the history window.
- * (larger updates are compressed from the buffer, in external dictionary mode,
- * whose ratio differs slightly from input in place : see compressUpdate_reusedInputBuffer).
+ * history remains whole (64 KB) with updates up to the history window (<= 64 KB).
+ * (larger updates are compressed from the buffer, in external dictionary mode).
  * Fixed content : the ratio doesn't depend on the seed */
 TEST(compressUpdate_autoFlushReusedBuffer)
 {
-    static const int levels[] = { 1, 9 };
-    static const size_t updateSizes[] = { 1 KB, 10 KB, 64 KB - 1 };
+    static const int levels[] = { 1, 2, 9 };
+    static const size_t updateSizes[] = { 1 KB, 10 KB, 64 KB - 1, 64 KB };
     size_t const period = 50 KB;   /* noise repeated, with a modified byte every 1000 :
                                     * matches are within previous updates, at distance @period */
     size_t const srcSize = 8 * period;
