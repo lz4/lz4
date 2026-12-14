@@ -2839,11 +2839,13 @@ TEST(zeroSizeNullBuffers)
             {   size_t cSize = pos, dSize = 0;
                 hint = LZ4F_OK(LZ4F_decompress(dctx, NULL, &dSize, frame, &cSize, NULL));
                 ASSERT_EQ(dSize, 0);
+                ASSERT(hint > 0);
                 inPos += cSize;
             }
             {   size_t cSize = pos - inPos, dSize = 0;
                 hint = LZ4F_OK(LZ4F_decompress(dctx, NULL, &dSize, frame + inPos, &cSize, NULL));
                 ASSERT_EQ(dSize, 0);
+                ASSERT(hint > 0);
                 ASSERT(cSize > 0);
                 inPos += cSize;
             }
