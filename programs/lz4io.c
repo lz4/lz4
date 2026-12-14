@@ -1540,6 +1540,8 @@ typedef struct {
     size_t released;    /* memory-mapped input released (memory hint) */
 #if LZ4IO_MMAP_SUPPORT
     struct sigaction prevBusAction;   /* restored once unmapped */
+    char mmapErrorMsg[512];           /* owned by this input; handler-safe */
+    size_t mmapErrorMsgSize;
 #endif
 } LZ4IO_cInput_t;
 
@@ -1548,8 +1550,13 @@ typedef struct {
  * in the thread accessing it (main thread, or liblz4 worker thread) :
  * it's reported as an error, instead of a crash. */
 #  define LZ4IO_MMAP_ERROR 53
-static char g_mmapErrorMsg[512];
-static size_t g_mmapErrorMsgSize = 0;
+/* Message for the currently-mapped input. Written by the main thread in
+ * LZ4IO_mapInput() before the mapping is installed, read by the SIGBUS
+ * handler in whichever thread faults. The active-input pointer is only
+ * ever swapped atomically (__sync builtins, which the GNUC-only handler
+ * path already relies on), and the message belongs to the input it
+ * describes, so the handler never races a concurrent message rewrite. */
+static void* volatile g_activeMmapInput = NULL;
 
 static volatile sig_atomic_t g_mmapFault = 0;
 
@@ -1567,13 +1574,19 @@ static int LZ4IO_firstMmapFault(void)
 
 static void LZ4IO_mmapFaultHandler(int sig)
 {
+    LZ4IO_cInput_t* in;
     /* async-signal-safe functions only */
     (void)sig;
     if (!LZ4IO_firstMmapFault()) {
         for (;;) pause();   /* the first faulting thread terminates the process */
     }
-    if (g_mmapErrorMsgSize) {
-        ssize_t const r = write(STDERR_FILENO, g_mmapErrorMsg, g_mmapErrorMsgSize);
+    __sync_synchronize();   /* acquire: see the message filled before the pointer was published */
+    in = (LZ4IO_cInput_t*)g_activeMmapInput;
+    /* the active pointer never points to freed memory: the same thread
+     * that clears it also waits for the workers to have stopped, and
+     * the faulting thread only runs while the mapping is alive */
+    if (in != NULL && in->mmapErrorMsgSize) {
+        ssize_t const r = write(STDERR_FILENO, in->mmapErrorMsg, in->mmapErrorMsgSize);
         (void)r;
     }
     _exit(LZ4IO_MMAP_ERROR);
@@ -1592,11 +1605,13 @@ static void LZ4IO_mapInput(LZ4IO_cInput_t* in, const char* srcFileName)
     if ((unsigned long long)st.st_size > (size_t)-1) return;
 
     /* message prepared beforehand : the handler can't format it */
-    {   int const n = snprintf(g_mmapErrorMsg, sizeof(g_mmapErrorMsg),
+    {   int const n = snprintf(in->mmapErrorMsg, sizeof(in->mmapErrorMsg),
                         "Error %i : %s : file truncated or unreadable during compression (memory-mapped) ; retry with --no-mmap \n",
                         LZ4IO_MMAP_ERROR, srcFileName);
-        g_mmapErrorMsgSize = ((g_displayLevel >= 1) && (n > 0)) ? MIN((size_t)n, sizeof(g_mmapErrorMsg) - 1) : 0;
+        in->mmapErrorMsgSize = ((g_displayLevel >= 1) && (n > 0)) ? MIN((size_t)n, sizeof(in->mmapErrorMsg) - 1) : 0;
+        __sync_synchronize();   /* release: message fields visible before the mapping goes live */
     }
+    g_activeMmapInput = in;   /* atomic store (pointer-sized write) */
     memset(&busAction, 0, sizeof(busAction));
     busAction.sa_handler = LZ4IO_mmapFaultHandler;
     sigemptyset(&busAction.sa_mask);
@@ -1621,7 +1636,7 @@ static void LZ4IO_unmapInput(LZ4IO_cInput_t* in)
 {
 #if LZ4IO_MMAP_SUPPORT
     if (in->map) {
-        munmap(in->map, in->mapSize);
+        g_activeMmapInput = NULL;   /* clear before unmapping */
         (void)sigaction(SIGBUS, &in->prevBusAction, NULL);
     }
 #endif
