@@ -1093,6 +1093,52 @@ static void ao_free(void* p)
     free(b);
 }
 
+/* A large search step must be checked before advancing the input pointer.
+ * Small and large inputs exercise byU16 and byPtr ; streaming uses byU32. */
+TEST(compress_srcNearAddressSpaceEnd)
+{
+    enum { highInputSize = 96 KB };
+    int const sizes[] = { 4 KB, highInputSize };
+    int const accelerations[] = { LZ4_ACCELERATION_MAX - 1, LZ4_ACCELERATION_MAX, INT_MAX };
+    char* mapping;
+    char* compressed;
+    char* decoded;
+    LZ4_stream_t* stream;
+    unsigned s, a, api;
+    mapping = (char*)UT_allocNearAddressSpaceEnd(highInputSize);
+    if (mapping == NULL) return;
+    memcpy(mapping, UT_noMatch(highInputSize), highInputSize);
+    compressed = (char*)UT_malloc(LZ4_COMPRESSBOUND(highInputSize));
+    decoded = (char*)UT_malloc(highInputSize);
+    stream = newStream();
+
+    for (s = 0; s < ARRAY_SIZE(sizes); ++s) {
+        int const srcSize = sizes[s];
+        const char* const src = mapping + highInputSize - srcSize;
+        int const capacity = LZ4_COMPRESSBOUND(srcSize);
+        for (a = 0; a < ARRAY_SIZE(accelerations); ++a) {
+            int const acceleration = accelerations[a];
+            for (api = 0; api < 4; ++api) {
+                int consumed = srcSize;
+                int cSize;
+                ASSERT(LZ4_initStream(stream, sizeof(*stream)) != NULL);
+                if (api == 0)
+                    cSize = LZ4_compress_fast(src, compressed, srcSize, capacity, acceleration);
+                else if (api == 1)
+                    cSize = LZ4_compress_fast_extState_fastReset(stream, src, compressed, srcSize, capacity, acceleration);
+                else if (api == 2)
+                    cSize = LZ4_compress_fast_continue(stream, src, compressed, srcSize, capacity, acceleration);
+                else
+                    cSize = LZ4_compress_destSize_extState(stream, src, compressed, &consumed, 64, acceleration);
+                ASSERT(cSize > 0 && cSize <= (api == 3 ? 64 : capacity));
+                ASSERT(consumed > 0 && consumed <= srcSize);
+                ASSERT_EQ(LZ4_decompress_safe(compressed, decoded, cSize, consumed), consumed);
+                ASSERT_MEMEQ(decoded, src, (size_t)consumed);
+            }
+        }
+    }
+}
+
 /* The length extension fits, but adding MINMATCH changes the end address.
  * Exercise both decoding loops, with and without an external dictionary. */
 TEST(decompress_safe_matchLengthEnd)
