@@ -543,6 +543,11 @@ static FILE* LZ4IO_openSrcFile(const UTIL_dir_t* dir, const char* srcFileName, i
     return f;
 }
 
+static void LZ4IO_closeSrcFile(FILE* f)
+{
+    if (f != NULL && f != stdin) fclose(f);
+}
+
 /* @return : 1 if @dstFileName designates the file @srcFileName (same name, link, ...) :
  *           opening it for writing would truncate the source before it is read */
 static int LZ4IO_isSameFile(const UTIL_dir_t* dir, const char* srcFileName, const char* dstFileName)
@@ -1095,8 +1100,8 @@ LZ4IO_finishFile(FILE* srcFile, const LZ4IO_srcState_t* srcState,
     /* before closing : once closed, the output name could designate another file (ex: replaced by a link) */
     if (copyStat && !writeError) UTIL_setFDStat(UTIL_fileno(dstFile), dstFileName, &srcState->st);
 #endif
-    if (!dstShared && fclose(dstFile)) writeError = 1;
-    fclose(srcFile);
+    if (!dstShared && dstFile != stdout && fclose(dstFile)) writeError = 1;
+    LZ4IO_closeSrcFile(srcFile);
     if (!success) return;   /* source kept */
     if (writeError) END_PROCESS(49, "Write error : cannot write %s", dstFileName);
 
@@ -1154,7 +1159,7 @@ static int LZ4IO_compressLegacy_internal(unsigned long long* readSize,
     foutput = LZ4IO_openDstFile(dir, output_filename, prefs, input_filename);
     if (foutput == NULL) {
         /* write file error : recoverable */
-        fclose(finput);
+        LZ4IO_closeSrcFile(finput);
         clResult = 1;
         goto _cfl_clean;
     }
@@ -1376,7 +1381,7 @@ static void* LZ4IO_createDict(size_t* dictSize, const char* dictFilename)
         memcpy(dictBuf + circularBufSize - dictStart, circularBuf, dictLen - (circularBufSize - dictStart));
     }
 
-    fclose(dictFile);
+    LZ4IO_closeSrcFile(dictFile);
     free(circularBuf);
 
     return dictBuf;
@@ -1814,7 +1819,7 @@ LZ4IO_compressFilename_extRess(unsigned long long* inStreamSize,
     if (srcFile == NULL) return 1;
     srcState = LZ4IO_getSrcState(srcFile);
     dstFile = LZ4IO_openDstFile(dir, dstFileName, io_prefs, srcFileName);
-    if (dstFile == NULL) { fclose(srcFile); return 1; }
+    if (dstFile == NULL) { LZ4IO_closeSrcFile(srcFile); return 1; }
 
     /* Input : memory-mapped when possible (frames cut into jobs only, so that output doesn't depend on it) */
     memset(&input, 0, sizeof(input));
@@ -1858,7 +1863,7 @@ LZ4IO_compressFilename_extRess(unsigned long long* inStreamSize,
                         prefs.frameInfo.contentChecksumFlag == LZ4F_contentChecksumEnabled, frameTail + 4);
         LZ4IO_unmapInput(&input);
         if (inconsistent) {   /* inconsistent output is removed */
-            fclose(srcFile);
+            LZ4IO_closeSrcFile(srcFile);
             if (!LZ4IO_isStdout(dstFileName)) fclose(dstFile);
             if (!LZ4IO_isStdout(dstFileName) && !LZ4IO_isDevNull(dstFileName)) (void)UTIL_removeAt(dir, dstFileName);
             END_PROCESS(54, "%s : file modified during compression (memory-mapped) : output removed ; see --no-mmap", srcFileName);
@@ -3109,7 +3114,7 @@ LZ4IO_decompressSrcFile(unsigned long long* outGenSize,
         foutput = ress->dstFile;   /* shared destination (stdout, /dev/null) : already open */
     } else {
         foutput = LZ4IO_openDstFile(dir, output_filename, prefs, input_filename);
-        if (foutput==NULL) { fclose(finput); return 1; }
+        if (foutput==NULL) { LZ4IO_closeSrcFile(finput); return 1; }
         LZ4IO_setSparseMode(foutput, prefs);
     }
     assert(foutput != NULL);
@@ -3185,10 +3190,9 @@ int LZ4IO_decompressMultipleFilenames(
     for (i=0; i<ifntSize; i++) {
         unsigned long long processed = 0;
         size_t const ifnSize = strlen(inFileNamesTable[i]);
-        const char* const suffixPtr = inFileNamesTable[i] + ifnSize - suffixSize;
         int const dstShared = LZ4IO_isStdout(suffix) || LZ4IO_isDevNull(suffix);
         if (!dstShared) {
-            if (ifnSize <= suffixSize  || !UTIL_sameString(suffixPtr, suffix) ) {
+            if (ifnSize <= suffixSize || !UTIL_sameString(inFileNamesTable[i] + ifnSize - suffixSize, suffix)) {
                 DISPLAYLEVEL(1, "File extension doesn't match expected LZ4_EXTENSION (%4s); will not process file: %s\n", suffix, inFileNamesTable[i]);
                 skippedFiles++;
                 continue;
@@ -3520,7 +3524,7 @@ LZ4IO_getCompressedFileInfo(LZ4IO_cFileInfo_t* cfinfo, const char* input_filenam
         cfinfo->frameSummary = frameInfo;
         cfinfo->frameCount++;
     }  /* while (!feof(finput)) */
-    fclose(finput);
+    LZ4IO_closeSrcFile(finput);
     return result;
 }
 
