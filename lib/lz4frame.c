@@ -632,13 +632,16 @@ size_t LZ4F_compressFrame_usingCDict(LZ4F_cctx* cctx,
                                const LZ4F_CDict* cdict,
                                const LZ4F_preferences_t* preferencesPtr)
 {
+    BYTE emptyDst = 0;
     LZ4F_preferences_t prefs;
     LZ4F_compressOptions_t options;
-    BYTE* const dstStart = (BYTE*) dstBuffer;
+    BYTE* const dstStart = dstBuffer ? (BYTE*)dstBuffer : &emptyDst;
     BYTE* dstPtr = dstStart;
-    BYTE* const dstEnd = dstStart + dstCapacity;
+    BYTE* dstEnd;
 
     DEBUGLOG(4, "LZ4F_compressFrame_usingCDict (srcSize=%u)", (unsigned)srcSize);
+    assert(dstBuffer != NULL || dstCapacity == 0);
+    dstEnd = dstStart + dstCapacity;
     if (preferencesPtr!=NULL)
         prefs = *preferencesPtr;
     else
@@ -2373,10 +2376,11 @@ static size_t LZ4F_mt_update(LZ4F_cctx_t* cctx,
                        const LZ4F_compressOptions_t* cOptPtr,
                              LZ4F_BlockCompressMode_e mode)
 {
+    static const BYTE emptySrc = 0;
     LZ4F_mtCtx_t* const mt = cctx->mt;
-    const BYTE* const istart = (const BYTE*)srcBuffer;
+    const BYTE* const istart = srcBuffer ? (const BYTE*)srcBuffer : &emptySrc;
     const BYTE* ip = istart;
-    const BYTE* const iend = srcSize ? istart + srcSize : istart;
+    const BYTE* iend;
     BYTE* const dst = (BYTE*)dstBuffer;
     size_t pos = 0;
     int const linked = (cctx->prefs.frameInfo.blockMode == LZ4F_blockLinked);
@@ -2386,6 +2390,9 @@ static size_t LZ4F_mt_update(LZ4F_cctx_t* cctx,
     size_t const prevRun = (stableUntilFlush && srcSize && (istart == mt->stableEnd)) ? mt->stableRun : 0;
 
     DEBUGLOG(4, "LZ4F_mt_update (srcSize=%u, mode=%u)", (unsigned)srcSize, (unsigned)mode);
+    assert(srcBuffer != NULL || srcSize == 0);
+    assert(dst != NULL || dstCapacity == 0);
+    iend = istart + srcSize;
     RETURN_ERROR_IF(cctx->cStage != 1, compressionState_uninitialized);
     assert(cctx->pendingSize == 0);   /* multi-threaded mode : pending output is within jobs */
     cctx->flushStage = 0;   /* an incomplete LZ4F_flush() ends here : remaining jobs are emitted as usual */
@@ -2476,16 +2483,22 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
                      const LZ4F_compressOptions_t* compressOptionsPtr,
                      LZ4F_BlockCompressMode_e blockCompression)
   {
+    static const BYTE emptySrc = 0;
+    BYTE emptyDst = 0;
     size_t const blockSize = cctxPtr->maxBlockSize;
-    const BYTE* srcPtr = (const BYTE*)srcBuffer;
-    const BYTE* const srcEnd = srcSize ? (assert(srcPtr!=NULL), srcPtr + srcSize) : srcPtr;
-    BYTE* const dstStart = (BYTE*)dstBuffer;
-    BYTE* const dstEnd = dstStart + dstCapacity;
+    const BYTE* srcPtr = srcBuffer ? (const BYTE*)srcBuffer : &emptySrc;
+    const BYTE* srcEnd;
+    BYTE* const dstStart = dstBuffer ? (BYTE*)dstBuffer : &emptyDst;
+    BYTE* dstEnd;
     BYTE* dstPtr = dstStart;
     LZ4F_lastBlockStatus lastBlockCompressed = notDone;
     compressFunc_t const compress = LZ4F_selectCompression(cctxPtr->prefs.frameInfo.blockMode, cctxPtr->prefs.compressionLevel, blockCompression);
     size_t bytesWritten;
     DEBUGLOG(4, "LZ4F_compressUpdate (srcSize=%zu)", srcSize);
+    assert(srcBuffer != NULL || srcSize == 0);
+    assert(dstBuffer != NULL || dstCapacity == 0);
+    srcEnd = srcPtr + srcSize;
+    dstEnd = dstStart + dstCapacity;
 
     RETURN_ERROR_IF(cctxPtr->cStage != 1, compressionState_uninitialized);   /* state must be initialized and waiting for next block */
 
@@ -2513,14 +2526,14 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
         assert(blockSize > cctxPtr->tmpInSize);
         if (sizeToCopy > srcSize) {
             /* add src to tmpIn buffer */
-            LZ4_memcpy(cctxPtr->tmpIn + cctxPtr->tmpInSize, srcBuffer, srcSize);
+            LZ4_memcpy(cctxPtr->tmpIn + cctxPtr->tmpInSize, srcPtr, srcSize);
             srcPtr = srcEnd;
             cctxPtr->tmpInSize += srcSize;
             /* still needs some CRC */
         } else {
             /* complete tmpIn block and then compress it */
             lastBlockCompressed = fromTmpBuffer;
-            LZ4_memcpy(cctxPtr->tmpIn + cctxPtr->tmpInSize, srcBuffer, sizeToCopy);
+            LZ4_memcpy(cctxPtr->tmpIn + cctxPtr->tmpInSize, srcPtr, sizeToCopy);
             srcPtr += sizeToCopy;
 
             bytesWritten = LZ4F_makeBlock(dstPtr, (size_t)(dstEnd - dstPtr),
@@ -3659,7 +3672,8 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 }   }
 
                 /* decode directly into destination buffer if there is enough room */
-                if ( ((size_t)(dstEnd-dstPtr) >= dctx->maxBlockSize - dctx->blockDecoded)
+                if ( (dstPtr != NULL)
+                  && ((size_t)(dstEnd-dstPtr) >= dctx->maxBlockSize - dctx->blockDecoded)
                      /* unless the dictionary is stored in tmpOut:
                       * in which case it's faster to decode within tmpOut
                       * to benefit from prefix speedup (but the rest of a block decoded progressively would be copied) */
