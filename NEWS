@@ -8,7 +8,7 @@ cli  : `--no-frame-crc` no longer skips block checksums on decompression (`--no-
 cli  : like `gzip`, a source which is a symbolic link is refused when writing a file, unless `-f` ; `-r` ignores symbolic links and Windows junctions, even with `-f`
 cli  : safer file handling : `-r` accesses files via directory descriptors, output attributes are applied via file descriptor without copying setuid bits
 cli  : various fixes (exit status on many file failures, read/write error reporting, `--list`, `--rm`, `-r` on Windows, redirected `stdin`, benchmark)
-fix  : 32-bit decompression: stricter bounds checks on malformed input
+fix  : decompression: improved bounds checks on malformed input
 fix  : 32-bit compression: improved bounds checks in `lz4` and `lz4hc`
 fix  : `LZ4_saveDictHC()` handles prefixes of 2 GB or more
 fix  : `LZ4_compress_destSize()` rare edge case on truncated matches (since v1.11.0)

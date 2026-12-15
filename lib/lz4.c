@@ -148,6 +148,13 @@
 #  endif
 #endif
 
+/* Rare fallbacks should not influence the placement of hot functions. */
+#if defined(__GNUC__) || defined(__clang__)
+#  define LZ4_COLD __attribute__((cold))
+#else
+#  define LZ4_COLD
+#endif
+
 /* LZ4_SEPARATE_FUNCTION : not inlined, and compiled as if called from elsewhere :
  * interprocedural optimizations don't change its code (calling convention, arguments).
  * `used` would keep it even when its public caller is discarded : not with a custom LZ4LIB_VISIBILITY,
@@ -2304,6 +2311,15 @@ read_variable_length(const BYTE** ipPtr, const BYTE* ilimit)
     return length;
 }
 
+/* Exact counterpart of p + length > end - margin. Both p and end are within
+ * the buffer; subtracting the margin from a very low end address could wrap. */
+LZ4_FORCE_INLINE int
+LZ4_exceedsWithMargin(const BYTE* p, size_t length, const BYTE* end, size_t margin)
+{
+    size_t const remaining = (size_t)(end-p);
+    return remaining < margin || length > remaining-margin;
+}
+
 /* LZ4_copyMatchExact() :
  * copy a match of length bytes from match to op (match < op, overlap allowed),
  * writing nothing beyond op+length. Invalid offset 0 (match == op) produces 0 bytes.
@@ -2737,10 +2753,128 @@ LZ4_decompress_generic(
 }
 
 
+/* Rare low-address buffers : the virtual start of an external match, or an
+ * end pointer minus a copy margin, can be below address zero. Validate integer
+ * distances instead, without changing the ordinary decoder's match loops. */
+LZ4_FORCE_NOINLINE LZ4_COLD int
+LZ4_decompress_exact(const char* src, char* dst, int srcSize, int outputSize,
+                 earlyEnd_directive partialDecoding, dict_directive dict,
+                 const BYTE* lowPrefix, const BYTE* dictStart, size_t dictSize,
+                 inputEnd_directive incompleteInput, const char** srcEndPtr)
+{
+    const BYTE* ip = (const BYTE*)src;
+    const BYTE* iend;
+    BYTE* op = (BYTE*)dst;
+    BYTE* oend;
+    const BYTE* dictEnd;
+    const BYTE* seqIp = ip;
+    BYTE* seqOp = op;
+    if (src == NULL || srcSize < 0 || outputSize < 0) return -1;
+    iend = ip + srcSize;
+    oend = op + outputSize;
+    dictEnd = dictStart == NULL ? NULL : dictStart + dictSize;
+    if (outputSize == 0) {
+        if (partialDecoding) return 0;
+        if (srcSize == 1 && (*ip >> ML_BITS) == 0) return 0;
+        return srcSize > 1 ? -2 : -1;
+    }
+    if (srcSize == 0) return -1;
+
+    while (1) {
+        unsigned token;
+        size_t ll, ml, offset, prefixSize;
+        seqIp = ip; seqOp = op;
+        if (ip == iend) goto _output_error;
+        token = *ip++;
+        ll = token >> ML_BITS;
+        if (ll == RUN_MASK) {
+            const BYTE* const limit = (size_t)(iend-ip) < RUN_MASK ? ip : iend-RUN_MASK;
+            size_t const addl = read_variable_length(&ip, limit);
+            if (addl == rvl_error) goto _output_error;
+            ll += addl;
+        }
+        if (LZ4_exceedsWithMargin(op, ll, oend, MFLIMIT)
+         || LZ4_exceedsWithMargin(ip, ll, iend, 2+1+LASTLITERALS)) {
+            if (incompleteInput) goto _incomplete;
+            if (partialDecoding) {
+                ll = MIN(ll, (size_t)(iend-ip));
+                ll = MIN(ll, (size_t)(oend-op));
+            } else if (ll != (size_t)(iend-ip) || ll > (size_t)(oend-op)) {
+                if (ll <= (size_t)(iend-ip) && LZ4_exceedsWithMargin(op, ll, oend, MFLIMIT))
+                    goto _dst_too_small;
+                goto _output_error;
+            }
+            LZ4_memmove(op, ip, ll);
+            ip += ll; op += ll;
+            if (!partialDecoding || op == oend || (size_t)(iend-ip) <= 2) break;
+        } else {
+            LZ4_memmove(op, ip, ll);
+            ip += ll; op += ll;
+        }
+        offset = LZ4_readLE16(ip); ip += 2;
+        ml = token & ML_MASK;
+        if (ml == ML_MASK) {
+            const BYTE* const limit = (size_t)(iend-ip) < 1+LASTLITERALS ? ip : iend-(1+LASTLITERALS);
+            size_t const addl = read_variable_length(&ip, limit);
+            if (addl == rvl_error) goto _output_error;
+            ml += addl;
+        }
+        ml += MINMATCH;
+
+        /* Validate the distance before forming any match pointer. */
+        prefixSize = (size_t)(op-lowPrefix);
+        if (offset > prefixSize && (dict != usingExtDict || offset-prefixSize > dictSize))
+            goto _offset_error;
+        if (LZ4_exceedsWithMargin(op, ml, oend, LASTLITERALS)) {
+            if (partialDecoding) ml = MIN(ml, (size_t)(oend-op));
+            else goto _dst_too_small;
+        }
+        if (offset > prefixSize) {
+            size_t const inDict = offset-prefixSize;
+            size_t const copySize = MIN(ml, inDict);
+            LZ4_memmove(op, dictEnd-inDict, copySize);
+            op += copySize;
+            if (copySize < ml) op = LZ4_copyMatchExact(op, lowPrefix, ml-copySize);
+        } else {
+            op = LZ4_copyMatchExact(op, op-offset, ml);
+        }
+        if (partialDecoding && op == oend) break;
+    }
+    return (int)(op-(BYTE*)dst);
+
+_incomplete:
+    *srcEndPtr = (const char*)seqIp;
+    return (int)(seqOp-(BYTE*)dst);
+_output_error:
+    if (incompleteInput) goto _incomplete;
+    return -1;
+_dst_too_small:
+    if (incompleteInput) goto _incomplete;
+    return -2;
+_offset_error:
+    if (incompleteInput) goto _incomplete;
+    return -3;
+}
+
+LZ4_FORCE_INLINE int
+LZ4_decompress_needsExact(const char* src, const char* dst, dict_directive dict)
+{
+    /* op >= dst and offset <= 65535. A full prefix already guarantees this
+     * much address space before dst. The input also needs room for the largest
+     * fast-loop copy margin. */
+    return (dict != withPrefix64k && (uptrval)dst < LZ4_DISTANCE_ABSOLUTE_MAX)
+        || (uptrval)src < FASTLOOP_SAFE_DISTANCE;
+}
+
+
 /*===== Instantiate the API decoding functions. =====*/
 
-LZ4_FORCE_O2
-int LZ4_decompress_safe(const char* source, char* dest, int compressedSize, int maxDecompressedSize)
+/* Keep the guards separate from the ordinary decoder instantiations : even a
+ * never-taken call to the many-argument fallback can change their stack frames
+ * and register allocation. The normal match loops stay untouched. */
+
+LZ4_FORCE_O2 LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_safe_unguarded(const char* source, char* dest, int compressedSize, int maxDecompressedSize)
 {
     return LZ4_decompress_generic(source, dest, compressedSize, maxDecompressedSize,
                                   decode_full_block, noDict,
@@ -2749,13 +2883,31 @@ int LZ4_decompress_safe(const char* source, char* dest, int compressedSize, int 
 }
 
 LZ4_FORCE_O2
-int LZ4_decompress_safe_partial(const char* src, char* dst, int compressedSize, int targetOutputSize, int dstCapacity)
+int LZ4_decompress_safe(const char* source, char* dest, int compressedSize, int maxDecompressedSize)
+{
+    if (unlikely(LZ4_decompress_needsExact(source, dest, noDict)))
+        return LZ4_decompress_exact(source, dest, compressedSize, maxDecompressedSize,
+                    decode_full_block, noDict, (BYTE*)dest, NULL, 0, complete_input, NULL);
+    return LZ4_decompress_safe_unguarded(source, dest, compressedSize, maxDecompressedSize);
+}
+
+LZ4_FORCE_O2 LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_safe_partial_unguarded(const char* src, char* dst, int compressedSize, int targetOutputSize, int dstCapacity)
 {
     dstCapacity = MIN(targetOutputSize, dstCapacity);
     return LZ4_decompress_generic(src, dst, compressedSize, dstCapacity,
                                   partial_decode,
                                   noDict, (BYTE*)dst, NULL, 0,
                                   complete_input, NULL);
+}
+
+LZ4_FORCE_O2
+int LZ4_decompress_safe_partial(const char* src, char* dst, int compressedSize, int targetOutputSize, int dstCapacity)
+{
+    if (unlikely(LZ4_decompress_needsExact(src, dst, noDict)))
+        return LZ4_decompress_exact(src, dst, compressedSize, MIN(targetOutputSize, dstCapacity),
+                    partial_decode, noDict, (BYTE*)dst, NULL, 0, complete_input, NULL);
+    return LZ4_decompress_safe_partial_unguarded(src, dst, compressedSize, targetOutputSize, dstCapacity);
 }
 
 LZ4_FORCE_O2
@@ -2769,13 +2921,22 @@ int LZ4_decompress_fast(const char* source, char* dest, int originalSize)
 
 /*===== Instantiate a few more decoding cases, used more than once. =====*/
 
-LZ4_FORCE_O2 /* Exported, an obsolete API function. */
-int LZ4_decompress_safe_withPrefix64k(const char* source, char* dest, int compressedSize, int maxOutputSize)
+LZ4_FORCE_O2 LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_safe_withPrefix64k_unguarded(const char* source, char* dest, int compressedSize, int maxOutputSize)
 {
     return LZ4_decompress_generic(source, dest, compressedSize, maxOutputSize,
                                   decode_full_block, withPrefix64k,
                                   (BYTE*)dest - 64 KB, NULL, 0,
                                   complete_input, NULL);
+}
+
+LZ4_FORCE_O2 /* Exported, an obsolete API function. */
+int LZ4_decompress_safe_withPrefix64k(const char* source, char* dest, int compressedSize, int maxOutputSize)
+{
+    if (unlikely(LZ4_decompress_needsExact(source, dest, withPrefix64k)))
+        return LZ4_decompress_exact(source, dest, compressedSize, maxOutputSize,
+                    decode_full_block, withPrefix64k, (BYTE*)dest - 64 KB, NULL, 0, complete_input, NULL);
+    return LZ4_decompress_safe_withPrefix64k_unguarded(source, dest, compressedSize, maxOutputSize);
 }
 
 LZ4_FORCE_O2
@@ -2796,14 +2957,24 @@ int LZ4_decompress_fast_withPrefix64k(const char* source, char* dest, int origin
                 64 KB, NULL, 0);
 }
 
-LZ4_FORCE_O2
-static int LZ4_decompress_safe_withSmallPrefix(const char* source, char* dest, int compressedSize, int maxOutputSize,
+LZ4_FORCE_O2 LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_safe_withSmallPrefix_unguarded(const char* source, char* dest, int compressedSize, int maxOutputSize,
                                                size_t prefixSize)
 {
     return LZ4_decompress_generic(source, dest, compressedSize, maxOutputSize,
                                   decode_full_block, noDict,
                                   (BYTE*)dest-prefixSize, NULL, 0,
                                   complete_input, NULL);
+}
+
+LZ4_FORCE_O2
+static int LZ4_decompress_safe_withSmallPrefix(const char* source, char* dest, int compressedSize, int maxOutputSize,
+                                               size_t prefixSize)
+{
+    if (unlikely(LZ4_decompress_needsExact(source, dest, noDict)))
+        return LZ4_decompress_exact(source, dest, compressedSize, maxOutputSize,
+                    decode_full_block, noDict, (BYTE*)dest-prefixSize, NULL, 0, complete_input, NULL);
+    return LZ4_decompress_safe_withSmallPrefix_unguarded(source, dest, compressedSize, maxOutputSize, prefixSize);
 }
 
 LZ4_FORCE_O2
@@ -2817,8 +2988,8 @@ static int LZ4_decompress_safe_partial_withSmallPrefix(const char* source, char*
                                   complete_input, NULL);
 }
 
-LZ4_FORCE_O2
-int LZ4_decompress_safe_forceExtDict(const char* source, char* dest,
+LZ4_FORCE_O2 LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_safe_forceExtDict_unguarded(const char* source, char* dest,
                                      int compressedSize, int maxOutputSize,
                                      const void* dictStart, size_t dictSize)
 {
@@ -2830,7 +3001,18 @@ int LZ4_decompress_safe_forceExtDict(const char* source, char* dest,
 }
 
 LZ4_FORCE_O2
-int LZ4_decompress_safe_partial_forceExtDict(const char* source, char* dest,
+int LZ4_decompress_safe_forceExtDict(const char* source, char* dest,
+                                     int compressedSize, int maxOutputSize,
+                                     const void* dictStart, size_t dictSize)
+{
+    if (unlikely(LZ4_decompress_needsExact(source, dest, usingExtDict)))
+        return LZ4_decompress_exact(source, dest, compressedSize, maxOutputSize,
+                    decode_full_block, usingExtDict, (BYTE*)dest, (const BYTE*)dictStart, dictSize, complete_input, NULL);
+    return LZ4_decompress_safe_forceExtDict_unguarded(source, dest, compressedSize, maxOutputSize, dictStart, dictSize);
+}
+
+LZ4_FORCE_O2 LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_safe_partial_forceExtDict_unguarded(const char* source, char* dest,
                                      int compressedSize, int targetOutputSize, int dstCapacity,
                                      const void* dictStart, size_t dictSize)
 {
@@ -2839,6 +3021,17 @@ int LZ4_decompress_safe_partial_forceExtDict(const char* source, char* dest,
                                   partial_decode, usingExtDict,
                                   (BYTE*)dest, (const BYTE*)dictStart, dictSize,
                                   complete_input, NULL);
+}
+
+LZ4_FORCE_O2
+int LZ4_decompress_safe_partial_forceExtDict(const char* source, char* dest,
+                                     int compressedSize, int targetOutputSize, int dstCapacity,
+                                     const void* dictStart, size_t dictSize)
+{
+    if (unlikely(LZ4_decompress_needsExact(source, dest, usingExtDict)))
+        return LZ4_decompress_exact(source, dest, compressedSize, MIN(targetOutputSize, dstCapacity),
+                    partial_decode, usingExtDict, (BYTE*)dest, (const BYTE*)dictStart, dictSize, complete_input, NULL);
+    return LZ4_decompress_safe_partial_forceExtDict_unguarded(source, dest, compressedSize, targetOutputSize, dstCapacity, dictStart, dictSize);
 }
 
 LZ4_FORCE_O2
@@ -2854,14 +3047,24 @@ static int LZ4_decompress_fast_extDict(const char* source, char* dest, int origi
  * of the dictionary is passed as prefix, and the second via dictStart + dictSize.
  * These routines are used only once, in LZ4_decompress_*_continue().
  */
-LZ4_FORCE_INLINE
-int LZ4_decompress_safe_doubleDict(const char* source, char* dest, int compressedSize, int maxOutputSize,
+LZ4_FORCE_O2 LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_safe_doubleDict_unguarded(const char* source, char* dest, int compressedSize, int maxOutputSize,
                                    size_t prefixSize, const void* dictStart, size_t dictSize)
 {
     return LZ4_decompress_generic(source, dest, compressedSize, maxOutputSize,
                                   decode_full_block, usingExtDict,
                                   (BYTE*)dest-prefixSize, (const BYTE*)dictStart, dictSize,
                                   complete_input, NULL);
+}
+
+LZ4_FORCE_INLINE
+int LZ4_decompress_safe_doubleDict(const char* source, char* dest, int compressedSize, int maxOutputSize,
+                                   size_t prefixSize, const void* dictStart, size_t dictSize)
+{
+    if (unlikely(LZ4_decompress_needsExact(source, dest, usingExtDict)))
+        return LZ4_decompress_exact(source, dest, compressedSize, maxOutputSize,
+                    decode_full_block, usingExtDict, (BYTE*)dest-prefixSize, (const BYTE*)dictStart, dictSize, complete_input, NULL);
+    return LZ4_decompress_safe_doubleDict_unguarded(source, dest, compressedSize, maxOutputSize, prefixSize, dictStart, dictSize);
 }
 
 /* incomplete block : history as a prefix (or none), or as an external dictionary,
@@ -2886,7 +3089,8 @@ static int LZ4_decompress_incomplete_extDict(const char* src, char* dst, int src
                                   incomplete_input, srcEndPtr);
 }
 
-int LZ4_decompress_incomplete(const char* src, char* dst, int* srcSizePtr, int dstCapacity,
+LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_incomplete_unguarded(const char* src, char* dst, int* srcSizePtr, int dstCapacity,
                               const char* dictStart, int dictSize)
 {
     const char* srcEnd = src;
@@ -2902,6 +3106,26 @@ int LZ4_decompress_incomplete(const char* src, char* dst, int* srcSizePtr, int d
     }
     if (decodedSize >= 0) *srcSizePtr = (int)(srcEnd - src);
     return decodedSize;
+}
+
+int LZ4_decompress_incomplete(const char* src, char* dst, int* srcSizePtr, int dstCapacity,
+                              const char* dictStart, int dictSize)
+{
+    if (unlikely(LZ4_decompress_needsExact(src, dst, noDict))) {
+        const char* srcEnd = src;
+        int decodedSize;
+        if (srcSizePtr == NULL || *srcSizePtr < 0 || dictSize < 0) return -1;
+        if (*srcSizePtr == 0 || dstCapacity == 0) { *srcSizePtr = 0; return 0; }
+        if (dictSize == 0 || dictStart + dictSize == dst)
+            decodedSize = LZ4_decompress_exact(src, dst, *srcSizePtr, dstCapacity,
+                        decode_full_block, noDict, (BYTE*)dst-dictSize, NULL, 0, incomplete_input, &srcEnd);
+        else
+            decodedSize = LZ4_decompress_exact(src, dst, *srcSizePtr, dstCapacity,
+                        decode_full_block, usingExtDict, (BYTE*)dst, (const BYTE*)dictStart, (size_t)dictSize, incomplete_input, &srcEnd);
+        if (decodedSize >= 0) *srcSizePtr = (int)(srcEnd-src);
+        return decodedSize;
+    }
+    return LZ4_decompress_incomplete_unguarded(src, dst, srcSizePtr, dstCapacity, dictStart, dictSize);
 }
 
 /*===== streaming decompression functions =====*/
@@ -3083,11 +3307,12 @@ int LZ4_decompress_safe_usingDict(const char* source, char* dest, int compressed
     return LZ4_decompress_safe_forceExtDict(source, dest, compressedSize, maxOutputSize, dictStart, (size_t)dictSize);
 }
 
-int LZ4_decompress_safe_partial_usingDict(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity, const char* dictStart, int dictSize)
+LZ4_SEPARATE_FUNCTION int
+LZ4_decompress_safe_partial_usingDict_unguarded(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity, const char* dictStart, int dictSize)
 {
     if (dictSize < 0) return -1;
     if (dictSize==0)
-        return LZ4_decompress_safe_partial(source, dest, compressedSize, targetOutputSize, dstCapacity);
+        return LZ4_decompress_safe_partial_unguarded(source, dest, compressedSize, targetOutputSize, dstCapacity);
     if (dictStart+dictSize == dest) {
         if (dictSize >= 64 KB - 1) {
             return LZ4_decompress_safe_partial_withPrefix64k(source, dest, compressedSize, targetOutputSize, dstCapacity);
@@ -3096,7 +3321,21 @@ int LZ4_decompress_safe_partial_usingDict(const char* source, char* dest, int co
         return LZ4_decompress_safe_partial_withSmallPrefix(source, dest, compressedSize, targetOutputSize, dstCapacity, (size_t)dictSize);
     }
     assert(dictSize >= 0);
-    return LZ4_decompress_safe_partial_forceExtDict(source, dest, compressedSize, targetOutputSize, dstCapacity, dictStart, (size_t)dictSize);
+    return LZ4_decompress_safe_partial_forceExtDict_unguarded(source, dest, compressedSize, targetOutputSize, dstCapacity, dictStart, (size_t)dictSize);
+}
+
+int LZ4_decompress_safe_partial_usingDict(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity, const char* dictStart, int dictSize)
+{
+    if (unlikely(LZ4_decompress_needsExact(source, dest, noDict))) {
+        if (dictSize < 0) return -1;
+        dstCapacity = MIN(targetOutputSize, dstCapacity);
+        if (dictSize == 0 || dictStart + dictSize == dest)
+            return LZ4_decompress_exact(source, dest, compressedSize, dstCapacity,
+                        partial_decode, noDict, (BYTE*)dest-dictSize, NULL, 0, complete_input, NULL);
+        return LZ4_decompress_exact(source, dest, compressedSize, dstCapacity,
+                    partial_decode, usingExtDict, (BYTE*)dest, (const BYTE*)dictStart, (size_t)dictSize, complete_input, NULL);
+    }
+    return LZ4_decompress_safe_partial_usingDict_unguarded(source, dest, compressedSize, targetOutputSize, dstCapacity, dictStart, dictSize);
 }
 
 int LZ4_decompress_fast_usingDict(const char* source, char* dest, int originalSize, const char* dictStart, int dictSize)

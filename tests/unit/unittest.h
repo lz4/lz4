@@ -149,6 +149,12 @@ void UT_register(UT_test* test);
  *  Never returns NULL : an allocation failure fails the test. */
 void* UT_malloc(size_t size);
 
+/* UT_allocAtLowAddress() :
+ * optional buffer starting below 64 KB, released at the end of the test.
+ * Returns NULL when the platform or its memory-mapping policy forbids it.
+ * Never replaces an existing mapping. */
+void* UT_allocAtLowAddress(size_t size);
+
 /* UT_allocNearAddressSpaceEnd() :
  * optional buffer of @size bytes near the end of the 32-bit address space,
  * immediately followed by an inaccessible page.
@@ -164,7 +170,7 @@ void* UT_allocNearAddressSpaceEnd(size_t size);
 void* UT_defer(void (*release)(void*), void* ptr);
 
 /* UT_release() :
- * releases @ptr, obtained from UT_malloc(), UT_allocNearAddressSpaceEnd(),
+ * releases @ptr, obtained from UT_malloc(), UT_allocAtLowAddress(), UT_allocNearAddressSpaceEnd(),
  * or registered with UT_defer(), before the end of the test.
  * Useful within loops : a test can't hold more than 64 resources at once. */
 void UT_release(void* ptr);

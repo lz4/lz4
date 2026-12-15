@@ -139,6 +139,38 @@ static void UT_unmap(void* context)
     free(mapping);
 }
 
+static void* UT_registerMapping(void* address, size_t size, void* buffer)
+{
+    UT_mapping* const mapping = (UT_mapping*)malloc(sizeof(*mapping));
+    if (mapping == NULL) {
+        (void)munmap(address, size);
+        return NULL;
+    }
+    mapping->address = address;
+    mapping->size = size;
+    return UT_deferContext(UT_unmap, mapping, buffer);
+}
+
+static void* UT_allocLow(size_t size)
+{
+    long const pageResult = sysconf(_SC_PAGESIZE);
+    size_t pageSize, roundedSize, mappingSize;
+    void* p;
+    if (pageResult <= 0 || (unsigned long)pageResult >= 64 KB || size == 0) return NULL;
+    pageSize = (size_t)pageResult;
+    if (size > (size_t)-1 - 2 * pageSize) return NULL;
+    roundedSize = (size + pageSize - 1) / pageSize * pageSize;
+    mappingSize = roundedSize + pageSize;
+    p = mmap((void*)(uintptr_t)pageSize, mappingSize, PROT_NONE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    if ((uintptr_t)p != pageSize || mprotect(p, roundedSize, PROT_READ | PROT_WRITE) != 0) {
+        (void)munmap(p, mappingSize);
+        return NULL;
+    }
+    return UT_registerMapping(p, mappingSize, p);
+}
+
 /* Separate from the word-size check so the allocator can also be exercised
  * by a 64-bit test program. Never replace an existing mapping. */
 static void* UT_allocHigh32(size_t size)
@@ -157,7 +189,6 @@ static void* UT_allocHigh32(size_t size)
     for ( ; end <= lastEnd; end += pageSize) {
         uintptr_t address;
         void* p;
-        UT_mapping* mapping;
         if (roundedSize >= end) continue;
         address = end - roundedSize;
         p = mmap((void*)address, mappingSize, PROT_NONE,
@@ -167,24 +198,28 @@ static void* UT_allocHigh32(size_t size)
             (void)munmap(p, mappingSize);
             continue;
         }
-        mapping = (UT_mapping*)malloc(sizeof(*mapping));
-        if (mapping == NULL) {
-            (void)munmap(p, mappingSize);
-            return NULL;
-        }
-        mapping->address = p;
-        mapping->size = mappingSize;
-        return UT_deferContext(UT_unmap, mapping, (char*)p + roundedSize - size);
+        return UT_registerMapping(p, mappingSize, (char*)p + roundedSize - size);
     }
     return NULL;
 }
 #else
+static void* UT_allocLow(size_t size)
+{
+    (void)size;
+    return NULL;
+}
+
 static void* UT_allocHigh32(size_t size)
 {
     (void)size;
     return NULL;
 }
 #endif
+
+void* UT_allocAtLowAddress(size_t size)
+{
+    return UT_allocLow(size);
+}
 
 void* UT_allocNearAddressSpaceEnd(size_t size)
 {

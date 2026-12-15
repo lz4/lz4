@@ -205,6 +205,92 @@ TEST(decompress_safe_partial_offset0)
         ASSERT_MSG(decoded[i] != 0xAA, "previous content kept at position %i", i);
 }
 
+/* An encoded offset can be larger than the output's numeric address.
+ * Missing history must be rejected, while real external dictionaries still work. */
+TEST(decompress_safe_lowAddress)
+{
+    static const int capacities[] = { 19, 32, 256 };
+    static const unsigned offsets[] = { 1, 3, 4, 31, 32, 4095, 4096, 8192, 65535 };
+    static const char literals[] = "abcdefghijklmno";
+    const char* const dict = (const char*)UT_fixedNoise(64 KB);
+    char* const allocation = (char*)UT_allocAtLowAddress(32 + 256 + 16);
+    unsigned char block[20];
+    char expected[19];
+    unsigned char sentinel[16];
+    char* dst;
+    size_t c, n;
+    int target;
+    if (allocation == NULL) return;
+    dst = allocation + 32;
+    block[0] = 0; block[1] = 255; block[2] = 255;
+    block[3] = 0xF0; block[4] = 0;
+    memcpy(block + 5, literals, 15);
+    memcpy(expected + 4, literals, 15);
+    memset(sentinel, 0xA5, sizeof(sentinel));
+
+    for (c = 0; c < ARRAY_SIZE(capacities); ++c) {
+        int const capacity = capacities[c];
+        LZ4_streamDecode_t stream;
+        int consumed = sizeof(block);
+        memset(allocation, 0xA5, (size_t)32 + capacity + sizeof(sentinel));
+        ASSERT_EQ(LZ4_decompress_safe((const char*)block, dst, sizeof(block), capacity), -3);
+        ASSERT_EQ(LZ4_decompress_safe_partial((const char*)block, dst, sizeof(block), capacity, capacity), -3);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block, dst, sizeof(block), capacity, dict, 32), -3);
+        ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)block, dst, sizeof(block), capacity, capacity, dict, 32), -3);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block, dst, sizeof(block), capacity, allocation, 32), -3);
+        ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)block, dst, sizeof(block), capacity, capacity, allocation, 32), -3);
+        LZ4_setStreamDecode(&stream, NULL, 0);
+        ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block, dst, sizeof(block), capacity), -3);
+        LZ4_setStreamDecode(&stream, dict, 32);
+        ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block, dst, sizeof(block), capacity), -3);
+        ASSERT_EQ(LZ4_decompress_incomplete((const char*)block, dst, &consumed, capacity, NULL, 0), 0);
+        ASSERT_EQ(consumed, 0);
+        consumed = sizeof(block);
+        ASSERT_EQ(LZ4_decompress_incomplete((const char*)block, dst, &consumed, capacity, dict, 32), 0);
+        ASSERT_EQ(consumed, 0);
+        ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
+    }
+
+    for (n = 0; n < ARRAY_SIZE(offsets); ++n) {
+        unsigned const offset = offsets[n];
+        LZ4_streamDecode_t stream;
+        unsigned i;
+        int consumed = sizeof(block);
+        int first;
+        block[1] = (unsigned char)offset;
+        block[2] = (unsigned char)(offset >> 8);
+        for (i = 0; i < 4; ++i)
+            expected[i] = i < offset ? dict[64 KB - offset + i] : expected[i-offset];
+        ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block, dst, sizeof(block), 256, dict, 64 KB), 19);
+        ASSERT_MEMEQ(dst, expected, sizeof(expected));
+        LZ4_setStreamDecode(&stream, dict, 64 KB);
+        ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block, dst, sizeof(block), 256), 19);
+        ASSERT_MEMEQ(dst, expected, sizeof(expected));
+        for (target = 0; target <= 19; ++target) {
+            memset(dst, 0xA5, 256 + sizeof(sentinel));
+            ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)block, dst, sizeof(block), target, 256, dict, 64 KB), target);
+            ASSERT_MEMEQ(dst, expected, (size_t)target);
+            ASSERT_MEMEQ(dst + target, sentinel, sizeof(sentinel));
+        }
+        first = LZ4_decompress_incomplete((const char*)block, dst, &consumed, 256, dict, 64 KB);
+        ASSERT_EQ(first, 4);
+        ASSERT_EQ(consumed, 3);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block + consumed, dst + first,
+                    (int)sizeof(block) - consumed, 256 - first, dst, first), 15);
+        ASSERT_MEMEQ(dst, expected, sizeof(expected));
+    }
+
+    /* Rolling with both an external dictionary and a short prefix. */
+    {   LZ4_streamDecode_t stream;
+        block[1] = 255; block[2] = 255;
+        LZ4_setStreamDecode(&stream, dict, 64 KB);
+        ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block + 3, dst - 15, 17, 15), 15);
+        ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block, dst, sizeof(block), 256), 19);
+        ASSERT_MEMEQ(dst, dict + 16, 4);
+        ASSERT_MEMEQ(dst + 4, literals, 15);
+    }
+}
+
 
 /* srcSize can be larger than the block's compressed size,
  * provided targetOutputSize is <= the block's decompressed size */
