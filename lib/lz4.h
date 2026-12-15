@@ -879,7 +879,12 @@ union LZ4_streamDecode_u {
  *         These issues never happen if input (compressed) data is correct.
  *         But they may happen if input data is invalid (error or intentional tampering).
  *         As a consequence, use these functions in trusted environments with trusted data **only**.
+ *
+ *  Build macro LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST : removes these functions from the library, and also
+ *  LZ4_uncompress() and LZ4_decompress_fast_withPrefix64k(), which lz4.c exports without declaring them here.
+ *  A program which invokes them, built with the same macro, fails to compile, or to link (see lib/README.md).
  */
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 LZ4_DEPRECATED("This function is deprecated and unsafe. Consider using LZ4_decompress_safe_partial() instead")
 LZ4LIB_API int LZ4_decompress_fast (const char* src, char* dst, int originalSize);
 LZ4_DEPRECATED("This function is deprecated and unsafe. Consider migrating towards LZ4_decompress_safe_continue() instead. "
@@ -887,6 +892,7 @@ LZ4_DEPRECATED("This function is deprecated and unsafe. Consider migrating towar
 LZ4LIB_API int LZ4_decompress_fast_continue (LZ4_streamDecode_t* LZ4_streamDecode, const char* src, char* dst, int originalSize);
 LZ4_DEPRECATED("This function is deprecated and unsafe. Consider using LZ4_decompress_safe_partial_usingDict() instead")
 LZ4LIB_API int LZ4_decompress_fast_usingDict (const char* src, char* dst, int originalSize, const char* dictStart, int dictSize);
+#endif /* LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST */
 
 /*! LZ4_resetStream() : deprecated (v1.11.0)
  *  Use LZ4_initStream(s, sizeof(*s)) to initialize a state,
