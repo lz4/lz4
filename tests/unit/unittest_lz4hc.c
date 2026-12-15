@@ -1322,3 +1322,39 @@ TEST(initStreamHC_uninitChainTable)
         ASSERT_MEMEQ(decoded, block, (size_t)blockSize);
     }
 }
+
+/* Level 2 (lz4mid) indexes its history without writing the chainTable, which the other levels read :
+ * LZ4_setCompressionLevel() must not leave those positions referenced (lz4hc.h allows the switch between blocks). */
+TEST(setCompressionLevel_midHistory)
+{
+    size_t const dictSize = 32 KB;
+    int const blockSize = 8 KB;
+    const char* const src = (const char*)UT_sample(dictSize + (size_t)blockSize);
+    const char* const block = src + dictSize;
+    int const capacity = LZ4_compressBound(blockSize);
+    char* const ref = (char*)UT_malloc((size_t)capacity);
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const decoded = (char*)UT_malloc((size_t)blockSize);
+    LZ4_streamHC_t* const zeroState = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const junkState = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    int refSize, cSize;
+
+    memset(zeroState, 0x00, sizeof(*zeroState));
+    memset(junkState, 0xA5, sizeof(*junkState));
+    LZ4_initStreamHC(zeroState, sizeof(*zeroState));
+    LZ4_initStreamHC(junkState, sizeof(*junkState));
+    LZ4_setCompressionLevel(zeroState, 2);
+    LZ4_setCompressionLevel(junkState, 2);
+    /* dictionary indexed by LZ4MID_fillHTable(), which advances nextToUpdate without writing the chainTable */
+    ASSERT_EQ(LZ4_loadDictHC(zeroState, src, (int)dictSize), (int)dictSize);
+    ASSERT_EQ(LZ4_loadDictHC(junkState, src, (int)dictSize), (int)dictSize);
+    LZ4_setCompressionLevel(zeroState, 9);
+    LZ4_setCompressionLevel(junkState, 9);
+    refSize = LZ4_compress_HC_continue(zeroState, block, ref, blockSize, capacity);
+    cSize   = LZ4_compress_HC_continue(junkState, block, dst, blockSize, capacity);
+    ASSERT(refSize > 0);
+    ASSERT_EQ(cSize, refSize);
+    ASSERT_MEMEQ(dst, ref, (size_t)refSize);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict(dst, decoded, cSize, blockSize, src, (int)dictSize), blockSize);
+    ASSERT_MEMEQ(decoded, block, (size_t)blockSize);
+}
