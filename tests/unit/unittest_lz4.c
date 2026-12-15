@@ -849,6 +849,81 @@ TEST(loadDict_tooSmall)
     }
 }
 
+/* invalid or empty dictionary calls must not trigger pointer UB */
+TEST(loadDict_nullAndNegativeSize)
+{
+    const char* const dict = (const char*)UT_sample(64);
+    LZ4_stream_t* const stream = newStream();
+    ASSERT_EQ(LZ4_loadDict(stream, NULL, 0), 0);
+    ASSERT_EQ(LZ4_loadDict(stream, NULL, -1), 0);
+    ASSERT_EQ(LZ4_loadDict(stream, NULL, 16), 0);
+    ASSERT_EQ(LZ4_loadDict(stream, dict, -1), 0);
+    ASSERT_EQ(LZ4_loadDictSlow(stream, NULL, 0), 0);
+    ASSERT_EQ(LZ4_loadDictSlow(stream, NULL, 16), 0);
+    ASSERT_EQ(LZ4_loadDictSlow(stream, dict, -1), 0);
+}
+
+/* invalid inputSize in streaming/extDict entry points must return 0 without
+ * triggering renorm asserts, pointer UB, or corrupting stream dictSize */
+TEST(compress_fast_continue_invalidInputSize)
+{
+    int const dictSize = 4 KB;
+    int const capacity = LZ4_COMPRESSBOUND(dictSize);
+    const char* const dict = (const char*)UT_sample((size_t)dictSize);
+    const char* const src = (const char*)UT_sample((size_t)dictSize);
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const saveBuf = (char*)UT_malloc((size_t)dictSize);
+    LZ4_stream_t* const stream = newStream();
+    ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, src, dst, -1, capacity, 1), 0);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, src, dst, LZ4_MAX_INPUT_SIZE + 1, capacity, 1), 0);
+    ASSERT_EQ(LZ4_compress_forceExtDict(stream, src, dst, -1), 0);
+    ASSERT_EQ(LZ4_compress_forceExtDict(stream, src, dst, LZ4_MAX_INPUT_SIZE + 1), 0);
+    ASSERT_EQ(LZ4_saveDict(stream, saveBuf, dictSize), dictSize);
+    ASSERT_MEMEQ(saveBuf, dict, (size_t)dictSize);
+}
+
+/* empty input (including NULL) and zero-capacity calls must not corrupt stream history */
+TEST(compress_fast_continue_emptyInputKeepsHistory)
+{
+    int const dictSize = 4 KB;
+    int const bigSize = 32 KB;
+    int const capacity = LZ4_COMPRESSBOUND(bigSize);
+    const char* const dict = (const char*)UT_sample((size_t)dictSize);
+    char* const buf = (char*)UT_sample((size_t)(dictSize + bigSize));
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const saveBuf = (char*)UT_malloc((size_t)dictSize);
+    LZ4_stream_t* const stream = newStream();
+    ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, NULL, NULL, 0, 0, 1), 0);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, NULL, dst, 0, capacity, 1), 1);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, buf, dst, 0, capacity, 1), 1);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_compress_forceExtDict(stream, NULL, dst, 0), 1);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_saveDict(stream, saveBuf, dictSize), dictSize);
+    ASSERT_MEMEQ(saveBuf, dict, (size_t)dictSize);
+
+    /* zero-capacity call on fresh stream must not set dictSize > currentOffset */
+    LZ4_initStream(stream, sizeof(*stream));
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, buf, dst, dictSize, 0, 1), 0);
+    ASSERT(LZ4_compress_fast_continue(stream, buf + dictSize, dst, bigSize, capacity, 1) > 0);
+}
+
+/* negative/oversized srcSize on a reused fastReset state must return 0 cleanly */
+TEST(compress_fast_extState_fastReset_negativeInputSize)
+{
+    int const srcSize = 1 KB;
+    int const capacity = LZ4_COMPRESSBOUND(srcSize);
+    const char* const src = (const char*)UT_sample((size_t)srcSize);
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    LZ4_stream_t* const state = newStream();
+    ASSERT(LZ4_compress_fast_extState_fastReset(state, src, dst, srcSize, capacity, 1) > 0);
+    ASSERT_EQ(LZ4_compress_fast_extState_fastReset(state, src, dst, -1, capacity, 1), 0);
+    ASSERT_EQ(LZ4_compress_fast_extState_fastReset(state, src, dst, LZ4_MAX_INPUT_SIZE + 1, capacity, 1), 0);
+}
+
 TEST(saveDict_afterInit)
 {
     LZ4_stream_t* const stream = newStream();

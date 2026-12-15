@@ -1646,6 +1646,7 @@ LZ4_SEPARATE_FUNCTION int LZ4_compress_fastReset_unguarded(void* state, const ch
     acceleration = LZ4_clampAcceleration(acceleration);
     assert(ctx != NULL);
 
+    if ((U32)srcSize > (U32)LZ4_MAX_INPUT_SIZE) return 0;
     if (dstCapacity >= LZ4_compressBound(srcSize)) {
         return LZ4_compress_fastReset_generic(ctx, src, dst, srcSize, 0, notLimited, acceleration);
     } else {
@@ -1819,7 +1820,7 @@ static int LZ4_loadDict_internal(LZ4_stream_t* LZ4_dict,
     LZ4_stream_t_internal* const dict = &LZ4_dict->internal_donotuse;
     const tableType_t tableType = byU32;
     const BYTE* p = (const BYTE*)dictionary;
-    const BYTE* const dictEnd = p + dictSize;
+    const BYTE* dictEnd;
     U32 idx32;
 
     DEBUGLOG(4, "LZ4_loadDict (%i bytes from %p into %p)", dictSize, (void*)dictionary, (void*)LZ4_dict);
@@ -1841,9 +1842,11 @@ static int LZ4_loadDict_internal(LZ4_stream_t* LZ4_dict,
      * even when the dictionary is too small to be used */
     dict->tableType = (U32)tableType;
 
-    if (dictSize < (int)HASH_UNIT) {
+    if (dictionary == NULL || dictSize < (int)HASH_UNIT) {
         return 0;
     }
+
+    dictEnd = p + dictSize;
 
     if ((dictEnd - p) > 64 KB) p = dictEnd - 64 KB;
     dict->dictionary = p;
@@ -2067,10 +2070,17 @@ int LZ4_compress_fast_continue (LZ4_stream_t* LZ4_stream,
                                 int inputSize, int maxOutputSize,
                                 int acceleration)
 {
+    if ((U32)inputSize > (U32)LZ4_MAX_INPUT_SIZE || maxOutputSize <= 0) return 0;
+    if (inputSize == 0) {
+        assert(dest != NULL);
+        dest[0] = 0;
+        return 1;
+    }
     if (LZ4_outputMayWrap(dest, inputSize) || LZ4_dictInputMayWrap(source, inputSize)) {
         /* The block doesn't reference history ; the stream continues from it. */
         int const r = LZ4_compress_exact(LZ4_stream, source, dest, inputSize, maxOutputSize, acceleration);
-        LZ4_loadDict(LZ4_stream, source, inputSize);
+        if (r > 0)
+            LZ4_loadDict(LZ4_stream, source, inputSize);
         return r;
     }
     return LZ4_compress_fast_continue_unguarded(LZ4_stream, source, dest, inputSize, maxOutputSize, acceleration);
@@ -2082,6 +2092,13 @@ int LZ4_compress_forceExtDict (LZ4_stream_t* LZ4_dict, const char* source, char*
 {
     LZ4_stream_t_internal* const streamPtr = &LZ4_dict->internal_donotuse;
     int result;
+
+    if ((U32)srcSize > (U32)LZ4_MAX_INPUT_SIZE) return 0;
+    if (srcSize == 0) {
+        assert(dest != NULL);
+        dest[0] = 0;
+        return 1;
+    }
 
     if (LZ4_dictInputMayWrap(source, srcSize))
         return LZ4_compress_fast_continue(LZ4_dict, source, dest, srcSize, LZ4_compressBound(srcSize), 1);
