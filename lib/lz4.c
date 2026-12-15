@@ -137,15 +137,27 @@
 #  endif  /* _MSC_VER */
 #endif /* LZ4_FORCE_INLINE */
 
+/* LZ4_NOINLINE also applies to public entry points. */
+#ifndef LZ4_NOINLINE
+#  if defined(_MSC_VER)
+#    define LZ4_NOINLINE __declspec(noinline)
+#  elif defined(__GNUC__) || defined(__clang__)
+#    define LZ4_NOINLINE __attribute__((noinline))
+#  else
+#    define LZ4_NOINLINE
+#  endif
+#endif
+
 /* LZ4_FORCE_NOINLINE : keeps a rarely used function out of its callers' hot loops */
 #ifndef LZ4_FORCE_NOINLINE
-#  if defined(_MSC_VER)
-#    define LZ4_FORCE_NOINLINE static __declspec(noinline)
-#  elif defined(__GNUC__) || defined(__clang__)
-#    define LZ4_FORCE_NOINLINE static __attribute__((noinline))
-#  else
-#    define LZ4_FORCE_NOINLINE static
-#  endif
+#  define LZ4_FORCE_NOINLINE static LZ4_NOINLINE
+#endif
+
+/* Stabilize branch-alignment padding in large i386 decoder instantiations. */
+#if defined(__i386__) && (defined(__GNUC__) || defined(__clang__))
+#  define LZ4_I386_ALIGN32 __attribute__((aligned(32)))
+#else
+#  define LZ4_I386_ALIGN32
 #endif
 
 /* Rare fallbacks should not influence the placement of hot functions. */
@@ -2901,7 +2913,7 @@ LZ4_decompress_safe_partial_unguarded(const char* src, char* dst, int compressed
                                   complete_input, NULL);
 }
 
-LZ4_FORCE_O2
+LZ4_FORCE_O2 LZ4_NOINLINE
 int LZ4_decompress_safe_partial(const char* src, char* dst, int compressedSize, int targetOutputSize, int dstCapacity)
 {
     if (unlikely(LZ4_decompress_needsExact(src, dst, noDict)))
@@ -3023,7 +3035,7 @@ LZ4_decompress_safe_partial_forceExtDict_unguarded(const char* source, char* des
                                   complete_input, NULL);
 }
 
-LZ4_FORCE_O2
+LZ4_FORCE_O2 LZ4_NOINLINE
 int LZ4_decompress_safe_partial_forceExtDict(const char* source, char* dest,
                                      int compressedSize, int targetOutputSize, int dstCapacity,
                                      const void* dictStart, size_t dictSize)
@@ -3307,12 +3319,16 @@ int LZ4_decompress_safe_usingDict(const char* source, char* dest, int compressed
     return LZ4_decompress_safe_forceExtDict(source, dest, compressedSize, maxOutputSize, dictStart, (size_t)dictSize);
 }
 
-LZ4_SEPARATE_FUNCTION int
+/* Keep the calls to the public, non-inlined partial decoders below. In i386
+ * PIE builds, replacing them with local tail calls changes register allocation
+ * in the prefix loops. Inlining their guards here also changes those loops.
+ * Start on a 32-byte boundary to stabilize JCC padding in the hot path. */
+LZ4_I386_ALIGN32 LZ4_SEPARATE_FUNCTION int
 LZ4_decompress_safe_partial_usingDict_unguarded(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity, const char* dictStart, int dictSize)
 {
     if (dictSize < 0) return -1;
     if (dictSize==0)
-        return LZ4_decompress_safe_partial_unguarded(source, dest, compressedSize, targetOutputSize, dstCapacity);
+        return LZ4_decompress_safe_partial(source, dest, compressedSize, targetOutputSize, dstCapacity);
     if (dictStart+dictSize == dest) {
         if (dictSize >= 64 KB - 1) {
             return LZ4_decompress_safe_partial_withPrefix64k(source, dest, compressedSize, targetOutputSize, dstCapacity);
@@ -3321,7 +3337,7 @@ LZ4_decompress_safe_partial_usingDict_unguarded(const char* source, char* dest, 
         return LZ4_decompress_safe_partial_withSmallPrefix(source, dest, compressedSize, targetOutputSize, dstCapacity, (size_t)dictSize);
     }
     assert(dictSize >= 0);
-    return LZ4_decompress_safe_partial_forceExtDict_unguarded(source, dest, compressedSize, targetOutputSize, dstCapacity, dictStart, (size_t)dictSize);
+    return LZ4_decompress_safe_partial_forceExtDict(source, dest, compressedSize, targetOutputSize, dstCapacity, dictStart, (size_t)dictSize);
 }
 
 int LZ4_decompress_safe_partial_usingDict(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity, const char* dictStart, int dictSize)
