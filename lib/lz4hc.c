@@ -1572,11 +1572,18 @@ LZ4HC_compress_generic_noDictCtx (
     return LZ4HC_compress_generic_internal(ctx, src, dst, srcSizePtr, dstCapacity, cLevel, limit, noDictCtx);
 }
 
+/* lz4mid (level 2) and the other levels don't fill the tables the same way :
+ * positions inserted by one can't be referenced by the other */
+static int isLevelCompatible(int cLevel1, int cLevel2)
+{
+    int const isMid1 = LZ4HC_getCLevelParams(cLevel1).strat == lz4mid;
+    int const isMid2 = LZ4HC_getCLevelParams(cLevel2).strat == lz4mid;
+    return !(isMid1 ^ isMid2);
+}
+
 static int isStateCompatible(const LZ4HC_CCtx_internal* ctx1, const LZ4HC_CCtx_internal* ctx2)
 {
-    int const isMid1 = LZ4HC_getCLevelParams(ctx1->compressionLevel).strat == lz4mid;
-    int const isMid2 = LZ4HC_getCLevelParams(ctx2->compressionLevel).strat == lz4mid;
-    return !(isMid1 ^ isMid2);
+    return isLevelCompatible(ctx1->compressionLevel, ctx2->compressionLevel);
 }
 
 static int
@@ -1770,12 +1777,25 @@ void LZ4_resetStreamHC_fast (LZ4_streamHC_t* LZ4_streamHCPtr, int compressionLev
     LZ4_setCompressionLevel(LZ4_streamHCPtr, compressionLevel);
 }
 
+/* the tables of @ctx can still reference its history : current block, or extDict */
+static int LZ4HC_hasPositions(const LZ4HC_CCtx_internal* ctx)
+{
+    return (ctx->prefixStart != NULL)
+        && ((ctx->end > ctx->prefixStart) || (ctx->dictLimit > ctx->lowLimit));
+}
+
 void LZ4_setCompressionLevel(LZ4_streamHC_t* LZ4_streamHCPtr, int compressionLevel)
 {
+    LZ4HC_CCtx_internal* const ctxPtr = &LZ4_streamHCPtr->internal_donotuse;
     DEBUGLOG(5, "LZ4_setCompressionLevel(%p, %d)", LZ4_streamHCPtr, compressionLevel);
     if (compressionLevel < 1) compressionLevel = LZ4HC_CLEVEL_DEFAULT;
     if (compressionLevel > LZ4HC_CLEVEL_MAX) compressionLevel = LZ4HC_CLEVEL_MAX;
-    LZ4_streamHCPtr->internal_donotuse.compressionLevel = (short)compressionLevel;
+    /* lz4mid indexes positions without writing their chainTable entry, which the other levels read :
+     * drop the hash table, so that they can no longer be referenced (see LZ4HC_clearTables()) */
+    if (!isLevelCompatible(ctxPtr->compressionLevel, compressionLevel)
+      && LZ4HC_hasPositions(ctxPtr))
+        LZ4HC_clearTables(ctxPtr);
+    ctxPtr->compressionLevel = (short)compressionLevel;
 }
 
 void LZ4_favorDecompressionSpeed(LZ4_streamHC_t* LZ4_streamHCPtr, int favor)
