@@ -578,6 +578,107 @@ TEST(loadDictHC_returnedSize)
     }
 }
 
+/* NULL dictionary with zero, negative, or oversized dictSize must not trigger pointer UB */
+TEST(loadDictHC_nullDictionary)
+{
+    static const int levels[] = { LZ4HC_CLEVEL_MIN, LZ4HC_CLEVEL_DEFAULT };
+    LZ4_streamHC_t* const stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    size_t l;
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        LZ4_resetStreamHC_fast(stream, levels[l]);
+        ASSERT_EQ(LZ4_loadDictHC(stream, NULL, 0), 0);
+        ASSERT_EQ(LZ4_loadDictHC(stream, NULL, -1), 0);
+        ASSERT_EQ(LZ4_loadDictHC(stream, NULL, 16), 0);
+        ASSERT_EQ(LZ4_loadDictHC(stream, NULL, 100 KB), 0);
+    }
+}
+
+/* invalid srcSize or non-positive dstCapacity must not trigger pointer UB or drop history / dictCtx */
+TEST(compress_HC_continue_invalidParamsKeepHistory)
+{
+    int const dictSize = 4 KB;
+    int const capacity = LZ4_COMPRESSBOUND(dictSize);
+    const char* const dict = (const char*)UT_sample((size_t)dictSize);
+    const char* const src = (const char*)UT_sample((size_t)dictSize);
+    char* const ref = (char*)UT_malloc((size_t)capacity);
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const saveBuf = (char*)UT_malloc((size_t)dictSize);
+    LZ4_streamHC_t* const stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    LZ4_streamHC_t* const dictStream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    int negSize = -1;
+    int posSize = dictSize;
+    int refSize, cSize;
+
+    ASSERT_EQ(LZ4_loadDictHC(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, NULL, dst, -1, capacity), 0);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, -1, capacity), 0);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, LZ4_MAX_INPUT_SIZE + 1, capacity), 0);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, dictSize, 0), 0);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, dictSize, -1), 0);
+    ASSERT_EQ(LZ4_compress_HC_continue_destSize(stream, src, dst, &negSize, capacity), 0);
+    ASSERT_EQ(LZ4_compress_HC_continue_destSize(stream, src, dst, &posSize, 0), 0);
+    ASSERT_EQ(LZ4_saveDictHC(stream, saveBuf, dictSize), dictSize);
+    ASSERT_MEMEQ(saveBuf, dict, (size_t)dictSize);
+
+    /* attached dictionary must also survive rejected calls */
+    ASSERT_EQ(LZ4_loadDictHC(dictStream, dict, dictSize), dictSize);
+    LZ4_resetStreamHC_fast(stream, LZ4HC_CLEVEL_DEFAULT);
+    LZ4_attach_HC_dictionary(stream, dictStream);
+    refSize = LZ4_compress_HC_continue(stream, dict, ref, dictSize, capacity);
+    ASSERT(refSize > 0);
+
+    LZ4_resetStreamHC_fast(stream, LZ4HC_CLEVEL_DEFAULT);
+    LZ4_attach_HC_dictionary(stream, dictStream);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, -1, capacity), 0);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, dictSize, 0), 0);
+    cSize = LZ4_compress_HC_continue(stream, dict, dst, dictSize, capacity);
+    ASSERT_EQ(cSize, refSize);
+    ASSERT_MEMEQ(dst, ref, (size_t)refSize);
+}
+
+/* empty input (including NULL) must emit an empty block without dropping history or dictCtx */
+TEST(compress_HC_continue_emptyInputKeepsHistory)
+{
+    int const dictSize = 4 KB;
+    int const capacity = LZ4_COMPRESSBOUND(dictSize);
+    const char* const dict = (const char*)UT_sample((size_t)dictSize);
+    const char* const src = (const char*)UT_sample((size_t)dictSize);
+    char* const ref = (char*)UT_malloc((size_t)capacity);
+    char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const saveBuf = (char*)UT_malloc((size_t)dictSize);
+    LZ4_streamHC_t* const stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    LZ4_streamHC_t* const dictStream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    int zero = 0;
+    int refSize, cSize;
+
+    ASSERT_EQ(LZ4_loadDictHC(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, NULL, NULL, 0, 0), 0);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, NULL, dst, 0, capacity), 1);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, 0, capacity), 1);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_compress_HC_continue_destSize(stream, NULL, dst, &zero, capacity), 1);
+    ASSERT_EQ(zero, 0);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_saveDictHC(stream, saveBuf, dictSize), dictSize);
+    ASSERT_MEMEQ(saveBuf, dict, (size_t)dictSize);
+
+    /* attached dictionary must also survive 0-byte blocks */
+    ASSERT_EQ(LZ4_loadDictHC(dictStream, dict, dictSize), dictSize);
+    LZ4_resetStreamHC_fast(stream, LZ4HC_CLEVEL_DEFAULT);
+    LZ4_attach_HC_dictionary(stream, dictStream);
+    refSize = LZ4_compress_HC_continue(stream, dict, ref, dictSize, capacity);
+    ASSERT(refSize > 0);
+
+    LZ4_resetStreamHC_fast(stream, LZ4HC_CLEVEL_DEFAULT);
+    LZ4_attach_HC_dictionary(stream, dictStream);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, NULL, dst, 0, capacity), 1);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, 0, capacity), 1);
+    cSize = LZ4_compress_HC_continue(stream, dict, dst, dictSize, capacity);
+    ASSERT_EQ(cSize, refSize);
+    ASSERT_MEMEQ(dst, ref, (size_t)refSize);
+}
+
 /* LZ4_saveDictHC() saves the last 64 KB of history at most, into a buffer of the requested size, and returns the saved size.
  * The next block, following the saved history or not, uses it as dictionary */
 TEST(saveDictHC_sizes)

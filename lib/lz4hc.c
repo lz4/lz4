@@ -1792,7 +1792,7 @@ int LZ4_loadDictHC (LZ4_streamHC_t* LZ4_streamHCPtr,
     cParams_t cp;
     DEBUGLOG(4, "LZ4_loadDictHC(ctx:%p, dict:%p, dictSize:%d, clevel=%d)", LZ4_streamHCPtr, dictionary, dictSize, ctxPtr->compressionLevel);
     assert(LZ4_streamHCPtr != NULL);
-    if (dictSize < 0) dictSize = 0;   /* invalid size : no dictionary */
+    if (dictionary == NULL || dictSize < 0) dictSize = 0;   /* invalid size or NULL dict : no dictionary */
     if (dictSize > 64 KB) {
         dictionary += (size_t)dictSize - 64 KB;
         dictSize = 64 KB;
@@ -1806,6 +1806,7 @@ int LZ4_loadDictHC (LZ4_streamHC_t* LZ4_streamHCPtr,
         ctxPtr->favorDecSpeed = favorDecSpeed;
         cp = LZ4HC_getCLevelParams(cLevel);
     }
+    if (dictSize == 0) return 0;
     LZ4HC_init_internal (ctxPtr, (const BYTE*)dictionary);
     ctxPtr->end = (const BYTE*)dictionary + dictSize;
     if (cp.strat == lz4mid) {
@@ -1871,6 +1872,13 @@ LZ4_compressHC_continue_generic (LZ4_streamHC_t* LZ4_streamHCPtr,
     DEBUGLOG(5, "LZ4_compressHC_continue_generic(ctx=%p, src=%p, srcSize=%d, limit=%d)",
                 LZ4_streamHCPtr, src, *srcSizePtr, limit);
     assert(ctxPtr != NULL);
+    if ((U32)*srcSizePtr > (U32)LZ4_MAX_INPUT_SIZE) return 0;
+    if (dstCapacity < 1) return 0;
+    if (*srcSizePtr == 0) {
+        assert(dst != NULL);
+        *dst = 0;
+        return 1;
+    }
     /* auto-init if forgotten */
     if (ctxPtr->prefixStart == NULL)
         LZ4HC_init_internal (ctxPtr, (const BYTE*) src);
