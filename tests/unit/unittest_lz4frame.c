@@ -2856,6 +2856,87 @@ TEST(decompress_lazyBuffersAndContentSizeDirect)
     }
 }
 
+/* cctx allocates tmpBuff lazily : 0 when unused, 128 KB for history only, contentSize for small frames,
+ * growing cleanly to maxBlockSize + 128 KB while preserving linked history and buffered input */
+TEST(compress_lazyTmpBuff)
+{
+    size_t const srcSize = 512 KB;
+    const BYTE* const src = (const BYTE*)UT_sample(srcSize);
+    size_t const capacity = LZ4F_compressFrameBound(srcSize, NULL) + 64 KB;
+    BYTE* const frame = (BYTE*)UT_malloc(capacity);
+    BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+    LZ4F_dctx* const dctx = newDctx();
+    int const levels[2] = { 1, 3 };
+    size_t li;
+
+    /* 1. Multi-block compressFrame_usingCDict allocates 0 tmpBuff; B7 + contentSize=4K allocates only 4 KB */
+    {   LZ4F_cctx* const cctx = newCctx();
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t stateBase, cSize, dSize, sSize;
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        /* baseline size : cctx + LZ4 state, 0 tmpBuff */
+        LZ4F_OK(LZ4F_compressFrame_usingCDict(cctx, frame, capacity, src, 4 KB, NULL, &prefs));
+        stateBase = LZ4F_cctx_size(cctx);
+        /* multi-block linked compressFrame_usingCDict still allocates 0 tmpBuff */
+        cSize = LZ4F_OK(LZ4F_compressFrame_usingCDict(cctx, frame, capacity, src, 256 KB, NULL, &prefs));
+        ASSERT_EQ(LZ4F_cctx_size(cctx), stateBase);
+        dSize = 256 KB; sSize = cSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &sSize, NULL)), 0);
+        ASSERT_MEMEQ(decoded, src, 256 KB);
+        /* streaming B7 linked with contentSize = 4 KB allocates only 4 KB tmpBuff */
+        prefs.frameInfo.blockSizeID = LZ4F_max4MB;
+        prefs.frameInfo.contentSize = 4 KB;
+        cSize = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+        cSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + cSize, capacity - cSize, src, 2 KB, NULL));
+        cSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + cSize, capacity - cSize, src + 2 KB, 2 KB, NULL));
+        cSize += LZ4F_OK(LZ4F_compressEnd(cctx, frame + cSize, capacity - cSize, NULL));
+        ASSERT_EQ(LZ4F_cctx_size(cctx), stateBase + 4 KB);
+        dSize = 4 KB; sSize = cSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &sSize, NULL)), 0);
+        ASSERT_MEMEQ(decoded, src, 4 KB);
+    }
+
+    /* 2. Full 256 KB linked block allocates only 128 KB history; subsequent partial update grows tmpBuff
+     *    to 256 KB + 128 KB while migrating history (tested for both fast L1 and HC L3) */
+    for (li = 0; li < ARRAY_SIZE(levels); li++) {
+        LZ4F_cctx* const cctx = newCctx();
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t stateBase, cSize, dSize, sSize;
+        prefs.compressionLevel = levels[li];
+        prefs.frameInfo.blockSizeID = LZ4F_max256KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        LZ4F_OK(LZ4F_compressFrame_usingCDict(cctx, frame, capacity, src, 4 KB, NULL, &prefs));
+        stateBase = LZ4F_cctx_size(cctx);
+        cSize = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+        cSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + cSize, capacity - cSize, src, 256 KB, NULL));
+        ASSERT_EQ(LZ4F_cctx_size(cctx), stateBase + 128 KB);
+        cSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + cSize, capacity - cSize, src + 256 KB, 1 KB, NULL));
+        ASSERT_EQ(LZ4F_cctx_size(cctx), stateBase + 256 KB + 128 KB);
+        cSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + cSize, capacity - cSize, src + 256 KB + 1 KB, 256 KB - 1 KB, NULL));
+        cSize += LZ4F_OK(LZ4F_compressEnd(cctx, frame + cSize, capacity - cSize, NULL));
+        dSize = srcSize; sSize = cSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &sSize, NULL)), 0);
+        ASSERT_EQ(dSize, srcSize);
+        ASSERT_MEMEQ(decoded, src, srcSize);
+    }
+
+    /* 3. Overrunning declared small contentSize grows tmpBuff safely and reports frameSize_wrong at End */
+    {   LZ4F_cctx* const cctx = newCctx();
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t cSize;
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.contentSize = 4 KB;
+        cSize = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+        cSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + cSize, capacity - cSize, src, 2 KB, NULL));
+        cSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + cSize, capacity - cSize, src + 2 KB, 6 KB, NULL));
+        ASSERT_LZ4F_ERROR(LZ4F_compressEnd(cctx, frame + cSize, capacity - cSize, NULL),
+                          LZ4F_ERROR_frameSize_wrong);
+    }
+}
+
 
 /* LZ4F_flush() and LZ4F_compressEnd() require a frame in progress */
 TEST(flush_outsideFrame)
