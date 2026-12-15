@@ -1825,3 +1825,166 @@ TEST(decompress_incomplete_lastTokenMatchLength)
     ASSERT_EQ(size, (int)n);
     ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block + n, decoded + r, 1, 0, decoded, r), 0);
 }
+
+/* External-dictionary fast path (dictFloor + branchless 18-byte copy) :
+ * exercises dictSize edge cases (0, 1, 17, 18, 19, 4K, 64K-1, 64K, >64K),
+ * matches cleanly inside extDict, straddling the 17-byte dictEnd/lowPrefix boundary,
+ * inside prefix, and 1-byte out-of-bounds offsets on both <=18 and >18 match paths. */
+TEST(decompress_extDict_fastPathBounds)
+{
+    static const size_t dictSizes[] = { 0, 1, 17, 18, 19, 4 KB, 64 KB - 1, 64 KB, 64 KB + 1024 };
+    const char* const dictPool = (const char*)UT_fixedNoise(64 KB + 1024);
+    const unsigned char* const lits = (const unsigned char*)UT_fixedSample(256);
+    unsigned char* const block = (unsigned char*)UT_malloc(1 KB);
+    char* const expected = (char*)UT_malloc(2 KB);
+    char* const decoded = (char*)UT_malloc(2 KB);
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(dictSizes); i++) {
+        size_t const dictSize = dictSizes[i];
+        const char* const dict = (dictSize == 0) ? NULL : (dictPool + (64 KB + 1024) - dictSize);
+        size_t n = 0;
+        size_t pos = 0;
+        size_t m, k;
+
+        /* 20 initial literals so offset >= 8 is always valid */
+        n += writeSequence(block + n, lits, 20, 8, 12);   /* prefix match (<=18) */
+        memcpy(expected + pos, lits, 20); pos += 20;
+        for (k = 0; k < 12; k++) { expected[pos] = expected[pos - 8]; pos++; }
+
+        /* extDict matches at key distances from dictEnd :
+         * 1 & 17 (straddle dictEnd/lowPrefix -> slow copy), 18 (exact fast-path boundary),
+         * max distance within dict (cleanly inside dict) */
+        {   size_t inDicts[4];
+            inDicts[0] = 1; inDicts[1] = 17; inDicts[2] = 18;
+            inDicts[3] = (dictSize > 65000) ? 65000 : dictSize;
+            for (m = 0; m < ARRAY_SIZE(inDicts); m++) {
+                size_t const d = inDicts[m];
+                size_t const ml = 18;
+                unsigned const off = (unsigned)(pos + d);
+                if (d == 0 || d > dictSize || off > 65535 || off < 8) continue;
+                n += writeSequence(block + n, lits + 20, 4, off, ml);
+                memcpy(expected + pos, lits + 20, 4); pos += 4;
+                for (k = 0; k < ml; k++) {
+                    if (pos >= off) {
+                        expected[pos] = expected[pos - off];
+                    } else {
+                        expected[pos] = dict[dictSize - (off - pos)];
+                    }
+                    pos++;
+                }
+            }
+        }
+
+        /* long prefix match (>18) followed by 128 trailing literals so all prior matches run in fast loop */
+        n += writeSequence(block + n, lits + 32, 4, 16, 24);
+        memcpy(expected + pos, lits + 32, 4); pos += 4;
+        for (k = 0; k < 24; k++) { expected[pos] = expected[pos - 16]; pos++; }
+
+        n += writeSequence(block + n, lits + 64, 128, 0, 0);
+        memcpy(expected + pos, lits + 64, 128); pos += 128;
+
+        ASSERT_MSG(LZ4_decompress_safe_usingDict((const char*)block, decoded, (int)n, (int)pos, dict, (int)dictSize) == (int)pos
+                   && !memcmp(decoded, expected, pos),
+                   "dictSize=%u : full decode failed", (unsigned)dictSize);
+        ASSERT_MSG(LZ4_decompress_safe_partial_usingDict((const char*)block, decoded, (int)n, (int)(pos - 32), (int)pos, dict, (int)dictSize) >= (int)(pos - 32)
+                   && !memcmp(decoded, expected, pos - 32),
+                   "dictSize=%u : partial decode failed", (unsigned)dictSize);
+
+        /* 1-byte out-of-bounds offset (inDict == dictSize + 1) must be rejected on both <=18 and >18 paths */
+        if (dictSize < 65535 - 16) {
+            static const size_t badMls[] = { 10, 18, 24 };
+            unsigned const badOff = (unsigned)(12 + dictSize + 1);
+            for (m = 0; m < ARRAY_SIZE(badMls); m++) {
+                size_t bn = 0;
+                bn += writeSequence(block + bn, lits, 12, badOff, badMls[m]);
+                bn += writeSequence(block + bn, lits + 64, 128, 0, 0);
+                ASSERT_MSG(LZ4_decompress_safe_usingDict((const char*)block, decoded, (int)bn, 2 KB, dict, (int)dictSize) < 0,
+                           "dictSize=%u ml=%u : out-of-bounds offset accepted", (unsigned)dictSize, (unsigned)badMls[m]);
+                ASSERT_MSG(LZ4_decompress_safe_partial_usingDict((const char*)block, decoded, (int)bn, 512, 2 KB, dict, (int)dictSize) < 0,
+                           "dictSize=%u ml=%u : out-of-bounds offset accepted (partial)", (unsigned)dictSize, (unsigned)badMls[m]);
+            }
+        }
+    }
+}
+
+/* External-dictionary handoff to withPrefix64k once op >= lowPrefix + 64 KB :
+ * covers full decode, partial decode around the 64 KB boundary, post-handoff
+ * error propagation, and doubleDict streaming (prefix + extDict crossing 64 KB). */
+TEST(decompress_extDict_handoff64k)
+{
+    static const int sizes[] = { 64 KB, 64 KB + 16, 64 KB + 64, 64 KB + 128, 96 KB, 200 KB };
+    int const maxSize = 200 KB;
+    const char* const content = (const char*)UT_fixedSample(64 KB + (size_t)maxSize);
+    char* const dict = (char*)UT_malloc(64 KB);
+    char* const src = (char*)UT_malloc((size_t)maxSize);
+    int const cap = LZ4_COMPRESSBOUND(maxSize);
+    char* const cBuf = (char*)UT_malloc((size_t)cap);
+    char* const decoded = (char*)UT_malloc((size_t)maxSize);
+    LZ4_stream_t* const stream = newStream();
+    size_t i;
+
+    memcpy(dict, content, 64 KB);
+    memcpy(src, content + 64 KB, (size_t)maxSize);
+    /* Force extDict matches before 64 KB and prefix matches right across and after 64 KB */
+    memcpy(src + 64, dict + 64 KB - 256, 256);
+    memcpy(src + 32 KB, dict + 16 KB, 512);
+    memcpy(src + 64 KB - 32, src + 1 KB, 128);
+    memcpy(src + 64 KB + 256, src + 8 KB, 1 KB);
+
+    for (i = 0; i < ARRAY_SIZE(sizes); i++) {
+        int const srcSize = sizes[i];
+        int targets[5];
+        int cSize;
+        size_t t;
+        targets[0] = 64 KB - 16; targets[1] = 64 KB; targets[2] = 64 KB + 17;
+        targets[3] = srcSize - 1; targets[4] = srcSize;
+        LZ4_loadDict(stream, dict, 64 KB);
+        cSize = LZ4_compress_fast_continue(stream, src, cBuf, srcSize, cap, 1);
+        ASSERT(cSize > 0);
+        ASSERT(LZ4_decompress_safe(cBuf, decoded, cSize, srcSize) < 0);   /* dict is referenced */
+
+        ASSERT_EQ(LZ4_decompress_safe_usingDict(cBuf, decoded, cSize, srcSize, dict, 64 KB), srcSize);
+        ASSERT_MEMEQ(decoded, src, (size_t)srcSize);
+
+        for (t = 0; t < ARRAY_SIZE(targets); t++) {
+            int const target = targets[t];
+            int r;
+            if (target > srcSize) continue;
+            r = LZ4_decompress_safe_partial_usingDict(cBuf, decoded, cSize, target, srcSize, dict, 64 KB);
+            ASSERT_MSG(r >= target && r <= srcSize && !memcmp(decoded, src, (size_t)target),
+                       "srcSize=%i target=%i : partial handoff failed (r=%i)", srcSize, target, r);
+            r = LZ4_decompress_safe_partial_usingDict(cBuf, decoded, cSize, target, target, dict, 64 KB);
+            ASSERT_MSG(r == target && !memcmp(decoded, src, (size_t)target),
+                       "srcSize=%i cap=target=%i : capped partial handoff failed (r=%i)", srcSize, target, r);
+        }
+
+        /* Error after the 64 KB handoff must propagate cleanly */
+        if (srcSize >= (int)(96 KB)) {
+            ASSERT(LZ4_decompress_safe_usingDict(cBuf, decoded, cSize - 1, srcSize, dict, 64 KB) < 0);
+            ASSERT(LZ4_decompress_safe_usingDict(cBuf, decoded, cSize, srcSize - 1, dict, 64 KB) < 0);
+        }
+    }
+
+    /* doubleDict (prefixSize = 16 KB + extDict = 32 KB, then 96 KB block crossing 64 KB from lowPrefix) */
+    {   int const b1 = 32 KB, b2 = 16 KB, b3 = 96 KB;
+        char* const c1 = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND(b1));
+        char* const c2 = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND(b2));
+        char* const c3 = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND(b3));
+        char* const outA = (char*)UT_malloc((size_t)b1);
+        char* const outB = (char*)UT_malloc((size_t)(b2 + b3));
+        LZ4_streamDecode_t sd;
+        int s1, s2, s3;
+        LZ4_resetStream_fast(stream);
+        s1 = LZ4_compress_fast_continue(stream, dict, c1, b1, LZ4_COMPRESSBOUND(b1), 1);
+        s2 = LZ4_compress_fast_continue(stream, src, c2, b2, LZ4_COMPRESSBOUND(b2), 1);
+        s3 = LZ4_compress_fast_continue(stream, src + b2, c3, b3, LZ4_COMPRESSBOUND(b3), 1);
+        ASSERT(s1 > 0 && s2 > 0 && s3 > 0);
+        LZ4_setStreamDecode(&sd, NULL, 0);
+        ASSERT_EQ(LZ4_decompress_safe_continue(&sd, c1, outA, s1, b1), b1);
+        ASSERT_EQ(LZ4_decompress_safe_continue(&sd, c2, outB, s2, b2), b2);
+        ASSERT_EQ(LZ4_decompress_safe_continue(&sd, c3, outB + b2, s3, b3), b3);
+        ASSERT_MEMEQ(outA, dict, (size_t)b1);
+        ASSERT_MEMEQ(outB, src, (size_t)(b2 + b3));
+    }
+}

@@ -18,7 +18,7 @@ fix  : in-place decompression: wrong margin since v1.11.0 due to larger stripes:
 fix  : `lz4 -l` started a thread per core at once, and could fail under a limit of processes, notably from standard input (since v1.10.0)
 fix  : multi-threaded `lz4 -d` could discard output decoded before an error, such as data following a frame (since v1.10.0), reported by @akashdeshmukh-git
 fix  : `LZ4F_decompress()` could corrupt linked blocks decoded into outputs smaller than a block, when an output starts right after the decoder's internal buffer (allocators without headers, like jemalloc), reported by @othmanekn
-perf : faster decompression with a dictionary (up to +38% on small blocks)
+perf : faster decompression with a dictionary (up to 2x on small blocks, up to +45% on linked-block frames)
 perf : faster streaming decompression of linked blocks (`LZ4F_decompress()`, `lz4file`, `lz4 -d`) : up to +24%
 perf : `LZ4F_decompress()` lazily allocates internal buffers and decodes directly when `contentSize` fits in `dst` : up to 12x faster on fresh contexts (up to +30% reused) and up to 8 MB less memory per context
 perf : `LZ4F_compressBegin()` lazily allocates `cctx` internal buffer : up to 4 MB less memory per context (up to 3x faster on fresh contexts with OS-backed allocations)
