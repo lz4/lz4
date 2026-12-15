@@ -49,6 +49,8 @@ int LZ4_compress_limitedOutput_continue (LZ4_stream_t* LZ4_streamPtr, const char
 int LZ4_resetStreamState(void* state, char* inputBuffer);
 /* Internal test entry point. */
 int LZ4_compress_forceExtDict (LZ4_stream_t* stream, const char* source, char* dest, int srcSize);
+int LZ4_decompress_safe_forceExtDict(const char* source, char* dest, int compressedSize, int maxOutputSize, const void* dictStart, size_t dictSize);
+int LZ4_decompress_safe_partial_forceExtDict(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity, const void* dictStart, size_t dictSize);
 #if defined (__cplusplus)
 }
 #endif
@@ -293,6 +295,45 @@ TEST(decompress_safe_zeroCapacity)
     ASSERT(LZ4_decompress_safe(literal, dst, 2, 0) < 0);
     ASSERT_EQ(LZ4_decompress_safe_partial(cBlock, dst, cSize, 0, 0), 0);
     ASSERT(LZ4_decompress_safe(cBlock, dst, cSize, -1) < 0);
+}
+
+/* NULL dst with zero capacity must not trigger pointer-overflow UB (NULL - 32),
+ * NULL dst with positive capacity must return an error, and negative srcSize must not form src - 1 */
+TEST(decompress_safe_nullDstAndNegativeSrcSize)
+{
+    static const char empty[1] = { 0 };
+    static const char literal[2] = { 0x10, 'a' };
+    char dst[16];
+    int size = (int)sizeof(literal);
+    ASSERT_EQ(LZ4_decompress_safe(empty, NULL, 1, 0), 0);
+    ASSERT_EQ(LZ4_decompress_safe_partial(empty, NULL, 1, 0, 0), 0);
+    ASSERT(LZ4_decompress_safe(empty, dst, -1, (int)sizeof(dst)) < 0);
+    ASSERT(LZ4_decompress_safe(literal, NULL, (int)sizeof(literal), (int)sizeof(dst)) < 0);
+    ASSERT(LZ4_decompress_safe_partial(literal, NULL, (int)sizeof(literal), 1, (int)sizeof(dst)) < 0);
+    ASSERT(LZ4_decompress_incomplete(literal, NULL, &size, (int)sizeof(dst), NULL, 0) < 0);
+    ASSERT_EQ(size, (int)sizeof(literal));
+}
+
+/* NULL dictionary with positive dictSize must be rejected without NULL pointer arithmetic or crash */
+TEST(decompress_safe_nullDictWithPositiveSize)
+{
+    /* match of length 4 at offset 10 (references external dict), then 5 literals */
+    static const unsigned char extMatch[] = { 0x00, 10, 0, 0x50, '1', '2', '3', '4', '5' };
+    static const char literal[2] = { 0x10, 'a' };
+    char dst[32];
+    LZ4_streamDecode_t sd;
+    int size = (int)sizeof(extMatch);
+    ASSERT(LZ4_decompress_safe_usingDict((const char*)extMatch, dst, (int)sizeof(extMatch), (int)sizeof(dst), NULL, 100) < 0);
+    ASSERT(LZ4_decompress_safe_partial_usingDict((const char*)extMatch, dst, (int)sizeof(extMatch), 9, (int)sizeof(dst), NULL, 100) < 0);
+    ASSERT(LZ4_decompress_safe_forceExtDict((const char*)extMatch, dst, (int)sizeof(extMatch), (int)sizeof(dst), NULL, 100) < 0);
+    ASSERT(LZ4_decompress_safe_partial_forceExtDict((const char*)extMatch, dst, (int)sizeof(extMatch), 9, (int)sizeof(dst), NULL, 100) < 0);
+    ASSERT(LZ4_decompress_incomplete((const char*)extMatch, dst, &size, (int)sizeof(dst), NULL, 100) < 0);
+    ASSERT_EQ(size, (int)sizeof(extMatch));
+    ASSERT_EQ(LZ4_setStreamDecode(&sd, NULL, 100), 0);
+    ASSERT(LZ4_decompress_fast_usingDict((const char*)extMatch, dst, 9, NULL, 100) < 0);
+    /* NULL dictionary with size 0 remains valid */
+    ASSERT_EQ(LZ4_decompress_safe_forceExtDict(literal, dst, (int)sizeof(literal), (int)sizeof(dst), NULL, 0), 1);
+    ASSERT_EQ(dst[0], 'a');
 }
 
 /* LZ4_decompress_fast() reads the single token of an empty block */
