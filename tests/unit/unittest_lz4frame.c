@@ -2770,6 +2770,87 @@ TEST(cctx_dctx_sizes)
     }
 }
 
+/* dctx allocates tmpIn and tmpOutBuffer lazily, and contentSize allows direct decode into exact-size dst */
+TEST(decompress_lazyBuffersAndContentSizeDirect)
+{
+    size_t const srcSize = 512 KB;
+    const BYTE* const src = (const BYTE*)UT_sample(srcSize);
+    size_t const capacity = LZ4F_compressFrameBound(srcSize, NULL) + 64 KB;
+    BYTE* const frame = (BYTE*)UT_malloc(capacity);
+    BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+    LZ4F_cctx* const cctx = newCctx();
+    LZ4F_dctx* const dctx = newDctx();
+    size_t const baseSize = LZ4F_dctx_size(dctx);
+
+    /* 1. One-shot max4MB frame with contentSize into exact-size 4 KB dst : zero internal buffers allocated */
+    {   LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t const smallSz = 4 KB;
+        size_t frameSize, sSize, dSize;
+        prefs.frameInfo.blockSizeID = LZ4F_max4MB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.contentSize = smallSz;
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        frameSize = LZ4F_OK(streamFrame(cctx, frame, capacity, src, smallSz, NULL, 0, NULL, &prefs));
+        sSize = frameSize;
+        dSize = smallSz;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &sSize, NULL)), 0);
+        ASSERT_EQ(dSize, smallSz);
+        ASSERT_MEMEQ(decoded, src, smallSz);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+    }
+
+    /* 2. Streaming linked max256KB frame : block 1 direct into 256 KB dst allocates only 128 KB history;
+     *    block 2 into 1 KB dst grows tmpOutBuffer to 256 KB + 128 KB while preserving history */
+    {   LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t frameSize, sPos = 0, dPos = 0, ret = 1;
+        prefs.frameInfo.blockSizeID = LZ4F_max256KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        frameSize = LZ4F_OK(streamFrame(cctx, frame, capacity, src, srcSize, NULL, 0, NULL, &prefs));
+        {   size_t sIn = frameSize, dOut = 256 KB;
+            ret = LZ4F_OK(LZ4F_decompress(dctx, decoded, &dOut, frame, &sIn, NULL));
+            ASSERT(ret > 0);
+            ASSERT_EQ(dOut, 256 KB);
+            sPos += sIn;
+            dPos += dOut;
+            ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize + 128 KB);
+        }
+        while (ret != 0) {
+            size_t sIn = frameSize - sPos;
+            size_t dOut = MIN(1 KB, srcSize - dPos);
+            ret = LZ4F_OK(LZ4F_decompress(dctx, decoded + dPos, &dOut, frame + sPos, &sIn, NULL));
+            sPos += sIn;
+            dPos += dOut;
+        }
+        ASSERT_EQ(dPos, srcSize);
+        ASSERT_MEMEQ(decoded, src, srcSize);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize + 256 KB + 128 KB);
+    }
+
+    /* 3. Corrupt frame whose contentSize is smaller than decoded block (with dstCapacity == contentSize < maxBlockSize) :
+     *    falls back to tmpOut and still reports LZ4F_ERROR_frameSize_wrong */
+    {   LZ4F_dctx* const dctx2 = newDctx();
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t const realSz = 4 KB;
+        size_t const fakeCS = 1 KB;
+        size_t frameSize, sSize, dSize;
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockIndependent;
+        prefs.frameInfo.contentSize = realSz;
+        frameSize = LZ4F_OK(streamFrame(cctx, frame, capacity, src, realSz, NULL, 0, NULL, &prefs));
+        /* replace the 15-byte frame header with one declaring fakeCS (< realSz) */
+        {   BYTE badHeader[LZ4F_HEADER_SIZE_MAX];
+            prefs.frameInfo.contentSize = fakeCS;
+            ASSERT_EQ(LZ4F_OK(LZ4F_compressBegin(cctx, badHeader, sizeof(badHeader), &prefs)), 15);
+            memcpy(frame, badHeader, 15);
+        }
+        sSize = frameSize;
+        dSize = fakeCS;
+        ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx2, decoded, &dSize, frame, &sSize, NULL),
+                          LZ4F_ERROR_frameSize_wrong);
+    }
+}
+
 
 /* LZ4F_flush() and LZ4F_compressEnd() require a frame in progress */
 TEST(flush_outsideFrame)
