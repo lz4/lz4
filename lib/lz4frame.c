@@ -714,7 +714,6 @@ size_t LZ4F_compressFrame(void* dstBuffer, size_t dstCapacity,
 
     MEM_INIT(&cctx, 0, sizeof(cctx));
     cctx.version = LZ4F_VERSION;
-    cctx.tmpBuffCapacity = 5 MB;   /* mess with real buffer size to prevent dynamic allocation; works only because autoflush==1 & stableSrc */
     if ( preferencesPtr == NULL
       || preferencesPtr->compressionLevel < LZ4HC_CLEVEL_MIN ) {
         LZ4_initStream(&lz4ctx, sizeof(lz4ctx));
@@ -738,6 +737,7 @@ size_t LZ4F_compressFrame(void* dstBuffer, size_t dstCapacity,
     }
     LZ4F_mt_free(cctxPtr->mt, cctxPtr->cmem);
     LZ4F_free(cctxPtr->stageBuff, cctxPtr->cmem);
+    assert(cctxPtr->tmpBuff == NULL);
 #endif
     return result;
 }
@@ -999,6 +999,31 @@ static const LZ4F_CDict* LZ4F_digestRawDict(LZ4F_cctx_t* cctx, const void* dictB
     return &cctx->rawDict;
 }
 
+static LZ4F_errorCode_t LZ4F_ensureTmpBuff(LZ4F_cctx_t* cctx, size_t needed)
+{
+    BYTE* newBuf;
+    if (needed <= cctx->tmpBuffCapacity) return 0;
+    newBuf = (BYTE*)LZ4F_malloc(needed, cctx->cmem);
+    RETURN_ERROR_IF(newBuf == NULL, allocation_failed);
+    {   BYTE* newTmpIn = newBuf;
+        if (cctx->tmpBuff != NULL) {
+            if (cctx->tmpIn > cctx->tmpBuff) {
+                int const dictSize = (cctx->prefs.compressionLevel < LZ4HC_CLEVEL_MIN) ?
+                    LZ4_saveDict((LZ4_stream_t*)cctx->lz4CtxPtr, (char*)newBuf, 64 KB) :
+                    LZ4_saveDictHC((LZ4_streamHC_t*)cctx->lz4CtxPtr, (char*)newBuf, 64 KB);
+                newTmpIn = newBuf + dictSize;
+            }
+            if (cctx->tmpInSize > 0)
+                LZ4_memcpy(newTmpIn, cctx->tmpIn, cctx->tmpInSize);
+            LZ4F_free(cctx->tmpBuff, cctx->cmem);
+        }
+        cctx->tmpBuff = newBuf;
+        cctx->tmpBuffCapacity = needed;
+        cctx->tmpIn = newTmpIn;
+    }
+    return 0;
+}
+
 /* LZ4F_compressBegin_internal()
  * Note: only accepts @cdict _or_ @dictBuffer as non NULL.
  */
@@ -1069,23 +1094,11 @@ static size_t LZ4F_compressBegin_internal(LZ4F_cctx* cctx,
         dictSize = 0;
     }
 
-    /* Buffer Management */
+    /* Buffer Management : tmpBuff is allocated lazily when history or input buffering is needed */
     if (cctx->prefs.frameInfo.blockSizeID == 0)
         cctx->prefs.frameInfo.blockSizeID = LZ4F_BLOCKSIZEID_DEFAULT;
     cctx->maxBlockSize = LZ4F_blockSize(cctx->prefs.frameInfo.blockSizeID);
 
-    {   size_t const requiredBuffSize = mtFrame ? 0 :   /* jobs employ their own buffers */
-                preferencesPtr->autoFlush ?
-                ((cctx->prefs.frameInfo.blockMode == LZ4F_blockLinked) ? 128 KB : 0) :  /* history, then inputs <= 64 KB (see LZ4F_st_update()) */
-                cctx->maxBlockSize + ((cctx->prefs.frameInfo.blockMode == LZ4F_blockLinked) ? 128 KB : 0);
-
-        if (cctx->tmpBuffCapacity < requiredBuffSize) {
-            cctx->tmpBuffCapacity = 0;
-            LZ4F_free(cctx->tmpBuff, cctx->cmem);
-            cctx->tmpBuff = (BYTE*)LZ4F_malloc(requiredBuffSize, cctx->cmem);
-            RETURN_ERROR_IF(cctx->tmpBuff == NULL, allocation_failed);
-            cctx->tmpBuffCapacity = requiredBuffSize;
-    }   }
     cctx->tmpIn = cctx->tmpBuff;
     cctx->tmpInSize = 0;
     if (dictBuffer) {
@@ -1096,7 +1109,7 @@ static size_t LZ4F_compressBegin_internal(LZ4F_cctx* cctx,
             dictBuffer = (const BYTE*)dictBuffer + dictSize - 64 KB;
             dictSize = 64 KB;
         }
-        assert(cctx->tmpBuffCapacity >= 128 KB);
+        FORWARD_IF_ERROR(LZ4F_ensureTmpBuff(cctx, 128 KB));
         LZ4_memcpy(cctx->tmpBuff, dictBuffer, dictSize);
         dictBuffer = cctx->tmpBuff;
         cctx->tmpIn = cctx->tmpBuff + dictSize;
@@ -1362,12 +1375,15 @@ static compressFunc_t LZ4F_selectCompression(LZ4F_blockMode_t blockMode, int lev
 }
 
 /* Save or shorten history (up to 64KB) into @tmpBuff */
-static void LZ4F_localSaveDict(LZ4F_cctx_t* cctxPtr)
+static LZ4F_errorCode_t LZ4F_localSaveDict(LZ4F_cctx_t* cctxPtr)
 {
-    int const dictSize = (cctxPtr->prefs.compressionLevel < LZ4HC_CLEVEL_MIN) ?
+    int dictSize;
+    FORWARD_IF_ERROR(LZ4F_ensureTmpBuff(cctxPtr, 128 KB));
+    dictSize = (cctxPtr->prefs.compressionLevel < LZ4HC_CLEVEL_MIN) ?
                     LZ4_saveDict ((LZ4_stream_t*)(cctxPtr->lz4CtxPtr), (char*)(cctxPtr->tmpBuff), 64 KB) :
                     LZ4_saveDictHC ((LZ4_streamHC_t*)(cctxPtr->lz4CtxPtr), (char*)(cctxPtr->tmpBuff), 64 KB);
     cctxPtr->tmpIn = cctxPtr->tmpBuff + dictSize;
+    return 0;
 }
 
 typedef enum { notDone, fromTmpBuffer, fromSrcBuffer } LZ4F_lastBlockStatus;
@@ -1443,12 +1459,6 @@ static size_t LZ4F_flushBlock(LZ4F_cctx_t* cctxPtr, void* dstBuffer, size_t dstC
     if (cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked)
         cctxPtr->tmpIn += cctxPtr->tmpInSize;
     cctxPtr->tmpInSize = 0;
-
-    /* keep tmpIn within limits */
-    if ((cctxPtr->tmpIn + cctxPtr->maxBlockSize) > (cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity)) {
-        assert(cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked);
-        LZ4F_localSaveDict(cctxPtr);
-    }
 
     return cSize;
 }
@@ -2524,14 +2534,19 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
     /* complete tmp buffer */
     if (cctxPtr->tmpInSize > 0) {   /* some data already within tmp buffer */
         size_t const sizeToCopy = blockSize - cctxPtr->tmpInSize;
+        size_t const histSpace = (cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked) ? 128 KB : 0;
         assert(blockSize > cctxPtr->tmpInSize);
         if (sizeToCopy > srcSize) {
+            if (cctxPtr->tmpIn + cctxPtr->tmpInSize + srcSize > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity)
+                FORWARD_IF_ERROR_INVALIDATE(LZ4F_ensureTmpBuff(cctxPtr, blockSize + histSpace), cctxPtr);
             /* add src to tmpIn buffer */
             LZ4_memcpy(cctxPtr->tmpIn + cctxPtr->tmpInSize, srcPtr, srcSize);
             srcPtr = srcEnd;
             cctxPtr->tmpInSize += srcSize;
             /* still needs some CRC */
         } else {
+            if (cctxPtr->tmpIn + blockSize > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity)
+                FORWARD_IF_ERROR_INVALIDATE(LZ4F_ensureTmpBuff(cctxPtr, blockSize + histSpace), cctxPtr);
             /* complete tmpIn block and then compress it */
             lastBlockCompressed = fromTmpBuffer;
             LZ4_memcpy(cctxPtr->tmpIn + cctxPtr->tmpInSize, srcPtr, sizeToCopy);
@@ -2559,8 +2574,9 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
                         && (blockCompression == LZ4B_COMPRESSED)
                         && (toCompress > 0) && (toCompress <= 64 KB);
         if (viaTmp) {
+            FORWARD_IF_ERROR_INVALIDATE(LZ4F_ensureTmpBuff(cctxPtr, 128 KB), cctxPtr);
             if (cctxPtr->tmpIn + toCompress > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity)
-                LZ4F_localSaveDict(cctxPtr);   /* tmpBuff >= 128 KB : room after the history */
+                (void)LZ4F_localSaveDict(cctxPtr);   /* tmpBuff >= 128 KB : room after the history */
             LZ4_memcpy(cctxPtr->tmpIn, srcPtr, toCompress);
             lastBlockCompressed = fromTmpBuffer;
             bytesWritten = LZ4F_makeBlock(dstPtr, (size_t)(dstEnd - dstPtr),
@@ -2590,24 +2606,27 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
         if (compressOptionsPtr->stableSrc) {
             cctxPtr->tmpIn = cctxPtr->tmpBuff;  /* src is stable : dictionary remains in src across invocations */
         } else {
-            LZ4F_localSaveDict(cctxPtr);
+            FORWARD_IF_ERROR_INVALIDATE(LZ4F_localSaveDict(cctxPtr), cctxPtr);
         }
-    }
-
-    /* keep tmpIn within limits */
-    if (!(cctxPtr->prefs.autoFlush)  /* no autoflush : there may be some data left within internal buffer */
-      && (cctxPtr->tmpIn + blockSize) > (cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity) )  /* not enough room to store next block */
-    {
-        /* only preserve 64KB within internal buffer. Ensures there is enough room for next block.
-         * note: this situation necessarily implies lastBlockCompressed==fromTmpBuffer */
-        LZ4F_localSaveDict(cctxPtr);
-        assert((cctxPtr->tmpIn + blockSize) <= (cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity));
     }
 
     /* some input data left, necessarily < blockSize */
     if (srcPtr < srcEnd) {
         /* fill tmp buffer */
         size_t const sizeToCopy = (size_t)(srcEnd - srcPtr);
+        int const singleSmallFrame = cctxPtr->prefs.frameInfo.contentSize
+                                  && (cctxPtr->prefs.frameInfo.contentSize < blockSize)
+                                  && (cctxPtr->totalInSize == 0)
+                                  && (cctxPtr->tmpIn == cctxPtr->tmpBuff)
+                                  && (sizeToCopy <= (size_t)cctxPtr->prefs.frameInfo.contentSize);
+        size_t const histSpace = (!singleSmallFrame && (cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked)) ? 128 KB : 0;
+        size_t const cap = singleSmallFrame ? (size_t)cctxPtr->prefs.frameInfo.contentSize : blockSize;
+        if (cctxPtr->tmpBuffCapacity < cap + histSpace) {
+            FORWARD_IF_ERROR_INVALIDATE(LZ4F_ensureTmpBuff(cctxPtr, cap + histSpace), cctxPtr);
+        } else if (cctxPtr->tmpIn + cap > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity) {
+            assert(cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked);
+            FORWARD_IF_ERROR_INVALIDATE(LZ4F_localSaveDict(cctxPtr), cctxPtr);
+        }
         LZ4_memcpy(cctxPtr->tmpIn, srcPtr, sizeToCopy);
         cctxPtr->tmpInSize = sizeToCopy;
     }
