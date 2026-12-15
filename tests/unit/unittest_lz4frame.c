@@ -1853,52 +1853,57 @@ TEST(decompress_outputAfterHistoryBuffer)
 {
     static const size_t outSizes[] = { 4 KB, 8 KB, 32 KB };
     size_t const blockSize = 64 KB;
+    size_t const bufSizes[2] = { 128 KB, 64 KB + 128 KB };   /* history-only, and full block + history */
     size_t const srcSize = 24 * blockSize;
     BYTE* const src = (BYTE*)UT_fixedNoise(srcSize);
     BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
     size_t const capacity = LZ4F_compressFrameBound(srcSize, NULL);
     BYTE* const frame = (BYTE*)UT_malloc(capacity);
     LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;   /* linked blocks */
-    size_t frameSize, oi, i;
+    size_t frameSize, bi, oi, i;
     /* incompressible blocks, stored as is, and copied directly into the output ;
-     * every 5th block repeats earlier content : decoded with matches into the history */
+     * every 5th block repeats earlier content : decoded with matches into the history
+     * (HC level 3 guarantees compression even at LZ4_MEMORY_USAGE_MIN) */
     for (i = 4 * blockSize; i < srcSize; i += 5 * blockSize) {
         size_t j;
         for (j = i; j < i + blockSize; j++) src[j] = src[j - LZ4_DISTANCE_MAX];
     }
     prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+    prefs.compressionLevel = 3;
     frameSize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, src, srcSize, &prefs));
-    for (oi = 0; oi < ARRAY_SIZE(outSizes); oi++) {
-        arenaState_t* const a = (arenaState_t*)UT_malloc(sizeof(*a));   /* released after the decoder */
-        LZ4F_CustomMem mem;
-        LZ4F_dctx* dctx;
-        BYTE* out;
-        size_t pos = 0, dPos = 0, r = 1;
-        a->historyBufferSize = blockSize + 128 KB;   /* linked blocks : a block, and history */
-        a->arena = (BYTE*)UT_malloc(a->historyBufferSize + outSizes[oi]);
-        a->served = 0;
-        mem.customAlloc = arenaMalloc;
-        mem.customCalloc = arenaCalloc;
-        mem.customFree = arenaFree;
-        mem.opaqueState = a;
-        dctx = (LZ4F_dctx*)UT_defer(freeDctx, LZ4F_createDecompressionContext_advanced(mem, LZ4F_VERSION));
-        ASSERT(dctx != NULL);
-        out = a->arena + a->historyBufferSize;
-        while (r != 0) {
-            size_t cSize = frameSize - pos;
-            size_t dSize = MIN(outSizes[oi], srcSize - dPos);
-            r = LZ4F_OK(LZ4F_decompress(dctx, out, &dSize, frame + pos, &cSize, NULL));
-            ASSERT_MSG(cSize > 0 || dSize > 0 || r == 0, "no progress at position %u", (unsigned)pos);
-            memcpy(decoded + dPos, out, dSize);
-            pos += cSize;
-            dPos += dSize;
+    for (bi = 0; bi < ARRAY_SIZE(bufSizes); bi++) {
+        for (oi = 0; oi < ARRAY_SIZE(outSizes); oi++) {
+            arenaState_t* const a = (arenaState_t*)UT_malloc(sizeof(*a));   /* released after the decoder */
+            LZ4F_CustomMem mem;
+            LZ4F_dctx* dctx;
+            BYTE* out;
+            size_t pos = 0, dPos = 0, r = 1;
+            a->historyBufferSize = bufSizes[bi];
+            a->arena = (BYTE*)UT_malloc(a->historyBufferSize + outSizes[oi]);
+            a->served = 0;
+            mem.customAlloc = arenaMalloc;
+            mem.customCalloc = arenaCalloc;
+            mem.customFree = arenaFree;
+            mem.opaqueState = a;
+            dctx = (LZ4F_dctx*)UT_defer(freeDctx, LZ4F_createDecompressionContext_advanced(mem, LZ4F_VERSION));
+            ASSERT(dctx != NULL);
+            out = a->arena + a->historyBufferSize;
+            while (r != 0) {
+                size_t cSize = frameSize - pos;
+                size_t dSize = MIN(outSizes[oi], srcSize - dPos);
+                r = LZ4F_OK(LZ4F_decompress(dctx, out, &dSize, frame + pos, &cSize, NULL));
+                ASSERT_MSG(cSize > 0 || dSize > 0 || r == 0, "no progress at position %u", (unsigned)pos);
+                memcpy(decoded + dPos, out, dSize);
+                pos += cSize;
+                dPos += dSize;
+            }
+            ASSERT_EQ(a->served, 1);   /* the output follows the history buffer */
+            ASSERT_EQ(dPos, srcSize);
+            ASSERT_MSG(!memcmp(decoded, src, srcSize), "outputs of %u bytes : corrupted", (unsigned)outSizes[oi]);
+            UT_release(dctx);
+            UT_release(a->arena);
+            UT_release(a);
         }
-        ASSERT_EQ(a->served, 1);   /* the output follows the history buffer */
-        ASSERT_EQ(dPos, srcSize);
-        ASSERT_MSG(!memcmp(decoded, src, srcSize), "outputs of %u bytes : corrupted", (unsigned)outSizes[oi]);
-        UT_release(dctx);
-        UT_release(a->arena);
-        UT_release(a);
     }
 }
 
