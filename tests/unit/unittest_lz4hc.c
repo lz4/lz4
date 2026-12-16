@@ -1403,5 +1403,15 @@ TEST(setCompressionLevel_midHistory)
             ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, runBlock), runBlock);
             ASSERT_MEMEQ(decoded, inPtr, (size_t)runBlock);
         }
+
+        /* LZ4_compress_HC_destSize() calls LZ4_setCompressionLevel() after LZ4HC_init_internal()
+         * when no positions have been indexed yet : must not reset prefixStart. */
+        {   int srcSize = blockSize;
+            cSize = LZ4_compress_HC_destSize(junkState, block, dst, &srcSize, capacity, 2);
+            ASSERT(cSize > 0);
+            ASSERT_EQ(srcSize, blockSize);
+            ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, blockSize), blockSize);
+            ASSERT_MEMEQ(decoded, block, (size_t)blockSize);
+        }
     }
 }
