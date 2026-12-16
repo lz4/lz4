@@ -2425,7 +2425,7 @@ LZ4_decompress_generic(
      * where copying reliably 32-bytes is preferable to an unpredictable branch.
      * note : fast loop may show a regression for some client arm chips. */
 #if LZ4_FAST_DEC_LOOP
-        if ((oend - op) < FASTLOOP_SAFE_DISTANCE) {
+        if (((oend - op) < FASTLOOP_SAFE_DISTANCE) || ((dict == usingExtDict) && (dictEnd == NULL))) {
             DEBUGLOG(6, "move to safe decode loop");
             goto safe_decode;
         }
