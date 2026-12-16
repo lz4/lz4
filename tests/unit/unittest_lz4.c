@@ -894,9 +894,12 @@ TEST(compress_fast_continue_emptyInput)
     int const dictSize = 4 KB;
     int const bigSize = 32 KB;
     int const capacity = LZ4_COMPRESSBOUND(bigSize);
-    const char* const dict = (const char*)UT_sample((size_t)dictSize);
-    char* const buf = (char*)UT_sample((size_t)(dictSize + bigSize));
-    char* const sep = (char*)UT_malloc((size_t)dictSize);
+    /* single buffer with explicit 1-byte gaps so separate blocks can never be
+     * placed adjacent by slab/sanitizer allocators (e.g. MSan) */
+    char* const arena = (char*)UT_sample((size_t)(2 * dictSize + bigSize + 4));
+    const char* const dict = arena;
+    const char* const emptySep = arena + dictSize + 1;
+    char* const sep = arena + dictSize + 3;
     char* const dst = (char*)UT_malloc((size_t)capacity);
     char* const decoded = (char*)UT_malloc((size_t)dictSize);
     char* const saveBuf = (char*)UT_malloc((size_t)dictSize);
@@ -915,16 +918,16 @@ TEST(compress_fast_continue_emptyInput)
      * block 3 identical to block 1 must decode without block 1 */
     memcpy(sep, dict, (size_t)dictSize);
     ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
-    ASSERT_EQ(LZ4_compress_fast_continue(stream, buf, dst, 0, capacity, 1), 1);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, emptySep, dst, 0, capacity, 1), 1);
     ASSERT_EQ(dst[0], 0);
     cSize = LZ4_compress_fast_continue(stream, sep, dst, dictSize, capacity, 1);
     ASSERT(cSize > 0);
     ASSERT_EQ(LZ4_decompress_safe_usingDict(dst, decoded, cSize, dictSize, NULL, 0), dictSize);
     ASSERT_MEMEQ(decoded, sep, (size_t)dictSize);
 
-    /* NULL empty block and forceExtDict empty block must not trigger pointer UB and drop history */
+    /* separate-buffer, NULL, and forceExtDict empty blocks drop history without pointer UB */
     ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
-    ASSERT_EQ(LZ4_compress_fast_continue(stream, buf, dst, 0, capacity, 1), 1);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, emptySep, dst, 0, capacity, 1), 1);
     ASSERT_EQ(LZ4_saveDict(stream, saveBuf, dictSize), 0);
 
     ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
@@ -939,8 +942,8 @@ TEST(compress_fast_continue_emptyInput)
 
     /* zero-capacity call on fresh stream must not set dictSize > currentOffset */
     LZ4_initStream(stream, sizeof(*stream));
-    ASSERT_EQ(LZ4_compress_fast_continue(stream, buf, dst, dictSize, 0, 1), 0);
-    ASSERT(LZ4_compress_fast_continue(stream, buf + dictSize, dst, bigSize, capacity, 1) > 0);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, sep, dst, dictSize, 0, 1), 0);
+    ASSERT(LZ4_compress_fast_continue(stream, sep + dictSize, dst, bigSize, capacity, 1) > 0);
 }
 
 /* negative/oversized srcSize on a reused fastReset state must return 0 cleanly */
