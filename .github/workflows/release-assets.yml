@@ -22,12 +22,13 @@ jobs:
   windows-package:
     name: Windows package (${{ matrix.arch }})
     needs: source-tarball
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os || 'windows-latest' }}
     strategy:
       matrix:
         include:
           - { arch: win32, msystem: MINGW32 }
           - { arch: win64, msystem: MINGW64 }
+          - { arch: win-arm64, msystem: CLANGARM64, cc: clang, os: windows-11-arm }
     defaults:
       run:
         shell: msys2 {0}
@@ -44,20 +45,20 @@ jobs:
         msystem: ${{ matrix.msystem }}
         update: true
         install: make zip
-        pacboy: gcc:p
+        pacboy: ${{ matrix.cc || 'gcc' }}:p
 
     - name: Build lz4.exe
       run: |
-        gcc --version | head -1
+        cc --version | head -1
         CFLAGS="${CFLAGS:+$CFLAGS }-fstack-protector-strong" make -C programs lz4 V=1
 
     - name: Check lz4.exe
       run: |
         set -e
         programs/lz4.exe -V
-        # standalone, as contrib/windows-package/README.md states : no DLL besides Windows' own
+        # standalone, as contrib/windows-package/README.md states : no DLL besides Windows' own (UCRT for CLANGARM64)
         objdump -p programs/lz4.exe | grep 'DLL Name'
-        if objdump -p programs/lz4.exe | grep 'DLL Name' | grep -v -i -E 'KERNEL32\.dll|msvcrt\.dll'; then
+        if objdump -p programs/lz4.exe | grep 'DLL Name' | grep -v -i -E 'KERNEL32\.dll|msvcrt\.dll|api-ms-win-crt-[a-z0-9-]+\.dll'; then
             echo "unexpected DLL dependency"; exit 1
         fi
 

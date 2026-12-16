@@ -20,13 +20,15 @@ jobs:
       fail-fast: false
       matrix:
         system:
-          - { os: windows-2022, build_path: ".\\build\\VS2022" }
+          - { os: windows-2022, build_path: ".\\build\\VS2022", generator: "Visual Studio 17 2022" }
+          - { os: windows-11-arm, generator: "Visual Studio 18 2026" }  # no build_path : build/VS2022 has no ARM64 platform
 
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Build Win32 Debug
+      if: matrix.system.build_path
       # Switching to debug mode, since vs2022 optimizations seem to introduce a bug since July 2024
       run: |
         pushd ${{ matrix.system.build_path }}
@@ -34,6 +36,7 @@ jobs:
         popd
 
     - name: Build x64 Debug
+      if: matrix.system.build_path
       # Switching to debug mode, since vs2022 optimizations seem to introduce a bug since July 2024
       run: |
         pushd ${{ matrix.system.build_path }}
@@ -43,18 +46,18 @@ jobs:
     - name: Generate VS solution
       run: |
         pushd ".\\build\\visual"
-        .\\generate_vs2022.cmd
+        .\\generate_solution.cmd "${{ matrix.system.generator }}"
         popd
 
     - name: Build executable with generated solution
-      run: cmake --build "build/visual/Visual Studio 17 2022" --config Debug
+      run: cmake --build "build/visual/${{ matrix.system.generator }}" --config Debug
 
     - name: Run minimal runtime test
       run: |
-        & ".\\build\\visual\\Visual Studio 17 2022\\Debug\\lz4.exe" -vvV
-        & ".\\build\\visual\\Visual Studio 17 2022\\Debug\\lz4.exe" -bi1
-        & ".\\build\\visual\\Visual Studio 17 2022\\Debug\\lz4.exe" ".\\build\\visual\\Visual Studio 17 2022\\Debug\\lz4.exe"
-        & ".\\build\\visual\\Visual Studio 17 2022\\Debug\\lz4.exe" -t ".\\build\\visual\\Visual Studio 17 2022\\Debug\\lz4.exe.lz4"
+        & ".\\build\\visual\\${{ matrix.system.generator }}\\Debug\\lz4.exe" -vvV
+        & ".\\build\\visual\\${{ matrix.system.generator }}\\Debug\\lz4.exe" -bi1
+        & ".\\build\\visual\\${{ matrix.system.generator }}\\Debug\\lz4.exe" ".\\build\\visual\\${{ matrix.system.generator }}\\Debug\\lz4.exe"
+        & ".\\build\\visual\\${{ matrix.system.generator }}\\Debug\\lz4.exe" -t ".\\build\\visual\\${{ matrix.system.generator }}\\Debug\\lz4.exe.lz4"
 
   meson:
     name: Meson + Ninja
@@ -106,8 +109,12 @@ jobs:
         find ./staging
 
   meson-msvc:
-    name: Meson + Ninja (MSVC, shared library)
-    runs-on: windows-2022
+    name: Meson + Ninja (MSVC, shared library, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
