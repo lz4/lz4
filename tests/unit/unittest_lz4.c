@@ -883,27 +883,56 @@ TEST(compress_fast_continue_invalidInputSize)
     ASSERT_MEMEQ(saveBuf, dict, (size_t)dictSize);
 }
 
-/* empty input (including NULL) and zero-capacity calls must not corrupt stream history */
-TEST(compress_fast_continue_emptyInputKeepsHistory)
+/* empty input : contiguous 0-byte block keeps prefix history ;
+ * separate buffer (including NULL, or forceExtDict) advances past previous history
+ * so the next separate block only depends on the 0-byte block (lz4.h Note 3) */
+TEST(compress_fast_continue_emptyInput)
 {
     int const dictSize = 4 KB;
     int const bigSize = 32 KB;
     int const capacity = LZ4_COMPRESSBOUND(bigSize);
     const char* const dict = (const char*)UT_sample((size_t)dictSize);
     char* const buf = (char*)UT_sample((size_t)(dictSize + bigSize));
+    char* const sep = (char*)UT_malloc((size_t)dictSize);
     char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const decoded = (char*)UT_malloc((size_t)dictSize);
     char* const saveBuf = (char*)UT_malloc((size_t)dictSize);
     LZ4_stream_t* const stream = newStream();
+    int cSize;
+
+    /* contiguous empty block preserves prefix history ; zero-capacity fails without mutating it */
     ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
     ASSERT_EQ(LZ4_compress_fast_continue(stream, NULL, NULL, 0, 0, 1), 0);
-    ASSERT_EQ(LZ4_compress_fast_continue(stream, NULL, dst, 0, capacity, 1), 1);
-    ASSERT_EQ(dst[0], 0);
-    ASSERT_EQ(LZ4_compress_fast_continue(stream, buf, dst, 0, capacity, 1), 1);
-    ASSERT_EQ(dst[0], 0);
-    ASSERT_EQ(LZ4_compress_forceExtDict(stream, NULL, dst, 0), 1);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, dict + dictSize, dst, 0, capacity, 1), 1);
     ASSERT_EQ(dst[0], 0);
     ASSERT_EQ(LZ4_saveDict(stream, saveBuf, dictSize), dictSize);
     ASSERT_MEMEQ(saveBuf, dict, (size_t)dictSize);
+
+    /* separate-buffer empty block drops previous history (double-buffer / Note 3 contract) :
+     * block 3 identical to block 1 must decode without block 1 */
+    memcpy(sep, dict, (size_t)dictSize);
+    ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, buf, dst, 0, capacity, 1), 1);
+    ASSERT_EQ(dst[0], 0);
+    cSize = LZ4_compress_fast_continue(stream, sep, dst, dictSize, capacity, 1);
+    ASSERT(cSize > 0);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict(dst, decoded, cSize, dictSize, NULL, 0), dictSize);
+    ASSERT_MEMEQ(decoded, sep, (size_t)dictSize);
+
+    /* NULL empty block and forceExtDict empty block must not trigger pointer UB and drop history */
+    ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, buf, dst, 0, capacity, 1), 1);
+    ASSERT_EQ(LZ4_saveDict(stream, saveBuf, dictSize), 0);
+
+    ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_fast_continue(stream, NULL, dst, 0, capacity, 1), 1);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_saveDict(stream, saveBuf, dictSize), 0);
+
+    ASSERT_EQ(LZ4_loadDict(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_forceExtDict(stream, NULL, dst, 0), 1);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_saveDict(stream, saveBuf, dictSize), 0);
 
     /* zero-capacity call on fresh stream must not set dictSize > currentOffset */
     LZ4_initStream(stream, sizeof(*stream));

@@ -2072,6 +2072,15 @@ int LZ4_compress_fast_continue (LZ4_stream_t* LZ4_stream,
 {
     if ((U32)inputSize > (U32)LZ4_MAX_INPUT_SIZE || maxOutputSize <= 0) return 0;
     if (inputSize == 0) {
+        LZ4_stream_t_internal* const streamPtr = &LZ4_stream->internal_donotuse;
+        const char* const dictEnd = streamPtr->dictSize
+            ? (const char*)streamPtr->dictionary + streamPtr->dictSize : NULL;
+        /* Contiguous 0-byte block preserves prefix history ; a separate buffer
+         * (including NULL) advances past the previous block (see lz4.h Note 3). */
+        if (dictEnd != source) {
+            streamPtr->dictionary = (const BYTE*)source;
+            streamPtr->dictSize = 0;
+        }
         assert(dest != NULL);
         dest[0] = 0;
         return 1;
@@ -2095,6 +2104,8 @@ int LZ4_compress_forceExtDict (LZ4_stream_t* LZ4_dict, const char* source, char*
 
     if ((U32)srcSize > (U32)LZ4_MAX_INPUT_SIZE) return 0;
     if (srcSize == 0) {
+        streamPtr->dictionary = (const BYTE*)source;
+        streamPtr->dictSize = 0;
         assert(dest != NULL);
         dest[0] = 0;
         return 1;
