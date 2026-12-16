@@ -636,34 +636,66 @@ TEST(compress_HC_continue_invalidParamsKeepHistory)
     ASSERT_MEMEQ(dst, ref, (size_t)refSize);
 }
 
-/* empty input (including NULL) must emit an empty block without dropping history or dictCtx */
-TEST(compress_HC_continue_emptyInputKeepsHistory)
+/* empty input : contiguous 0-byte block keeps prefix history ;
+ * separate buffer (including NULL) advances the segment window so a subsequent
+ * separate block only depends on the 0-byte block (successive-dictionary contract) */
+TEST(compress_HC_continue_emptyInput)
 {
     int const dictSize = 4 KB;
     int const capacity = LZ4_COMPRESSBOUND(dictSize);
-    const char* const dict = (const char*)UT_sample((size_t)dictSize);
-    const char* const src = (const char*)UT_sample((size_t)dictSize);
+    /* single buffer with explicit 1-byte gaps so separate blocks can never be
+     * placed adjacent by slab/sanitizer allocators (e.g. MSan) */
+    char* const arena = (char*)UT_sample((size_t)(2 * dictSize + 4));
+    const char* const dict = arena;
+    const char* const emptySep = arena + dictSize + 1;
+    char* const sep = arena + dictSize + 3;
     char* const ref = (char*)UT_malloc((size_t)capacity);
     char* const dst = (char*)UT_malloc((size_t)capacity);
+    char* const decoded = (char*)UT_malloc((size_t)dictSize);
     char* const saveBuf = (char*)UT_malloc((size_t)dictSize);
     LZ4_streamHC_t* const stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
     LZ4_streamHC_t* const dictStream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
     int zero = 0;
     int refSize, cSize;
 
+    /* contiguous empty block preserves prefix history ; zero-capacity fails without mutating it */
     ASSERT_EQ(LZ4_loadDictHC(stream, dict, dictSize), dictSize);
     ASSERT_EQ(LZ4_compress_HC_continue(stream, NULL, NULL, 0, 0), 0);
-    ASSERT_EQ(LZ4_compress_HC_continue(stream, NULL, dst, 0, capacity), 1);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, dict + dictSize, dst, 0, capacity), 1);
     ASSERT_EQ(dst[0], 0);
-    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, 0, capacity), 1);
-    ASSERT_EQ(dst[0], 0);
-    ASSERT_EQ(LZ4_compress_HC_continue_destSize(stream, NULL, dst, &zero, capacity), 1);
+    ASSERT_EQ(LZ4_compress_HC_continue_destSize(stream, dict + dictSize, dst, &zero, capacity), 1);
     ASSERT_EQ(zero, 0);
     ASSERT_EQ(dst[0], 0);
     ASSERT_EQ(LZ4_saveDictHC(stream, saveBuf, dictSize), dictSize);
     ASSERT_MEMEQ(saveBuf, dict, (size_t)dictSize);
 
-    /* attached dictionary must also survive 0-byte blocks */
+    /* separate-buffer empty block advances past previous history :
+     * block 3 identical to block 1 must decode without block 1 */
+    memcpy(sep, dict, (size_t)dictSize);
+    ASSERT_EQ(LZ4_loadDictHC(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, emptySep, dst, 0, capacity), 1);
+    ASSERT_EQ(dst[0], 0);
+    cSize = LZ4_compress_HC_continue(stream, sep, dst, dictSize, capacity);
+    ASSERT(cSize > 0);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict(dst, decoded, cSize, dictSize, NULL, 0), dictSize);
+    ASSERT_MEMEQ(decoded, sep, (size_t)dictSize);
+
+    /* NULL empty block must not trigger pointer UB and advances past previous history */
+    ASSERT_EQ(LZ4_loadDictHC(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, NULL, dst, 0, capacity), 1);
+    ASSERT_EQ(dst[0], 0);
+    ASSERT_EQ(LZ4_saveDictHC(stream, saveBuf, dictSize), 0);
+
+    ASSERT_EQ(LZ4_loadDictHC(stream, dict, dictSize), dictSize);
+    ASSERT_EQ(LZ4_compress_HC_continue_destSize(stream, NULL, dst, &zero, capacity), 1);
+    ASSERT_EQ(zero, 0);
+    ASSERT_EQ(dst[0], 0);
+    cSize = LZ4_compress_HC_continue(stream, sep, dst, dictSize, capacity);
+    ASSERT(cSize > 0);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict(dst, decoded, cSize, dictSize, NULL, 0), dictSize);
+    ASSERT_MEMEQ(decoded, sep, (size_t)dictSize);
+
+    /* attached dictionary before any history survives 0-byte blocks */
     ASSERT_EQ(LZ4_loadDictHC(dictStream, dict, dictSize), dictSize);
     LZ4_resetStreamHC_fast(stream, LZ4HC_CLEVEL_DEFAULT);
     LZ4_attach_HC_dictionary(stream, dictStream);
@@ -673,7 +705,7 @@ TEST(compress_HC_continue_emptyInputKeepsHistory)
     LZ4_resetStreamHC_fast(stream, LZ4HC_CLEVEL_DEFAULT);
     LZ4_attach_HC_dictionary(stream, dictStream);
     ASSERT_EQ(LZ4_compress_HC_continue(stream, NULL, dst, 0, capacity), 1);
-    ASSERT_EQ(LZ4_compress_HC_continue(stream, src, dst, 0, capacity), 1);
+    ASSERT_EQ(LZ4_compress_HC_continue(stream, emptySep, dst, 0, capacity), 1);
     cSize = LZ4_compress_HC_continue(stream, dict, dst, dictSize, capacity);
     ASSERT_EQ(cSize, refSize);
     ASSERT_MEMEQ(dst, ref, (size_t)refSize);
