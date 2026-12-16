@@ -1898,6 +1898,11 @@ LZ4_compressHC_continue_generic (LZ4_streamHC_t* LZ4_streamHCPtr,
     if ((U32)*srcSizePtr > (U32)LZ4_MAX_INPUT_SIZE) return 0;
     if (dstCapacity < 1) return 0;
     if (*srcSizePtr == 0) {
+        /* Contiguous 0-byte block preserves prefix history ; a separate buffer
+         * (including NULL) advances the segment window so a subsequent separate
+         * block only depends on the 0-byte block (matching LZ4_compress_fast_continue()). */
+        if ((ctxPtr->prefixStart != NULL) && ((const BYTE*)src != ctxPtr->end))
+            LZ4HC_setExternalDict(ctxPtr, (const BYTE*)src);
         assert(dst != NULL);
         *dst = 0;
         return 1;
