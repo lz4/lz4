@@ -1646,7 +1646,6 @@ LZ4_SEPARATE_FUNCTION int LZ4_compress_fastReset_unguarded(void* state, const ch
     acceleration = LZ4_clampAcceleration(acceleration);
     assert(ctx != NULL);
 
-    if ((U32)srcSize > (U32)LZ4_MAX_INPUT_SIZE) return 0;
     if (dstCapacity >= LZ4_compressBound(srcSize)) {
         return LZ4_compress_fastReset_generic(ctx, src, dst, srcSize, 0, notLimited, acceleration);
     } else {
@@ -1656,6 +1655,7 @@ LZ4_SEPARATE_FUNCTION int LZ4_compress_fastReset_unguarded(void* state, const ch
 
 int LZ4_compress_fast_extState_fastReset(void* state, const char* src, char* dst, int srcSize, int dstCapacity, int acceleration)
 {
+    if ((U32)srcSize > (U32)LZ4_MAX_INPUT_SIZE) return 0;
     if (LZ4_outputMayWrap(dst, srcSize)) return LZ4_compress_exact((LZ4_stream_t*)state, src, dst, srcSize, dstCapacity, acceleration);
     return LZ4_compress_fastReset_unguarded(state, src, dst, srcSize, dstCapacity, acceleration);
 }
