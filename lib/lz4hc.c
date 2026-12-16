@@ -1777,24 +1777,20 @@ void LZ4_resetStreamHC_fast (LZ4_streamHC_t* LZ4_streamHCPtr, int compressionLev
     LZ4_setCompressionLevel(LZ4_streamHCPtr, compressionLevel);
 }
 
-/* the tables of @ctx can still reference its history : current block, or extDict */
-static int LZ4HC_hasPositions(const LZ4HC_CCtx_internal* ctx)
-{
-    return (ctx->prefixStart != NULL)
-        && ((ctx->end > ctx->prefixStart) || (ctx->dictLimit > ctx->lowLimit));
-}
-
 void LZ4_setCompressionLevel(LZ4_streamHC_t* LZ4_streamHCPtr, int compressionLevel)
 {
     LZ4HC_CCtx_internal* const ctxPtr = &LZ4_streamHCPtr->internal_donotuse;
     DEBUGLOG(5, "LZ4_setCompressionLevel(%p, %d)", LZ4_streamHCPtr, compressionLevel);
     if (compressionLevel < 1) compressionLevel = LZ4HC_CLEVEL_DEFAULT;
     if (compressionLevel > LZ4HC_CLEVEL_MAX) compressionLevel = LZ4HC_CLEVEL_MAX;
-    /* lz4mid indexes positions without writing their chainTable entry, which the other levels read :
-     * drop the hash table, so that they can no longer be referenced (see LZ4HC_clearTables()) */
+    /* lz4mid (levels 1-2) indexes positions without writing their chainTable entries,
+     * which other levels read both via hashTable and via LZ4HC_patternSegment() :
+     * drop the incompatible history in O(1) when crossing the lz4mid boundary. */
     if (!isLevelCompatible(ctxPtr->compressionLevel, compressionLevel)
-      && LZ4HC_hasPositions(ctxPtr))
-        LZ4HC_clearTables(ctxPtr);
+      && (ctxPtr->prefixStart != NULL)) {
+        LZ4_resetStreamHC_fast(LZ4_streamHCPtr, compressionLevel);
+        return;
+    }
     ctxPtr->compressionLevel = (short)compressionLevel;
 }
 

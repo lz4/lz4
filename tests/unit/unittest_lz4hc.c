@@ -1357,4 +1357,51 @@ TEST(setCompressionLevel_midHistory)
     ASSERT_MEMEQ(dst, ref, (size_t)refSize);
     ASSERT_EQ(LZ4_decompress_safe_usingDict(dst, decoded, cSize, blockSize, src, (int)dictSize), blockSize);
     ASSERT_MEMEQ(decoded, block, (size_t)blockSize);
+
+    /* Repeated-byte run across the history boundary : LZ4HC_patternSegment() scans raw bytes
+     * backwards and jumps directly into chainTable without going through hashTable.
+     * Exercise freshly allocated states (uninitialized chainTable under MSan) in contiguous,
+     * extDict, and multi-block L2 -> L9 switches. */
+    {   int const runBlock = 1 KB;
+        char* const patBuf = (char*)UT_malloc(dictSize + (size_t)runBlock);
+        char* const sepBuf = (char*)UT_malloc((size_t)runBlock + 16);
+        char* const bigDst = (char*)UT_malloc((size_t)LZ4_compressBound((int)dictSize));
+        int mode;
+
+        memset(patBuf, 'B', dictSize + (size_t)runBlock);
+        memset(patBuf + dictSize - 200, 'A', 200);
+        memset(patBuf + dictSize, 'A', 60);
+        patBuf[dictSize + 60] = 'C';
+        memset(patBuf + dictSize + 61, 'A', 100);
+        memcpy(sepBuf, patBuf + dictSize, (size_t)runBlock);
+        memset(sepBuf + runBlock, 'A', 16);
+
+        for (mode = 0; mode < 3; mode++) {
+            LZ4_streamHC_t* const msanState = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+            const char* inPtr = NULL;
+            LZ4_initStreamHC(msanState, sizeof(*msanState));
+            LZ4_setCompressionLevel(msanState, 2);
+            if (mode == 0) {
+                /* loadDictHC(L2) -> setCompressionLevel(L9) -> contiguous block */
+                ASSERT_EQ(LZ4_loadDictHC(msanState, patBuf, (int)dictSize), (int)dictSize);
+                LZ4_setCompressionLevel(msanState, 9);
+                inPtr = patBuf + dictSize;
+            } else if (mode == 1) {
+                /* loadDictHC(L2) -> setCompressionLevel(L9) -> separate (extDict) block */
+                ASSERT_EQ(LZ4_loadDictHC(msanState, patBuf, (int)dictSize), (int)dictSize);
+                LZ4_setCompressionLevel(msanState, 9);
+                inPtr = sepBuf;
+            } else {
+                /* block1(L2) -> block2(extDict, L2) -> setCompressionLevel(L9) -> block3(contiguous, L9) */
+                ASSERT(LZ4_compress_HC_continue(msanState, patBuf, bigDst, (int)dictSize, LZ4_compressBound((int)dictSize)) > 0);
+                ASSERT(LZ4_compress_HC_continue(msanState, sepBuf, dst, 16, capacity) > 0);
+                LZ4_setCompressionLevel(msanState, 9);
+                inPtr = sepBuf + 16;
+            }
+            cSize = LZ4_compress_HC_continue(msanState, inPtr, dst, runBlock, capacity);
+            ASSERT(cSize > 0);
+            ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, runBlock), runBlock);
+            ASSERT_MEMEQ(decoded, inPtr, (size_t)runBlock);
+        }
+    }
 }
