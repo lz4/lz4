@@ -1,0 +1,15 @@
+name = "lz4-spec"
+version = "0.1.0"
+defaultTargets = ["Lz4"]
+
+[[lean_lib]]
+name = "Lz4"
+globs = ["Lz4", "Lz4.+", "Theorems"]
+# Optimized native code: the decoder is compiled, never
+# interpreted, in tests and CI.
+moreLeancArgs = ["-O3", "-DNDEBUG"]
+
+[[lean_exe]]
+name = "Lz4Decoder"
+root = "Lz4Decoder"
+moreLeancArgs = ["-O3", "-DNDEBUG"]
