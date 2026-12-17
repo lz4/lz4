@@ -3189,13 +3189,15 @@ static LZ4F_errorCode_t LZ4F_ensureTmpOut(LZ4F_dctx* dctx, size_t needed)
 static void LZ4F_moveDictBeforeTmpOut(LZ4F_dctx* dctx, size_t flushSize)
 {
     size_t const preserveSize = (size_t)(dctx->tmpOut - dctx->tmpOutBuffer);
-    size_t copySize = 64 KB - dctx->tmpOutSize;
-    const BYTE* const oldDictEnd = dctx->dict + dctx->dictSize - dctx->tmpOutStart;
-    if (dctx->tmpOutSize > 64 KB) copySize = 0;
-    if (copySize > preserveSize) copySize = preserveSize;
     assert(dctx->tmpOutBuffer != NULL);
 
-    LZ4_memcpy(dctx->tmpOutBuffer + preserveSize - copySize, oldDictEnd - copySize, copySize);
+    if ((dctx->tmpOutSize < 64 KB) && (preserveSize > 0)) {
+        size_t const copySize = MIN(64 KB - dctx->tmpOutSize, preserveSize);
+        assert(dctx->dictSize >= dctx->tmpOutStart + copySize);
+        LZ4_memcpy(dctx->tmpOutBuffer + preserveSize - copySize,
+                   dctx->dict + (dctx->dictSize - dctx->tmpOutStart - copySize),
+                   copySize);
+    }
 
     dctx->dict = dctx->tmpOutBuffer;
     dctx->dictSize = preserveSize + dctx->tmpOutStart + flushSize;
