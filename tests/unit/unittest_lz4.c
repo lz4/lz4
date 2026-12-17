@@ -292,6 +292,9 @@ TEST(decompress_safe_zeroCapacity)
     ASSERT(LZ4_decompress_safe(empty, dst, 2, 0) < 0);   /* trailing byte */
     ASSERT(LZ4_decompress_safe(literal, dst, 2, 0) < 0);
     ASSERT_EQ(LZ4_decompress_safe_partial(cBlock, dst, cSize, 0, 0), 0);
+    ASSERT_EQ(LZ4_decompress_safe(empty, NULL, 1, 0), 0);
+    ASSERT_EQ(LZ4_decompress_safe_partial(cBlock, NULL, cSize, 0, 0), 0);
+    ASSERT(LZ4_decompress_safe(empty, dst, -1, 1) < 0);
     ASSERT(LZ4_decompress_safe(cBlock, dst, cSize, -1) < 0);
 }
 

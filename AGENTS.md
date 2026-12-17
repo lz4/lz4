@@ -38,8 +38,10 @@ Pull requests target the `dev` branch.
 - API contracts : untrusted input data (compressed blocks, frames, CLI files) must always be validated,
   never causing UB or crashes. Caller-supplied C arguments follow documented API contracts :
   functions without an error return (e.g. `LZ4F_compressBound*()`) assume valid arguments (`assert()` in debug
-  builds) — do not add silent fallbacks or tests for out-of-contract arguments (e.g. uninitialized structs or
-  out-of-range enum values).
+  builds), and passing a `NULL` buffer or dictionary with a positive size is likewise a caller contract
+  violation (`assert()`, not a runtime error check on hot paths) — do not add silent fallbacks, defensive
+  `NULL` checks for out-of-contract `(NULL, size > 0)` calls, or tests for out-of-contract arguments
+  (e.g. uninitialized structs or out-of-range enum values).
 - `NEWS` lists significant user-visible changes, not every change : data corruption or memory safety
   in valid usage, major features, API or behavior changes users must act on, large speed or ratio changes.
   Such a change gets its line in the same pull request : short, in the style of previous versions.
