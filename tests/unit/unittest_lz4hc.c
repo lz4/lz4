@@ -298,6 +298,7 @@ TEST(slideInputBufferHC)
         ASSERT_MEMEQ(decoded, src, (size_t)(2 * blockSize));
 
         ASSERT(LZ4_slideInputBufferHC(ctx) == buffer);
+        ASSERT(LZ4_slideInputBufferHC(ctx) == NULL);   /* already reset : prefixStart == NULL must not trigger pointer UB */
         memcpy(buffer, src + 2 * blockSize, (size_t)blockSize);
         refSize = LZ4_compress_HC(buffer, ref, blockSize, capacity, g_levels[l]);
         ASSERT(refSize > 0);
@@ -939,6 +940,88 @@ TEST(compress_HC_continue_beyond2GB)
             memmove(history, history + blockSize, 2 * blockSize);
         }
     }
+}
+
+/* Reaching the 2 GB index threshold with an empty prefix (end == prefixStart, via saveDictHC(0/3),
+ * a separate 0-byte block, or destSize(1) consuming 0 bytes) must re-initialize dictLimit >= 64 KB
+ * rather than leaving dictLimit == 0 and prefixStart == NULL (which caused NULL+4 UB, OOB reads,
+ * and offset-0 corruption). Tested from 0xA5-filled state (uninitialized chainTable) across all
+ * HC parser strategies (lz4mid, hash chain, optimal parser with favorDecSpeed). */
+TEST(compress_HC_continue_beyond2GB_emptyPrefix)
+{
+    static const int levels[] = { LZ4HC_CLEVEL_MIN, LZ4HC_CLEVEL_DEFAULT, LZ4HC_CLEVEL_OPT_MIN };
+    enum { chunkSize = 1 MB, testSize = 8 KB };
+    int const dstCap = LZ4_COMPRESSBOUND(chunkSize);
+    char* const zbuf = (char*)UT_malloc((size_t)chunkSize + 64);
+    char* const dst  = (char*)UT_malloc((size_t)dstCap);
+    const char* const src = (const char*)UT_fixedSample(testSize);
+    char* const decoded = (char*)UT_malloc(testSize);
+    char* const sep = (char*)UT_malloc(64);
+    LZ4_streamHC_t* const baseStream = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const lvlBase = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const stream = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    size_t l;
+    int n, mode, pushPast;
+    memset(zbuf, 0, (size_t)chunkSize + 64);
+    memset(sep, 0, 64);
+
+    /* Start with poisoned chainTable to expose uninitialized chain reads */
+    memset(baseStream, 0xA5, sizeof(*baseStream));
+    ASSERT(LZ4_initStreamHC(baseStream, sizeof(*baseStream)) != NULL);
+    LZ4_setCompressionLevel(baseStream, LZ4HC_CLEVEL_MIN);   /* lz4mid : fast on zeros */
+
+    /* Advance endIndex to 2 GB - 12 KB (64 KB + 2047 MB + 948 KB) */
+    for (n = 0; n < 2047; n++) {
+        ASSERT(LZ4_compress_HC_continue(baseStream, zbuf + (n & 1), dst, chunkSize, dstCap) > 0);
+    }
+    ASSERT(LZ4_compress_HC_continue(baseStream, zbuf + 2, dst, 948 KB, dstCap) > 0);
+
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        /* Switch to target level before creating mode 2/3 external-dict history :
+         * saveDictHC(0) clears hasPositions without resetting dictLimit, so switching
+         * from lz4mid to L9/L10 keeps dictLimit == 2 GB - 12 KB and poisoned chainTable[0]. */
+        memcpy(lvlBase, baseStream, sizeof(*lvlBase));
+        ASSERT_EQ(LZ4_saveDictHC(lvlBase, sep, 0), 0);
+        LZ4_setCompressionLevel(lvlBase, levels[l]);
+        LZ4_favorDecompressionSpeed(lvlBase, levels[l] >= LZ4HC_CLEVEL_OPT_MIN);
+        /* Prime an 8 KB live prefix at target level : endIndex = 2 GB - 4 KB */
+        ASSERT(LZ4_compress_HC_continue(lvlBase, zbuf + 2, dst, 8 KB, dstCap) > 0);
+
+        for (pushPast = 0; pushPast <= 1; pushPast++) {
+            if (pushPast) {
+                /* Without *srcSizePtr accounting, pushes endIndex to 2 GB + 4 KB ;
+                 * with the fix, cleanly reloads the 8 KB prefix before crossing 2 GB. */
+                ASSERT(LZ4_compress_HC_continue(lvlBase, zbuf + 3, dst, 8 KB, dstCap) > 0);
+            }
+
+            for (mode = 0; mode < 5; mode++) {
+                int cSize;
+                memcpy(stream, lvlBase, sizeof(*stream));
+
+                /* Produce empty prefix (end == prefixStart) while keeping dictLimit near/above 2 GB */
+                if (mode == 0) {
+                    ASSERT_EQ(LZ4_saveDictHC(stream, sep, 0), 0);
+                } else if (mode == 1) {
+                    ASSERT_EQ(LZ4_saveDictHC(stream, sep, 3), 0);   /* < 4 clamps to 0 */
+                } else if (mode == 2) {
+                    ASSERT_EQ(LZ4_compress_HC_continue(stream, sep, dst, 0, dstCap), 1);
+                    ASSERT_EQ(dst[0], 0);
+                } else if (mode == 3) {
+                    int sz = 64;
+                    ASSERT_EQ(LZ4_compress_HC_continue_destSize(stream, sep, dst, &sz, 1), 1);
+                    ASSERT_EQ(sz, 0);
+                } else {
+                    ASSERT_EQ(LZ4_saveDictHC(stream, NULL, 0), 0);
+                }
+
+                cSize = LZ4_compress_HC_continue(stream, src, dst, testSize, dstCap);
+                ASSERT_MSG(cSize > 0, "pushPast=%i mode=%i level=%i : compression failed",
+                           pushPast, mode, levels[l]);
+                ASSERT_MSG(LZ4_decompress_safe(dst, decoded, cSize, testSize) == testSize
+                           && !memcmp(decoded, src, testSize),
+                           "pushPast=%i mode=%i level=%i : corrupted output",
+                           pushPast, mode, levels[l]);
+    }   }   }
 }
 
 

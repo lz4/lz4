@@ -258,12 +258,13 @@ static void LZ4HC_clearTables (LZ4HC_CCtx_internal* hc4)
 static void LZ4HC_init_internal (LZ4HC_CCtx_internal* hc4, const BYTE* start)
 {
     size_t const bufferSize = (size_t)(hc4->end - hc4->prefixStart);
-    size_t newStartingOffset = bufferSize + hc4->dictLimit;
+    size_t newStartingOffset;
     DEBUGLOG(5, "LZ4HC_init_internal");
-    assert(newStartingOffset >= bufferSize);  /* check overflow */
-    if (newStartingOffset > 1 GB) {
+    if ((hc4->dictLimit > 1 GB) || (bufferSize > (size_t)(1 GB) - hc4->dictLimit)) {
         LZ4HC_clearTables(hc4);
         newStartingOffset = 0;
+    } else {
+        newStartingOffset = bufferSize + hc4->dictLimit;
     }
     newStartingOffset += 64 KB;
     hc4->nextToUpdate = (U32)newStartingOffset;
@@ -1867,7 +1868,7 @@ static void LZ4HC_setExternalDict(LZ4HC_CCtx_internal* ctxPtr, const BYTE* newBl
     if (LZ4HC_getCLevelParams(ctxPtr->compressionLevel).strat != lz4mid) {
         U32 const endIdx = ctxPtr->dictLimit + (U32)(ctxPtr->end - ctxPtr->prefixStart);
         U32 idx;
-        if (ctxPtr->end >= ctxPtr->prefixStart + 4)
+        if ((size_t)(ctxPtr->end - ctxPtr->prefixStart) >= 4)
             LZ4HC_Insert (ctxPtr, ctxPtr->end-3);  /* Referencing remaining dictionary content */
         /* last positions can't be inserted : don't leave stale chains from previous history */
         for (idx = ctxPtr->nextToUpdate; idx < endIdx; idx++)
@@ -1912,12 +1913,25 @@ LZ4_compressHC_continue_generic (LZ4_streamHC_t* LZ4_streamHCPtr,
     if (ctxPtr->prefixStart == NULL)
         LZ4HC_init_internal (ctxPtr, (const BYTE*) src);
 
-    /* Check overflow */
-    if ((size_t)(ctxPtr->end - ctxPtr->prefixStart) + ctxPtr->dictLimit > 2 GB) {
-        size_t dictSize = (size_t)(ctxPtr->end - ctxPtr->prefixStart);
-        if (dictSize > 64 KB) dictSize = 64 KB;
-        LZ4_loadDictHC(LZ4_streamHCPtr, (const char*)(ctxPtr->end) - dictSize, (int)dictSize);
-    }
+    /* Check overflow : keep endIndex <= 2 GB (including incoming input) so prefix
+     * offsets stay below 2 GB and U32 indexes never wrap. */
+    {   size_t const prefixSize = (size_t)(ctxPtr->end - ctxPtr->prefixStart);
+        size_t const maxEndIndex = (size_t)(2 GB) - (size_t)*srcSizePtr;
+        if ((ctxPtr->dictLimit > maxEndIndex) || (prefixSize > maxEndIndex - ctxPtr->dictLimit)) {
+            size_t const dictSize = (prefixSize > 64 KB) ? 64 KB : prefixSize;
+            if (dictSize == 0) {
+                /* LZ4_loadDictHC(..., 0) leaves prefixStart == NULL and dictLimit == 0 :
+                 * re-initialize directly so dictLimit stays >= 64 KB. */
+                if ((const BYTE*)src != ctxPtr->end)
+                    ctxPtr->dictCtx = NULL;
+                LZ4HC_clearTables(ctxPtr);
+                ctxPtr->dictLimit = 0;
+                ctxPtr->prefixStart = NULL;
+                ctxPtr->end = NULL;
+                LZ4HC_init_internal(ctxPtr, (const BYTE*)src);
+            } else {
+                LZ4_loadDictHC(LZ4_streamHCPtr, (const char*)(ctxPtr->end) - dictSize, (int)dictSize);
+    }   }   }
 
     /* Check if blocks follow each other */
     if ((const BYTE*)src != ctxPtr->end)
@@ -2458,7 +2472,7 @@ int LZ4_compressHC2_limitedOutput_continue (void* LZ4HC_Data, const char* src, c
 char* LZ4_slideInputBufferHC(void* LZ4HC_Data)
 {
     LZ4HC_CCtx_internal* const s = &((LZ4_streamHC_t*)LZ4HC_Data)->internal_donotuse;
-    const BYTE* const bufferStart = s->prefixStart - s->dictLimit + s->lowLimit;
+    const BYTE* const bufferStart = (s->prefixStart == NULL) ? NULL : (s->prefixStart - (s->dictLimit - s->lowLimit));
     LZ4_resetStreamHC_fast((LZ4_streamHC_t*)LZ4HC_Data, s->compressionLevel);
     /* ugly conversion trick, required to evade (const char*) -> (char*) cast-qual warning :( */
     return (char*)(uptrval)bufferStart;
