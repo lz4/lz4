@@ -575,6 +575,7 @@ LZ4IO_openDstFile(const UTIL_dir_t* dir, const char* dstFileName, const LZ4IO_pr
 {
     FILE* f;
     int overwrite = prefs->overwrite;
+    int dstError = 0;
     assert(dstFileName != NULL);
 
     if (LZ4IO_isStdout(dstFileName)) {
@@ -606,12 +607,12 @@ LZ4IO_openDstFile(const UTIL_dir_t* dir, const char* dstFileName, const LZ4IO_pr
 #if PLATFORM_POSIX_VERSION >= 1
         {
             stat_t srcStat;
-            int createNew = !LZ4IO_isDevNull(dstFileName);
+            struct stat dstStat;
+            int createNew = 1;
             /* Like gzip/xz, overwrite creates a new inode rather than truncating in place,
              * so a pre-existing file's permissions/readers are not inherited and symlinks
              * are replaced rather than followed. */
-            if (overwrite && createNew) {
-                struct stat dstStat;
+            if (overwrite && !LZ4IO_isDevNull(dstFileName)) {
                 if (UTIL_lstatAt(dir, dstFileName, &dstStat) == 0) {
                     if (S_ISREG(dstStat.st_mode) || (S_ISLNK(dstStat.st_mode) && !UTIL_isInSubdir(dir))) {
                         if (UTIL_removeAt(dir, dstFileName) != 0 && errno != ENOENT) {
@@ -619,20 +620,55 @@ LZ4IO_openDstFile(const UTIL_dir_t* dir, const char* dstFileName, const LZ4IO_pr
                             return NULL;
                         }
                     } else {
-                        /* Special files (FIFO, device) and directories are not unlinked;
+                        /* Special files (FIFO, device) and directories are not unlinked :
+                         * they are reopened in place, so that a reader of a FIFO keeps it.
                          * symlinks below -r fail with O_NOFOLLOW in UTIL_openAt(). */
                         createNew = 0;
                     }
                 } else if (errno != ENOENT) {
-                    createNew = 0;
+                    DISPLAYLEVEL(1, "%s: %s\n", dstFileName, strerror(errno));
+                    return NULL;
                 }
             }
-            {   int const flags = O_WRONLY | O_CREAT | (createNew ? O_EXCL : O_TRUNC);
-                /* a new file stays private until the source's permissions are copied, once it is complete */
-                int const mode = (srcFileName != NULL && !LZ4IO_isStdin(srcFileName)
-                               && !LZ4IO_isDevNull(dstFileName) && UTIL_getFileStatAt(dir, srcFileName, &srcStat))
-                               ? (S_IRUSR | S_IWUSR) : 0666;
-                int const fd = UTIL_openAt(dir, dstFileName, flags, mode);
+            {   int fd;
+                if (LZ4IO_isDevNull(dstFileName)) {
+                    /* /dev/null is a symbolic link on some systems (ex : Solaris, illumos) :
+                     * open it as given, neither creating, truncating nor refusing a link */
+                    fd = UTIL_openAt(dir, dstFileName, O_WRONLY, 0);
+                } else {
+                    int flags = O_WRONLY | (createNew ? (O_CREAT | O_EXCL) : 0);
+#if defined(O_NOFOLLOW)
+                    /* a file opened in place must not be a link substituted since lstat() ;
+                     * a new file is created with O_CREAT | O_EXCL, which already refuses one */
+                    if (!createNew) flags |= O_NOFOLLOW;
+#endif
+                    /* a new file stays private until the source's permissions are copied, once it is complete */
+                    {   int const mode = (srcFileName != NULL && !LZ4IO_isStdin(srcFileName)
+                                       && UTIL_getFileStatAt(dir, srcFileName, &srcStat))
+                                       ? (S_IRUSR | S_IWUSR) : 0666;
+                        fd = UTIL_openAt(dir, dstFileName, flags, createNew ? mode : 0);
+                    }
+                    if (fd >= 0 && !createNew) {
+                        /* Opened without O_TRUNC : the name may have been replaced since lstat().
+                         * O_NOFOLLOW refuses a symbolic link, but a hard link to another file
+                         * passes, so check that what was opened is what lstat() saw. */
+                        struct stat openedStat;
+                        if (UTIL_fstat(fd, &openedStat) != 0) {
+                            /* can't tell what was opened : don't write through it */
+                            DISPLAYLEVEL(1, "%s: %s\n", dstFileName, strerror(errno));
+                            close(fd);
+                            fd = -1;
+                            dstError = 1;
+                        } else if (S_ISREG(openedStat.st_mode)
+                                || openedStat.st_dev != dstStat.st_dev
+                                || openedStat.st_ino != dstStat.st_ino) {
+                            DISPLAYLEVEL(1, "%s: file changed while being opened for overwrite \n", dstFileName);
+                            close(fd);
+                            fd = -1;
+                            dstError = 1;
+                        }
+                    }
+                }
                 f = (fd < 0) ? NULL : fdopen(fd, "wb");
                 if (f == NULL && fd >= 0) close(fd);
             }
@@ -641,7 +677,7 @@ LZ4IO_openDstFile(const UTIL_dir_t* dir, const char* dstFileName, const LZ4IO_pr
         (void)overwrite;
         f = fopen( dstFileName, "wb" );
 #endif
-        if (f==NULL) DISPLAYLEVEL(1, "%s: %s\n", dstFileName, strerror(errno));
+        if (f==NULL && !dstError) DISPLAYLEVEL(1, "%s: %s\n", dstFileName, strerror(errno));
     }
 
     return f;

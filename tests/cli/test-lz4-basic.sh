@@ -159,6 +159,21 @@ case "$(uname)" in MINGW*|MSYS*|CYGWIN*) ;; *)
         test -p $FPREFIX-fifo
         cmp $FPREFIX-same $FPREFIX-fifo-out
     fi
+    # A directory is not a destination : it is refused, and left in place
+    mkdir $FPREFIX-odir
+    lz4 -f $FPREFIX-same $FPREFIX-odir && exit 1
+    lz4 -d -f $FPREFIX-same.lz4 $FPREFIX-odir && exit 1
+    test -d $FPREFIX-odir
+    # a link to a directory is replaced, not followed : the directory is left as it was
+    ln -s $FPREFIX-odir $FPREFIX-odir-link
+    lz4 -f $FPREFIX-same $FPREFIX-odir-link
+    test ! -L $FPREFIX-odir-link
+    test -d $FPREFIX-odir
+    # /dev/null is opened as it is, even where it is a symbolic link (ex : Solaris) :
+    # compression, decompression, and -t, which writes its output there, all work
+    lz4 -f $FPREFIX-same /dev/null
+    lz4 -d -f $FPREFIX-same.lz4 /dev/null
+    lz4 -t $FPREFIX-same.lz4
     printf 'n\n' | lz4 $FPREFIX-same $FPREFIX-writeonly && exit 1
     cmp $FPREFIX-writeonly $FPREFIX-writeonly.orig
     printf 'y\n' | lz4 $FPREFIX-same $FPREFIX-writeonly
