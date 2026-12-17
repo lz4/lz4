@@ -3088,6 +3088,47 @@ size_t LZ4F_headerSize(const void* src, size_t srcSize)
     }
 }
 
+/* LZ4F_nextSrcSizeHint() :
+ * Read-only calculation of the recommended next input size for LZ4F_getFrameInfo()
+ * once the frame header is decoded (dStage > dstage_storeFrameHeader && dStage != dstage_error).
+ * Avoids mutating dctx (advancing dstage_init, allocating internal buffers, or entering dstage_error). */
+static size_t LZ4F_nextSrcSizeHint(const LZ4F_dctx* dctx)
+{
+    switch (dctx->dStage) {
+    case dstage_init:
+        return BHSize;
+    case dstage_getBlockHeader:
+        assert(dctx->tmpInSize < BHSize);
+        return BHSize - dctx->tmpInSize;
+    case dstage_copyDirect:
+        return dctx->tmpInTarget
+             + (dctx->frameInfo.blockChecksumFlag ? BFSize : 0)
+             + BHSize;
+    case dstage_getBlockChecksum:
+        assert(dctx->tmpInSize < BFSize);
+        return (BFSize - dctx->tmpInSize) + BHSize;
+    case dstage_getCBlock:
+        assert(dctx->tmpInSize < dctx->tmpInTarget);
+        return (dctx->tmpInTarget - dctx->tmpInSize) + BHSize;
+    case dstage_flushOut:
+        return BHSize;
+    case dstage_getSuffix:
+        assert(dctx->tmpInSize < 4);
+        return 4 - dctx->tmpInSize;
+    case dstage_getSFrameSize:
+        assert(dctx->tmpInSize < 4);
+        return 4 - dctx->tmpInSize;
+    case dstage_skipSkippable:
+        return MIN(dctx->tmpInTarget, LZ4F_maxValidResult());
+    case dstage_getFrameHeader:
+    case dstage_storeFrameHeader:
+    case dstage_error:
+    default:
+        assert(0);
+        RETURN_ERROR(GENERIC);
+    }
+}
+
 /*! LZ4F_getFrameInfo() :
  *  This function extracts frame parameters (max blockSize, frame checksum, etc.).
  *  Usage is optional. Objective is to provide relevant information for allocation purposes.
@@ -3119,11 +3160,10 @@ size_t LZ4F_getFrameInfo(LZ4F_dctx* dctx,
     }
     if (dctx->dStage > dstage_storeFrameHeader) {
         /* frameInfo already decoded */
-        size_t o=0, i=0;
         *srcSizePtr = 0;
         *frameInfoPtr = dctx->frameInfo;
         /* returns : recommended nb of bytes for LZ4F_decompress() */
-        return LZ4F_decompress(dctx, NULL, &o, NULL, &i, NULL);
+        return LZ4F_nextSrcSizeHint(dctx);
     } else {
         if (dctx->dStage == dstage_storeFrameHeader) {
             /* frame decoding already started, in the middle of header => automatic fail */
@@ -3442,7 +3482,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                        const void* srcBuffer, size_t* srcSizePtr,
                        const LZ4F_decompressOptions_t* decompressOptionsPtr)
 {
-    static const BYTE emptySrc = 0;   /* NULL srcBuffer (no input, used by LZ4F_getFrameInfo()) points here instead :
+    static const BYTE emptySrc = 0;   /* NULL srcBuffer (no input) points here instead :
                                        * NULL+0 and LZ4_memcpy(dst, NULL, 0) are UB */
     LZ4F_decompressOptions_t optionsNull;
     const BYTE* const srcStart = srcBuffer ? (const BYTE*)srcBuffer : &emptySrc;
@@ -3583,23 +3623,25 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 } else {
                     size_t const minBuffSize = MIN((size_t)(srcEnd-srcPtr), (size_t)(dstEnd-dstPtr));
                     sizeToCopy = MIN(dctx->tmpInTarget, minBuffSize);
-                    LZ4_memcpy(dstPtr, srcPtr, sizeToCopy);
-                    if (dctx->frameInfo.blockChecksumFlag && !dctx->skipBlockChecksum)
-                        (void)XXH32_update(&dctx->blockChecksum, srcPtr, sizeToCopy);
-                    if (dctx->frameInfo.contentChecksumFlag && !dctx->skipContentChecksum)
-                        (void)XXH32_update(&dctx->xxh, srcPtr, sizeToCopy);
-                    if (dctx->frameInfo.contentSize)
-                        dctx->frameRemainingSize -= sizeToCopy;
+                    if (sizeToCopy > 0) {
+                        LZ4_memcpy(dstPtr, srcPtr, sizeToCopy);
+                        if (dctx->frameInfo.blockChecksumFlag && !dctx->skipBlockChecksum)
+                            (void)XXH32_update(&dctx->blockChecksum, srcPtr, sizeToCopy);
+                        if (dctx->frameInfo.contentChecksumFlag && !dctx->skipContentChecksum)
+                            (void)XXH32_update(&dctx->xxh, srcPtr, sizeToCopy);
+                        if (dctx->frameInfo.contentSize)
+                            dctx->frameRemainingSize -= sizeToCopy;
 
-                    /* history management (linked blocks only), unless the frame ends with this block */
-                    if ( (dctx->frameInfo.blockMode == LZ4F_blockLinked)
-                      && !( (sizeToCopy == dctx->tmpInTarget)
-                         && LZ4F_endMarkFollows(srcPtr + sizeToCopy, srcEnd, dctx->frameInfo.blockChecksumFlag * BFSize) ) ) {
-                        size_t const err = LZ4F_updateDict(dctx, dstPtr, sizeToCopy, dstStart, 0);
-                        if (LZ4F_isError(err)) { nextSrcSizeHint = err; goto _error; }
+                        /* history management (linked blocks only), unless the frame ends with this block */
+                        if ( (dctx->frameInfo.blockMode == LZ4F_blockLinked)
+                          && !( (sizeToCopy == dctx->tmpInTarget)
+                             && LZ4F_endMarkFollows(srcPtr + sizeToCopy, srcEnd, dctx->frameInfo.blockChecksumFlag * BFSize) ) ) {
+                            size_t const err = LZ4F_updateDict(dctx, dstPtr, sizeToCopy, dstStart, 0);
+                            if (LZ4F_isError(err)) { nextSrcSizeHint = err; goto _error; }
+                        }
+                        srcPtr += sizeToCopy;
+                        dstPtr += sizeToCopy;
                     }
-                    srcPtr += sizeToCopy;
-                    dstPtr += sizeToCopy;
                 }
                 if (sizeToCopy == dctx->tmpInTarget) {   /* all done */
                     if (dctx->frameInfo.blockChecksumFlag)
@@ -3646,6 +3688,11 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
 
         case dstage_getCBlock:
             DEBUGLOG(6, "dstage_getCBlock");
+            if ((dctx->tmpInSize == 0) && (srcEnd == srcPtr)) {
+                nextSrcSizeHint = dctx->tmpInTarget + BHSize;
+                doAnotherStage = 0;
+                break;
+            }
             if ((dctx->tmpInSize == 0) && ((size_t)(srcEnd - srcPtr) < dctx->tmpInTarget)
               && (dctx->maxBlockSize + BFSize > dctx->tmpInCapacity)) {
                 size_t const need = dctx->maxBlockSize + BFSize;
@@ -3760,16 +3807,18 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
             DEBUGLOG(6, "dstage_flushOut");
             if (dstPtr != NULL) {
                 size_t const sizeToCopy = MIN(dctx->tmpOutSize - dctx->tmpOutStart, (size_t)(dstEnd-dstPtr));
-                LZ4_memcpy(dstPtr, dctx->tmpOut + dctx->tmpOutStart, sizeToCopy);
+                if (sizeToCopy > 0) {
+                    LZ4_memcpy(dstPtr, dctx->tmpOut + dctx->tmpOutStart, sizeToCopy);
 
-                /* dictionary management, unless the frame ends with this block */
-                if ( (dctx->frameInfo.blockMode == LZ4F_blockLinked)
-                  && !( (dctx->tmpOutStart + sizeToCopy == dctx->tmpOutSize)
-                     && LZ4F_endMarkFollows(srcPtr, srcEnd, 0) ) )
-                    (void)LZ4F_updateDict(dctx, dstPtr, sizeToCopy, dstStart, 1 /*withinTmp*/); /* tmpOutBuffer already allocated */
+                    /* dictionary management, unless the frame ends with this block */
+                    if ( (dctx->frameInfo.blockMode == LZ4F_blockLinked)
+                      && !( (dctx->tmpOutStart + sizeToCopy == dctx->tmpOutSize)
+                         && LZ4F_endMarkFollows(srcPtr, srcEnd, 0) ) )
+                        (void)LZ4F_updateDict(dctx, dstPtr, sizeToCopy, dstStart, 1 /*withinTmp*/); /* tmpOutBuffer already allocated */
 
-                dctx->tmpOutStart += sizeToCopy;
-                dstPtr += sizeToCopy;
+                    dctx->tmpOutStart += sizeToCopy;
+                    dstPtr += sizeToCopy;
+                }
             }
             if (dctx->tmpOutStart == dctx->tmpOutSize) { /* all flushed */
                 dctx->dStage = dstage_getBlockHeader;  /* get next block */

@@ -1489,6 +1489,569 @@ TEST(getFrameInfo_errorKeepsDctx)
     ASSERT_EQ(frameInfo.contentSize, srcSize);
 }
 
+/* LZ4F_getFrameInfo() invoked again while in dstage_init must not advance dStage :
+ * LZ4F_decompress_usingDict() must still install the dictionary and
+ * LZ4F_setProgressiveDecoding() must still take effect for this frame */
+TEST(getFrameInfo_preservesInitState)
+{
+    /* 1. Dictionary decompression after two LZ4F_getFrameInfo() calls */
+    {   size_t const dictSize = CDICT_DICT_SIZE;
+        size_t const srcSize = 16 KB;
+        const BYTE* const dict = (const BYTE*)UT_fixedNoise(dictSize);
+        const BYTE* const src = (const BYTE*)sampleStartingWithDict(dict, srcSize);
+        BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs);
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        LZ4F_cctx* const cctx = newCctx();
+        LZ4F_dctx* const dctx = newDctx();
+        LZ4F_CDict* const cdict = newCDict(dict, dictSize);
+        LZ4F_frameInfo_t fi1, fi2;
+        size_t frameSize, hSize, zero = 0, sSize, dSize;
+
+        prefs.frameInfo.dictID = 42;
+        frameSize = LZ4F_OK(LZ4F_compressFrame_usingCDict(cctx, frame, capacity, src, srcSize, cdict, &prefs));
+        assertRequiresDict(frame, frameSize, srcSize);
+
+        hSize = frameSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi1, frame, &hSize)), LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(fi1.dictID, 42);
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi2, NULL, &zero)), LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(zero, 0);
+        ASSERT_EQ(fi2.dictID, 42);
+
+        sSize = frameSize - hSize;
+        dSize = srcSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress_usingDict(dctx, decoded, &dSize, frame + hSize, &sSize, dict, dictSize, NULL)), 0);
+        ASSERT_EQ(dSize, srcSize);
+        ASSERT_MEMEQ(decoded, src, srcSize);
+    }
+
+    /* 2. LZ4F_setProgressiveDecoding() enabled after a second LZ4F_getFrameInfo() */
+    {   size_t const srcSize = 64 KB;
+        const BYTE* const src = (const BYTE*)UT_fixedSample(srcSize);
+        BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs);
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        LZ4F_dctx* const dctx = newDctx();
+        LZ4F_frameInfo_t fi;
+        size_t frameSize, hSize, zero = 0, partSize, sSize, dSize, r;
+
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        frameSize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, src, srcSize, &prefs));
+        hSize = frameSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, frame, &hSize)), LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, NULL, &zero)), LZ4F_BLOCK_HEADER_SIZE);
+
+        LZ4F_setProgressiveDecoding(dctx, 1);
+        partSize = (frameSize - hSize) / 2;
+        ASSERT(partSize > LZ4F_BLOCK_HEADER_SIZE);
+        sSize = partSize;
+        dSize = srcSize;
+        r = LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame + hSize, &sSize, NULL));
+        ASSERT(r > 0);
+        ASSERT(dSize > 0);   /* progressive decoding active on the first block */
+
+        sSize = frameSize - hSize - partSize;
+        {   size_t remOut = srcSize - dSize;
+            ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded + dSize, &remOut, frame + hSize + partSize, &sSize, NULL)), 0);
+            ASSERT_EQ(dSize + remOut, srcSize);
+        }
+        ASSERT_MEMEQ(decoded, src, srcSize);
+    }
+}
+
+/* LZ4F_getFrameInfo() after header decode is strictly read-only :
+ * it never allocates internal buffers, never poisons dctx into dstage_error on OOM,
+ * preserves stableDst/resumed history, and returns the exact hint across all stages */
+TEST(getFrameInfo_readOnlyAllStages)
+{
+    /* 1. dstage_getCBlock (tmpInSize == 0) with zero-allocation budget : must not allocate tmpIn or poison dctx */
+    {   size_t const srcSize = 100 KB;
+        const BYTE* const src = (const BYTE*)UT_fixedSample(srcSize);
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs);
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+        allocState_t* const mem = newAllocState();
+        LZ4F_dctx* const dctx = createDctx(mem);
+        size_t const baseSize = LZ4F_dctx_size(dctx);
+        LZ4F_frameInfo_t fi;
+        size_t frameSize, hSize, sSize, dSize, hint, zero = 0;
+
+        ASSERT(dctx != NULL);
+        prefs.frameInfo.blockSizeID = LZ4F_max4MB;
+        prefs.frameInfo.contentSize = srcSize;
+        frameSize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, src, srcSize, &prefs));
+
+        /* forbid any further allocations beyond dctx itself */
+        mem->failAt = mem->nbAllocs + 1;
+        hSize = frameSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, frame, &hSize)), LZ4F_BLOCK_HEADER_SIZE);
+
+        /* feed exact 4-byte block header : stops in dstage_getCBlock with tmpInSize == 0 */
+        sSize = LZ4F_BLOCK_HEADER_SIZE;
+        dSize = srcSize;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame + hSize, &sSize, NULL));
+        ASSERT_EQ(sSize, LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(dSize, 0);
+        ASSERT(hint > LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* read-only query at dstage_getCBlock : exact same hint, zero allocations, dctx intact */
+        zero = 0;
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, NULL, &zero)), hint);
+        ASSERT_EQ(zero, 0);
+        ASSERT_EQ(fi.contentSize, srcSize);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* complete direct decode with zero internal buffer allocations */
+        sSize = frameSize - hSize - LZ4F_BLOCK_HEADER_SIZE;
+        dSize = srcSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame + hSize + LZ4F_BLOCK_HEADER_SIZE, &sSize, NULL)), 0);
+        ASSERT_EQ(dSize, srcSize);
+        ASSERT_MEMEQ(decoded, src, srcSize);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+    }
+
+    /* 2. Linked blocks with stableDst == 1 and LZ4F_resumeFrame() : query must not allocate tmpOutBuffer */
+    {   size_t const blockSize = 64 KB;
+        size_t const srcSize = 2 * blockSize;
+        const BYTE* const src = (const BYTE*)UT_fixedSample(srcSize);
+        BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs);
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        allocState_t* const mem = newAllocState();
+        LZ4F_dctx* const dctx = createDctx(mem);
+        size_t const baseSize = LZ4F_dctx_size(dctx);
+        LZ4F_decompressOptions_t stableOpt;
+        LZ4F_frameInfo_t fi, fi2;
+        size_t frameSize, hSize, sSize, dSize, hint, pos, zero = 0;
+
+        ASSERT(dctx != NULL);
+        memset(&stableOpt, 0, sizeof(stableOpt));
+        stableOpt.stableDst = 1;
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.contentSize = srcSize;
+        frameSize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, src, srcSize, &prefs));
+
+        mem->failAt = mem->nbAllocs + 1;
+        hSize = frameSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, frame, &hSize)), LZ4F_BLOCK_HEADER_SIZE);
+        pos = hSize;
+
+        /* decode block 1 directly into decoded[0..blockSize) with stableDst = 1 */
+        sSize = frameSize - pos;
+        dSize = blockSize;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame + pos, &sSize, &stableOpt));
+        ASSERT_EQ(dSize, blockSize);
+        ASSERT(hint > 0);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+        pos += sSize;
+
+        /* query mid-frame while dict points to caller's stable dst : must not allocate or poison dctx */
+        zero = 0;
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi2, NULL, &zero)), hint);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* finish block 2 with zero allocations */
+        sSize = frameSize - pos;
+        dSize = blockSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded + blockSize, &dSize, frame + pos, &sSize, &stableOpt)), 0);
+        ASSERT_EQ(dSize, blockSize);
+        ASSERT_MEMEQ(decoded, src, srcSize);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* LZ4F_resumeFrame() with linked dict followed by LZ4F_getFrameInfo() : zero allocations */
+        LZ4F_OK(LZ4F_resumeFrame(dctx, &fi, blockSize, decoded, blockSize));
+        zero = 0;
+        ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi2, NULL, &zero)), LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+    }
+
+    /* 3. Verify exact hint agreement across all remaining stages
+     *    (dstage_getBlockHeader partial, dstage_copyDirect, dstage_getBlockChecksum,
+     *     dstage_getCBlock partial, dstage_flushOut, dstage_getSuffix,
+     *     dstage_getSFrameSize, dstage_skipSkippable) */
+    {   size_t const srcSize = 4 KB;
+        BYTE* const src = (BYTE*)UT_malloc(srcSize);
+        BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        LZ4F_compressOptions_t cOpts;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs) + 64;
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        LZ4F_cctx* const cctx = newCctx();
+        LZ4F_dctx* const dctx = newDctx();
+        LZ4F_frameInfo_t fi;
+        size_t pos = 0, outPos = 0, frameSize, r = 1, zero;
+
+        memcpy(src, UT_fixedSample(srcSize), srcSize);
+        prefs.frameInfo.blockChecksumFlag = LZ4F_blockChecksumEnabled;
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        prefs.autoFlush = 1;
+        memset(&cOpts, 0, sizeof(cOpts));
+
+        /* build a frame with 1 uncompressed block (2 KB) + 1 compressed block (2 KB) */
+        frameSize = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+        cOpts.uncompressed = 1;
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src, 2 KB, &cOpts));
+        cOpts.uncompressed = 0;
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src + 2 KB, 2 KB, &cOpts));
+        frameSize += LZ4F_OK(LZ4F_compressEnd(cctx, frame + frameSize, capacity - frameSize, NULL));
+
+        /* decode header */
+        {   size_t hSize = frameSize;
+            ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, frame, &hSize)), LZ4F_BLOCK_HEADER_SIZE);
+            pos = hSize;
+        }
+        /* feed 1 byte at a time with 64-byte dst chunks so every stage is visited and queried */
+        while (pos < frameSize) {
+            size_t s = 1;
+            size_t d = MIN(64, srcSize - outPos);
+            r = LZ4F_OK(LZ4F_decompress(dctx, decoded + outPos, &d, frame + pos, &s, NULL));
+            pos += s;
+            outPos += d;
+            if (r > 0) {
+                zero = 0;
+                ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, NULL, &zero)), r);
+                ASSERT_EQ(zero, 0);
+            } else {
+                break;
+            }
+        }
+        ASSERT_EQ(r, 0);
+        ASSERT_EQ(outPos, srcSize);
+        ASSERT_MEMEQ(decoded, src, srcSize);
+
+        /* skippable frame : dstage_getSFrameSize (partial) and dstage_skipSkippable (partial) */
+        {   BYTE skip[8 + 32];
+            size_t sp = 0;
+            memset(skip, 0, sizeof(skip));
+            writeLE32(skip, LZ4F_MAGIC_SKIPPABLE_START + 1);
+            writeLE32(skip + 4, 32);
+            /* feed 7 bytes: decodes skippable magic and enters dstage_getSFrameSize with tmpInSize == 3 */
+            {   size_t s = 7, d = 0;
+                r = LZ4F_OK(LZ4F_decompress(dctx, NULL, &d, skip, &s, NULL));
+                ASSERT_EQ(s, 7);
+                ASSERT_EQ(r, 1);
+                sp = 7;
+                zero = 0;
+                ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, NULL, &zero)), 1);
+                ASSERT_EQ(fi.frameType, LZ4F_skippableFrame);
+            }
+            /* feed 10 more bytes (1 byte of size + 9 bytes of payload) : dstage_skipSkippable with 23 left */
+            {   size_t s = 10, d = 0;
+                r = LZ4F_OK(LZ4F_decompress(dctx, NULL, &d, skip + sp, &s, NULL));
+                ASSERT_EQ(s, 10);
+                ASSERT_EQ(r, 23);
+                sp += 10;
+                zero = 0;
+                ASSERT_EQ(LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, NULL, &zero)), 23);
+                ASSERT_EQ(fi.frameType, LZ4F_skippableFrame);
+                ASSERT_EQ(fi.contentSize, 32);
+            }
+            /* finish skipping */
+            {   size_t s = sizeof(skip) - sp, d = 0;
+                ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, NULL, &d, skip + sp, &s, NULL)), 0);
+            }
+        }
+    }
+}
+
+/* Zero-byte input at dstage_getCBlock (tmpInSize == 0) and zero-byte copies in
+ * dstage_copyDirect / dstage_flushOut must not allocate tmpIn or tmpOutBuffer
+ * or break empty-block transitions */
+TEST(decompress_zeroInputAndCopyNoAlloc)
+{
+    /* 1. Zero-byte LZ4F_decompress() poll at dstage_getCBlock (tmpInSize == 0) */
+    {   size_t const srcSize = 100 KB;
+        const BYTE* const src = (const BYTE*)UT_fixedSample(srcSize);
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs);
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+        allocState_t* const mem = newAllocState();
+        LZ4F_dctx* const dctx = createDctx(mem);
+        size_t const baseSize = LZ4F_dctx_size(dctx);
+        LZ4F_frameInfo_t fi;
+        size_t frameSize, hSize, sSize, dSize, hint, zero = 0;
+
+        ASSERT(dctx != NULL);
+        prefs.frameInfo.blockSizeID = LZ4F_max4MB;
+        prefs.frameInfo.contentSize = srcSize;
+        frameSize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, src, srcSize, &prefs));
+
+        mem->failAt = mem->nbAllocs + 1;
+        hSize = frameSize;
+        LZ4F_OK(LZ4F_getFrameInfo(dctx, &fi, frame, &hSize));
+        sSize = LZ4F_BLOCK_HEADER_SIZE;
+        dSize = srcSize;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame + hSize, &sSize, NULL));
+        ASSERT(hint > LZ4F_BLOCK_HEADER_SIZE);
+
+        /* 0-byte input call at dstage_getCBlock : must not allocate 4 MB tmpIn */
+        zero = 0;
+        dSize = srcSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame + hSize + sSize, &zero, NULL)), hint);
+        ASSERT_EQ(zero, 0);
+        ASSERT_EQ(dSize, 0);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* full block then decodes directly with zero allocations */
+        sSize = frameSize - hSize - LZ4F_BLOCK_HEADER_SIZE;
+        dSize = srcSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame + hSize + LZ4F_BLOCK_HEADER_SIZE, &sSize, NULL)), 0);
+        ASSERT_EQ(dSize, srcSize);
+        ASSERT_MEMEQ(decoded, src, srcSize);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+    }
+
+    /* 2. Zero-byte copy in dstage_copyDirect with linked blocks, stableDst == 1,
+     *    and a non-contiguous destination buffer : neither srcPtr == srcEnd nor dSize == 0
+     *    may allocate tmpOutBuffer */
+    {   size_t const blockSize = 64 KB;
+        size_t const tailSize = 8 KB;
+        size_t const srcSize = blockSize + tailSize;
+        const BYTE* const src = (const BYTE*)UT_fixedSample(srcSize);
+        BYTE* const decoded = (BYTE*)UT_malloc(blockSize);
+        BYTE* const dst2Buf = (BYTE*)UT_malloc(tailSize + 1);
+        BYTE* const dst2 = (dst2Buf == decoded + blockSize) ? (dst2Buf + 1) : dst2Buf;
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        LZ4F_compressOptions_t cOpts;
+        LZ4F_decompressOptions_t stableOpt;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs) + 64;
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        LZ4F_cctx* const cctx = newCctx();
+        allocState_t* const mem = newAllocState();
+        LZ4F_dctx* const dctx = createDctx(mem);
+        size_t const baseSize = LZ4F_dctx_size(dctx);
+        size_t frameSize, pos, sSize, dSize, hint;
+
+        ASSERT(dctx != NULL);
+        ASSERT(dst2 != decoded + blockSize);
+        memset(&cOpts, 0, sizeof(cOpts));
+        memset(&stableOpt, 0, sizeof(stableOpt));
+        stableOpt.stableDst = 1;
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.autoFlush = 1;
+
+        frameSize = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src, blockSize, &cOpts));
+        pos = frameSize;   /* start of block 2 (uncompressed) */
+        cOpts.uncompressed = 1;
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src + blockSize, tailSize, &cOpts));
+        frameSize += LZ4F_OK(LZ4F_compressEnd(cctx, frame + frameSize, capacity - frameSize, NULL));
+
+        mem->failAt = mem->nbAllocs + 1;
+        /* decode frame header + block 1 directly into decoded[0..blockSize) */
+        sSize = pos;
+        dSize = blockSize;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &sSize, &stableOpt));
+        ASSERT_EQ(sSize, pos);
+        ASSERT_EQ(dSize, blockSize);
+        ASSERT_EQ(hint, LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* subcase 2a : feed block 2's 4-byte uncompressed header with non-contiguous dst2 :
+         * dstage_copyDirect runs with srcPtr == srcEnd (sizeToCopy == 0) */
+        sSize = LZ4F_BLOCK_HEADER_SIZE;
+        dSize = tailSize;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, dst2, &dSize, frame + pos, &sSize, &stableOpt));
+        ASSERT_EQ(sSize, LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(dSize, 0);
+        ASSERT_EQ(hint, tailSize + LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* subcase 2b : dSize == 0 with non-NULL non-contiguous dst2 in dstage_copyDirect */
+        sSize = frameSize - (pos + LZ4F_BLOCK_HEADER_SIZE);
+        dSize = 0;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, dst2, &dSize, frame + pos + LZ4F_BLOCK_HEADER_SIZE, &sSize, &stableOpt)), hint);
+        ASSERT_EQ(sSize, 0);
+        ASSERT_EQ(dSize, 0);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* finish block 2 directly into dst2 with zero allocations */
+        sSize = frameSize - (pos + LZ4F_BLOCK_HEADER_SIZE);
+        dSize = tailSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, dst2, &dSize, frame + pos + LZ4F_BLOCK_HEADER_SIZE, &sSize, &stableOpt)), 0);
+        ASSERT_EQ(dSize, tailSize);
+        ASSERT_MEMEQ(decoded, src, blockSize);
+        ASSERT_MEMEQ(dst2, src + blockSize, tailSize);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+    }
+
+    /* 3. Empty uncompressed block (0x80000000U) with block & content checksums,
+     *    and dstage_flushOut with sizeToCopy == 0 (failing allocator, stableDst == 1,
+     *    non-contiguous dst) */
+    {   /* 3a. 0-byte uncompressed block transition with block/content checksums */
+        size_t const blockSize = 64 KB;
+        size_t const tailSize = 8 KB;
+        size_t const srcSize = blockSize + tailSize;
+        BYTE* const src = (BYTE*)UT_malloc(srcSize);
+        BYTE* const decoded = (BYTE*)UT_malloc(blockSize);
+        BYTE* const dst2Buf = (BYTE*)UT_malloc(tailSize + 1);
+        BYTE* const dst2 = (dst2Buf == decoded + blockSize) ? (dst2Buf + 1) : dst2Buf;
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        LZ4F_decompressOptions_t stableOpt;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs) + 64;
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        LZ4F_cctx* const cctx = newCctx();
+        allocState_t* const mem = newAllocState();
+        LZ4F_dctx* const dctx = createDctx(mem);
+        size_t const baseSize = LZ4F_dctx_size(dctx);
+        size_t frameSize, emptyPos, emptyEnd, sSize, dSize, hint;
+
+        ASSERT(dctx != NULL);
+        ASSERT(dst2 != decoded + blockSize);
+        memcpy(src, UT_fixedSample(blockSize), blockSize);
+        memcpy(src + blockSize, src + blockSize - 16 KB, tailSize);   /* linked matches into block 1 */
+        memset(&stableOpt, 0, sizeof(stableOpt));
+        stableOpt.stableDst = 1;
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.blockChecksumFlag = LZ4F_blockChecksumEnabled;
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        prefs.frameInfo.contentSize = srcSize;
+        prefs.autoFlush = 1;
+
+        frameSize = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src, blockSize, NULL));
+        emptyPos = frameSize;
+        /* insert a 0-byte uncompressed block and its block checksum (XXH32("", 0, 0)) */
+        writeLE32(frame + frameSize, 0x80000000U);
+        frameSize += LZ4F_BLOCK_HEADER_SIZE;
+        writeLE32(frame + frameSize, 0x02CC5D05U);
+        frameSize += LZ4F_BLOCK_CHECKSUM_SIZE;
+        emptyEnd = frameSize;
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src + blockSize, tailSize, NULL));
+        frameSize += LZ4F_OK(LZ4F_compressEnd(cctx, frame + frameSize, capacity - frameSize, NULL));
+
+        mem->failAt = mem->nbAllocs + 1;
+        /* decode header + block 1 directly into decoded[0..blockSize) */
+        sSize = emptyPos;
+        dSize = blockSize;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &sSize, &stableOpt));
+        ASSERT_EQ(sSize, emptyPos);
+        ASSERT_EQ(dSize, blockSize);
+        ASSERT_EQ(hint, LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* empty uncompressed block + block checksum into non-contiguous dst2 :
+         * must verify checksum and advance to dstage_getBlockHeader without allocating */
+        sSize = emptyEnd - emptyPos;
+        dSize = tailSize;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, dst2, &dSize, frame + emptyPos, &sSize, &stableOpt));
+        ASSERT_EQ(sSize, emptyEnd - emptyPos);
+        ASSERT_EQ(dSize, 0);
+        ASSERT_EQ(hint, LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+
+        /* block 3 + endMark + content checksum verify preserved linked dict and checksums */
+        sSize = frameSize - emptyEnd;
+        dSize = tailSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, dst2, &dSize, frame + emptyEnd, &sSize, &stableOpt)), 0);
+        ASSERT_EQ(dSize, tailSize);
+        ASSERT_MEMEQ(decoded, src, blockSize);
+        ASSERT_MEMEQ(dst2, src + blockSize, tailSize);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+    }
+
+    {   /* 3b. dstage_flushOut with sizeToCopy == 0 under failing allocator,
+         *     stableDst == 1, and a non-contiguous dst buffer */
+        size_t const blockSize = 64 KB;
+        size_t const midSize = 16 KB;
+        size_t const tailSize = 16 KB;
+        size_t const srcSize = blockSize + midSize + tailSize;
+        BYTE* const src = (BYTE*)UT_malloc(srcSize);
+        BYTE* const decoded1 = (BYTE*)UT_malloc(blockSize);
+        BYTE* const dst2Buf = (BYTE*)UT_malloc(midSize + 1);
+        BYTE* const dst2 = (dst2Buf == decoded1 + blockSize) ? (dst2Buf + 1) : dst2Buf;
+        BYTE* const dst3 = (BYTE*)UT_malloc(tailSize);
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        LZ4F_decompressOptions_t stableOpt;
+        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs) + 64;
+        BYTE* const frame = (BYTE*)UT_malloc(capacity);
+        LZ4F_cctx* const cctx = newCctx();
+        allocState_t* const mem = newAllocState();
+        LZ4F_dctx* const dctx = createDctx(mem);
+        size_t frameSize, pos1, pos2, allocSize, sSize, dSize, hint, zeroDst, zeroSrc;
+
+        ASSERT(dctx != NULL);
+        ASSERT(dst2 != decoded1 + blockSize);
+        memcpy(src, UT_fixedSample(blockSize), blockSize);
+        memcpy(src + blockSize, src + blockSize - 32 KB, midSize);
+        memcpy(src + blockSize + midSize, src + blockSize - 8 KB, tailSize);
+        memset(&stableOpt, 0, sizeof(stableOpt));
+        stableOpt.stableDst = 1;
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        prefs.frameInfo.contentSize = srcSize;
+        prefs.autoFlush = 1;
+
+        frameSize = LZ4F_OK(LZ4F_compressBegin(cctx, frame, capacity, &prefs));
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src, blockSize, NULL));
+        pos1 = frameSize;
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src + blockSize, midSize, NULL));
+        pos2 = frameSize;
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, capacity - frameSize, src + blockSize + midSize, tailSize, NULL));
+        frameSize += LZ4F_OK(LZ4F_compressEnd(cctx, frame + frameSize, capacity - frameSize, NULL));
+
+        /* decode header + block 1 directly into decoded1[0..blockSize) */
+        sSize = pos1;
+        dSize = blockSize;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, decoded1, &dSize, frame, &sSize, &stableOpt));
+        ASSERT_EQ(sSize, pos1);
+        ASSERT_EQ(dSize, blockSize);
+        ASSERT_EQ(hint, LZ4F_BLOCK_HEADER_SIZE);
+
+        /* decode block 2 into tmpOut with dst == NULL so dctx stops in dstage_flushOut
+         * while dctx->dict still points to decoded1 */
+        sSize = LZ4F_BLOCK_HEADER_SIZE;
+        dSize = 0;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, NULL, &dSize, frame + pos1, &sSize, &stableOpt));
+        ASSERT_EQ(sSize, LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(dSize, 0);
+        ASSERT(hint > LZ4F_BLOCK_HEADER_SIZE);
+
+        sSize = (pos2 - pos1) - LZ4F_BLOCK_HEADER_SIZE;
+        dSize = 0;
+        hint = LZ4F_OK(LZ4F_decompress(dctx, NULL, &dSize, frame + pos1 + LZ4F_BLOCK_HEADER_SIZE, &sSize, &stableOpt));
+        ASSERT_EQ(sSize, (pos2 - pos1) - LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(dSize, 0);
+        ASSERT_EQ(hint, LZ4F_BLOCK_HEADER_SIZE);
+
+        /* forbid any further allocations and invoke dstage_flushOut with sizeToCopy == 0 */
+        mem->failAt = mem->nbAllocs + 1;
+        allocSize = LZ4F_dctx_size(dctx);
+        zeroDst = 0;
+        zeroSrc = 0;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, dst2, &zeroDst, NULL, &zeroSrc, &stableOpt)), LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(zeroDst, 0);
+        ASSERT_EQ(zeroSrc, 0);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), allocSize);
+
+        /* flush block 2 into dst2, then decode block 3 + content checksum into dst3 */
+        sSize = 0;
+        dSize = midSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, dst2, &dSize, NULL, &sSize, &stableOpt)), LZ4F_BLOCK_HEADER_SIZE);
+        ASSERT_EQ(dSize, midSize);
+        ASSERT_MEMEQ(dst2, src + blockSize, midSize);
+
+        sSize = frameSize - pos2;
+        dSize = tailSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, dst3, &dSize, frame + pos2, &sSize, &stableOpt)), 0);
+        ASSERT_EQ(dSize, tailSize);
+        ASSERT_MEMEQ(decoded1, src, blockSize);
+        ASSERT_MEMEQ(dst3, src + blockSize + midSize, tailSize);
+        ASSERT_EQ(LZ4F_dctx_size(dctx), allocSize);
+    }
+}
+
 /* after a decoding error, LZ4F_resetDecompressionContext() makes the context usable again */
 TEST(decompress_resetAfterError)
 {
