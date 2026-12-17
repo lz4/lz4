@@ -1842,9 +1842,9 @@ static int LZ4_loadDict_internal(LZ4_stream_t* LZ4_dict,
      * even when the dictionary is too small to be used */
     dict->tableType = (U32)tableType;
 
-    if (dictionary == NULL || dictSize < (int)HASH_UNIT) {
-        return 0;
-    }
+    if (dictSize <= 0) return 0;
+    assert(dictionary != NULL);
+    if (dictSize < (int)HASH_UNIT) return 0;
 
     dictEnd = p + dictSize;
 

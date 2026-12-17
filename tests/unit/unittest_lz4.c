@@ -849,17 +849,15 @@ TEST(loadDict_tooSmall)
     }
 }
 
-/* invalid or empty dictionary calls must not trigger pointer UB */
+/* empty or negative dictionary size calls must not trigger pointer UB */
 TEST(loadDict_nullAndNegativeSize)
 {
     const char* const dict = (const char*)UT_sample(64);
     LZ4_stream_t* const stream = newStream();
     ASSERT_EQ(LZ4_loadDict(stream, NULL, 0), 0);
     ASSERT_EQ(LZ4_loadDict(stream, NULL, -1), 0);
-    ASSERT_EQ(LZ4_loadDict(stream, NULL, 16), 0);
     ASSERT_EQ(LZ4_loadDict(stream, dict, -1), 0);
     ASSERT_EQ(LZ4_loadDictSlow(stream, NULL, 0), 0);
-    ASSERT_EQ(LZ4_loadDictSlow(stream, NULL, 16), 0);
     ASSERT_EQ(LZ4_loadDictSlow(stream, dict, -1), 0);
 }
 
