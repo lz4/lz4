@@ -845,14 +845,18 @@ LZ4LIB_API int LZ4_compress_withState (void* state, const char* source, char* de
 LZ4LIB_API int LZ4_compress_limitedOutput_withState (void* state, const char* source, char* dest, int inputSize, int maxOutputSize);
 LZ4LIB_API int LZ4_compress_continue (LZ4_stream_t* LZ4_streamPtr, const char* source, char* dest, int inputSize);
 LZ4LIB_API int LZ4_compress_limitedOutput_continue (LZ4_stream_t* LZ4_streamPtr, const char* source, char* dest, int inputSize, int maxOutputSize);
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 LZ4LIB_API int LZ4_uncompress (const char* source, char* dest, int outputSize);
+#endif
 LZ4LIB_API int LZ4_uncompress_unknownOutputSize (const char* source, char* dest, int isize, int maxOutputSize);
 LZ4LIB_API void* LZ4_create (char* inputBuffer);
 LZ4LIB_API int   LZ4_sizeofStreamState(void);
 LZ4LIB_API int   LZ4_resetStreamState(void* state, char* inputBuffer);
 LZ4LIB_API char* LZ4_slideInputBuffer (void* state);
 LZ4LIB_API int LZ4_decompress_safe_withPrefix64k (const char* src, char* dst, int compressedSize, int maxDstSize);
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 LZ4LIB_API int LZ4_decompress_fast_withPrefix64k (const char* src, char* dst, int originalSize);
+#endif
 
 #if defined (__cplusplus)
 }
@@ -2172,6 +2176,7 @@ typedef enum { complete_input = 0, incomplete_input = 1 } inputEnd_directive;
 #define MIN(a,b)    ( (a) < (b) ? (a) : (b) )
 
 
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 /* variant for decompress_unsafe()
  * does not know end of input
  * presumes input is well formed
@@ -2293,6 +2298,7 @@ LZ4_decompress_unsafe_generic(
     } /* main loop */
     return (int)(ip - istart);
 }
+#endif /* LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST */
 
 
 /* Read the variable-length literal or match length.
@@ -2830,6 +2836,7 @@ int LZ4_decompress_safe_partial(const char* src, char* dst, int compressedSize, 
                                   complete_input, NULL);
 }
 
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 LZ4_FORCE_O2
 int LZ4_decompress_fast(const char* source, char* dest, int originalSize)
 {
@@ -2838,6 +2845,7 @@ int LZ4_decompress_fast(const char* source, char* dest, int originalSize)
                 (const BYTE*)source, (BYTE*)dest, originalSize,
                 0, NULL, 0);
 }
+#endif
 
 /*===== Instantiate a few more decoding cases, used more than once. =====*/
 
@@ -2860,6 +2868,7 @@ static int LZ4_decompress_safe_partial_withPrefix64k(const char* source, char* d
                                   complete_input, NULL);
 }
 
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 /* Another obsolete API function, paired with the previous one. */
 int LZ4_decompress_fast_withPrefix64k(const char* source, char* dest, int originalSize)
 {
@@ -2867,6 +2876,7 @@ int LZ4_decompress_fast_withPrefix64k(const char* source, char* dest, int origin
                 (const BYTE*)source, (BYTE*)dest, originalSize,
                 64 KB, NULL, 0);
 }
+#endif
 
 LZ4_FORCE_O2
 static int LZ4_decompress_safe_withSmallPrefix(const char* source, char* dest, int compressedSize, int maxOutputSize,
@@ -2913,6 +2923,7 @@ int LZ4_decompress_safe_partial_forceExtDict(const char* source, char* dest,
                                   complete_input, NULL);
 }
 
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 LZ4_FORCE_O2
 static int LZ4_decompress_fast_extDict(const char* source, char* dest, int originalSize,
                                        const void* dictStart, size_t dictSize)
@@ -2921,6 +2932,7 @@ static int LZ4_decompress_fast_extDict(const char* source, char* dest, int origi
                 (const BYTE*)source, (BYTE*)dest, originalSize,
                 0, (const BYTE*)dictStart, dictSize);
 }
+#endif
 
 /* The "double dictionary" mode, for use with e.g. ring buffers: the first part
  * of the dictionary is passed as prefix, and the second via dictStart + dictSize.
@@ -3090,6 +3102,7 @@ int LZ4_decompress_safe_continue (LZ4_streamDecode_t* LZ4_streamDecode, const ch
     return result;
 }
 
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 LZ4_FORCE_O2 int
 LZ4_decompress_fast_continue (LZ4_streamDecode_t* LZ4_streamDecode,
                         const char* source, char* dest, int originalSize)
@@ -3132,6 +3145,7 @@ LZ4_decompress_fast_continue (LZ4_streamDecode_t* LZ4_streamDecode,
 
     return result;
 }
+#endif /* LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST */
 
 
 /*
@@ -3175,6 +3189,7 @@ int LZ4_decompress_safe_partial_usingDict(const char* source, char* dest, int co
     return LZ4_decompress_safe_partial_forceExtDict(source, dest, compressedSize, targetOutputSize, dstCapacity, dictStart, (size_t)dictSize);
 }
 
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 int LZ4_decompress_fast_usingDict(const char* source, char* dest, int originalSize, const char* dictStart, int dictSize)
 {
     if (dictSize < 0) return -1;
@@ -3186,6 +3201,7 @@ int LZ4_decompress_fast_usingDict(const char* source, char* dest, int originalSi
     assert(dictSize >= 0);
     return LZ4_decompress_fast_extDict(source, dest, originalSize, dictStart, (size_t)dictSize);
 }
+#endif
 
 
 /*=*************************************************
@@ -3223,10 +3239,12 @@ They are only provided here for compatibility with older user programs.
 - LZ4_uncompress is totally equivalent to LZ4_decompress_fast
 - LZ4_uncompress_unknownOutputSize is totally equivalent to LZ4_decompress_safe
 */
+#ifndef LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
 int LZ4_uncompress (const char* source, char* dest, int outputSize)
 {
     return LZ4_decompress_fast(source, dest, outputSize);
 }
+#endif
 int LZ4_uncompress_unknownOutputSize (const char* source, char* dest, int isize, int maxOutputSize)
 {
     return LZ4_decompress_safe(source, dest, isize, maxOutputSize);

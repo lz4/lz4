@@ -110,6 +110,14 @@ The following build macro can be selected to adjust source code behavior at comp
   User functions must be available at link time.
   They are employed even with `LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION` or `LZ4_FREESTANDING`.
 
+- `LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST` : removes the deprecated `LZ4_decompress_fast*()` functions
+  (and their older names `LZ4_uncompress()`, `LZ4_decompress_fast_withPrefix64k()`) from the library.
+  They don't know the size of their input, and trust it to be valid : on malformed or malicious data, they may read beyond it.
+  With this macro, the library can't decode with them : a program invoking them fails to compile, or to link,
+  instead of decoding untrusted data unsafely.
+  Static linking only : removing exported symbols breaks the v1 ABI,
+  so this macro must not be used to build a distributed shared library.
+
 - `LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION` : lz4 never allocates memory by itself.
   There is no default allocator : memory only comes from allocators given by the user
   (`LZ4_USER_MEMORY_FUNCTIONS`, or `LZ4F_CustomMem` for `LZ4F_*` functions).
