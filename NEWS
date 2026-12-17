@@ -11,6 +11,7 @@ cli  : various fixes (exit status on many file failures, read/write error report
 fix  : 32-bit decompression: stricter bounds checks on malformed input
 fix  : 32-bit compression: improved bounds checks in `lz4` and `lz4hc`
 fix  : `LZ4_saveDictHC()` handles prefixes of 2 GB or more
+fix  : `LZ4_saveDictHC()` could corrupt subsequent blocks when truncating a prefix with an attached dictionary
 fix  : `LZ4_compress_destSize()` rare edge case on truncated matches (since v1.11.0)
 fix  : `LZ4_attach_dictionary()` and `LZ4_attach_HC_dictionary()` replace previous stream history as documented
 fix  : `lz4file` bounds checks and persistent write error reporting
