@@ -425,6 +425,44 @@ UTIL_STATIC U64 UTIL_getTotalFileSize(const char** fileNamesTable, unsigned nbFi
 }
 
 
+UTIL_STATIC int UTIL_appendFileListPath(char** bufStart, size_t* pos, char** bufEnd, const char* path, size_t pathLength)
+{
+    size_t const maxSize = (size_t)-1;
+    size_t const bufSize = (size_t)(*bufEnd - *bufStart);
+    size_t needed;
+    if (pathLength >= maxSize - *pos) {
+        free(*bufStart);
+        *bufStart = NULL;
+        *bufEnd = NULL;
+        return 0;
+    }
+    needed = *pos + pathLength + 1;
+    if (needed >= bufSize) {
+        size_t newListSize = bufSize;
+        char* newBuf;
+        while (needed >= newListSize) {
+            if (newListSize > maxSize - LIST_SIZE_INCREASE) {
+                free(*bufStart);
+                *bufStart = NULL;
+                *bufEnd = NULL;
+                return 0;
+            }
+            newListSize += LIST_SIZE_INCREASE;
+        }
+        newBuf = (char*)UTIL_realloc(*bufStart, newListSize);
+        if (newBuf == NULL) {
+            *bufStart = NULL;
+            *bufEnd = NULL;
+            return 0;
+        }
+        *bufStart = newBuf;
+        *bufEnd = newBuf + newListSize;
+    }
+    memcpy(*bufStart + *pos, path, pathLength + 1);
+    *pos = needed;
+    return 1;
+}
+
 /* UTIL_prepareFileList() : appends the names of the files of @dirName and of its subdirectories to *bufStart ;
  * @return : their number ;
  * a directory that can't be listed entirely is reported, and sets *listingError to 1 ;
@@ -440,6 +478,7 @@ UTIL_STATIC int UTIL_prepareFileList(const char* dirName, char** bufStart, size_
     HANDLE hFile;
 
     dirLength = strlen(dirName);
+    if (dirLength > ((size_t)-1) - 3) { free(*bufStart); *bufStart = NULL; return 0; }
     path = (char*) malloc(dirLength + 3);
     if (!path) { free(*bufStart); *bufStart = NULL; return 0; }
 
@@ -457,11 +496,13 @@ UTIL_STATIC int UTIL_prepareFileList(const char* dirName, char** bufStart, size_
     }
 
     do {
-        size_t pathLength;
-        int fnameLength;
+        size_t fnameLength, pathLength;
         if (strcmp (cFile.cFileName, "..") == 0 ||
             strcmp (cFile.cFileName, ".") == 0) continue;
-        fnameLength = (int)strlen(cFile.cFileName);
+        fnameLength = strlen(cFile.cFileName);
+        if (fnameLength > ((size_t)-1) - 2 || dirLength > ((size_t)-1) - 2 - fnameLength) {
+            FindClose(hFile); free(*bufStart); *bufStart = NULL; return 0;
+        }
         path = (char*) malloc(dirLength + fnameLength + 2);
         if (!path) { FindClose(hFile); free(*bufStart); *bufStart = NULL; return 0; }
         memcpy(path, dirName, dirLength);
@@ -473,21 +514,21 @@ UTIL_STATIC int UTIL_prepareFileList(const char* dirName, char** bufStart, size_
             /* not followed : it may lead outside of the listed directory, or back to one being listed */
             fprintf(stderr, "Warning : %s is a symbolic link, ignoring\n", path);
         } else if (cFile.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            nbFiles += UTIL_prepareFileList(path, bufStart, pos, bufEnd, listingError);  /* Recursively call "UTIL_prepareFileList" with the new path. */
+            int const subFiles = UTIL_prepareFileList(path, bufStart, pos, bufEnd, listingError);  /* Recursively call "UTIL_prepareFileList" with the new path. */
             if (*bufStart == NULL) { free(path); FindClose(hFile); return 0; }
+            if (subFiles < 0 || subFiles > INT_MAX - (int)nbFiles) {
+                free(path); FindClose(hFile); free(*bufStart); *bufStart = NULL; return 0;
+            }
+            nbFiles += (size_t)subFiles;
         }
         else {
-            if (*bufStart + *pos + pathLength >= *bufEnd) {
-                ptrdiff_t newListSize = (*bufEnd - *bufStart) + LIST_SIZE_INCREASE;
-                *bufStart = (char*)UTIL_realloc(*bufStart, newListSize);
-                if (*bufStart == NULL) { free(path); FindClose(hFile); return 0; }
-                *bufEnd = *bufStart + newListSize;
+            if (!UTIL_appendFileListPath(bufStart, pos, bufEnd, path, pathLength)) {
+                free(path); FindClose(hFile); return 0;
             }
-            if (*bufStart + *pos + pathLength < *bufEnd) {
-                strncpy(*bufStart + *pos, path, *bufEnd - (*bufStart + *pos));
-                *pos += pathLength + 1;
-                nbFiles++;
+            if (nbFiles >= (size_t)INT_MAX - 1) {
+                free(path); FindClose(hFile); free(*bufStart); *bufStart = NULL; return 0;
             }
+            nbFiles++;
         }
         free(path);
     } while (FindNextFileA(hFile, &cFile));
@@ -523,6 +564,9 @@ UTIL_STATIC int UTIL_prepareFileList(const char* dirName, char** bufStart, size_
         if (strcmp (entry->d_name, "..") == 0 ||
             strcmp (entry->d_name, ".") == 0) continue;
         fnameLength = strlen(entry->d_name);
+        if (fnameLength > ((size_t)-1) - 2 || dirLength > ((size_t)-1) - 2 - fnameLength) {
+            closedir(dir); free(*bufStart); *bufStart = NULL; return 0;
+        }
         path = (char*)malloc(dirLength + fnameLength + 2);
         if (!path) { closedir(dir); free(*bufStart); *bufStart = NULL; return 0; }
         memcpy(path, dirName, dirLength);
@@ -535,20 +579,20 @@ UTIL_STATIC int UTIL_prepareFileList(const char* dirName, char** bufStart, size_
             /* not followed : it may lead outside of the listed directory, or back to one being listed */
             fprintf(stderr, "Warning : %s is a symbolic link, ignoring\n", path);
         } else if (UTIL_isDirectory(path)) {
-            nbFiles += UTIL_prepareFileList(path, bufStart, pos, bufEnd, listingError);  /* Recursively call "UTIL_prepareFileList" with the new path. */
+            int const subFiles = UTIL_prepareFileList(path, bufStart, pos, bufEnd, listingError);  /* Recursively call "UTIL_prepareFileList" with the new path. */
             if (*bufStart == NULL) { free(path); closedir(dir); return 0; }
+            if (subFiles < 0 || subFiles > INT_MAX - nbFiles) {
+                free(path); closedir(dir); free(*bufStart); *bufStart = NULL; return 0;
+            }
+            nbFiles += subFiles;
         } else {
-            if (*bufStart + *pos + pathLength >= *bufEnd) {
-                size_t const newListSize = (size_t)(*bufEnd - *bufStart) + LIST_SIZE_INCREASE;
-                *bufStart = (char*)UTIL_realloc(*bufStart, newListSize);
-                if (*bufStart == NULL) { free(path); closedir(dir); return 0; }
-                *bufEnd = *bufStart + newListSize;
+            if (!UTIL_appendFileListPath(bufStart, pos, bufEnd, path, pathLength)) {
+                free(path); closedir(dir); return 0;
             }
-            if (*bufStart + *pos + pathLength < *bufEnd) {
-                strncpy(*bufStart + *pos, path, *bufEnd - (*bufStart + *pos));
-                *pos += pathLength + 1;
-                nbFiles++;
+            if (nbFiles == INT_MAX) {
+                free(path); closedir(dir); free(*bufStart); *bufStart = NULL; return 0;
             }
+            nbFiles++;
         }
         free(path);
         errno = 0; /* clear errno after UTIL_isDirectory, UTIL_prepareFileList */
@@ -604,31 +648,56 @@ UTIL_createFileList(const char** inputNames, unsigned inputNamesNb,
         unsigned n = nbFiles;
         size_t rootLength = 0;
         if (!UTIL_isDirectory(inputNames[i])) {
-            size_t const len = strlen(inputNames[i]) + 1;  /* include nul char */
-            if (pos + len >= bufSize) {
-                while (pos + len >= bufSize) bufSize += LIST_SIZE_INCREASE;
-                buf = (char*)UTIL_realloc(buf, bufSize);
-                if (!buf) { free(roots); return NULL; }
+            size_t const len = strlen(inputNames[i]);
+            char* bufend = buf + bufSize;
+            if (!UTIL_appendFileListPath(&buf, &pos, &bufend, inputNames[i], len)) {
+                free(roots);
+                return NULL;
             }
-            assert(pos + len < bufSize);
-            memcpy(buf + pos, inputNames[i], len);
-            pos += len;
+            assert(pos < (size_t)(bufend - buf));
+            bufSize = (size_t)(bufend - buf);
+            if (nbFiles == UINT_MAX) {
+                free(buf);
+                free(roots);
+                return NULL;
+            }
             nbFiles++;
         } else {
             char* bufend = buf + bufSize;
-            nbFiles += (unsigned)UTIL_prepareFileList(inputNames[i], &buf, &pos, &bufend, listingError);
+            int const dirFiles = UTIL_prepareFileList(inputNames[i], &buf, &pos, &bufend, listingError);
             if (buf == NULL) { free(roots); return NULL; }
             assert(bufend > buf);
             bufSize = (size_t)(bufend - buf);
+            if (dirFiles < 0 || (unsigned)dirFiles > UINT_MAX - nbFiles) {
+                free(buf);
+                free(roots);
+                return NULL;
+            }
+            nbFiles += (unsigned)dirFiles;
             rootLength = strlen(inputNames[i]);
         }
         if (nbFiles > n) {
-            roots = (size_t*)UTIL_realloc(roots, nbFiles * sizeof(*roots));
+            size_t const rootsCount = (size_t)nbFiles;
+            size_t const rootsBytes = rootsCount * sizeof(*roots);
+            if (rootsBytes / sizeof(*roots) != rootsCount) {
+                free(buf);
+                free(roots);
+                return NULL;
+            }
+            roots = (size_t*)UTIL_realloc(roots, rootsBytes);
             if (!roots) { free(buf); return NULL; }
             while (n < nbFiles) roots[n++] = rootLength;
     }   }
 
-    fileTable = (const char**)malloc(((size_t)nbFiles+1) * sizeof(const char*));
+    {   size_t const tableEntries = (size_t)nbFiles + 1;
+        size_t const tableBytes = tableEntries * sizeof(const char*);
+        if (tableEntries == 0 || tableBytes / sizeof(const char*) != tableEntries) {
+            free(buf);
+            free(roots);
+            return NULL;
+        }
+        fileTable = (const char**)malloc(tableBytes);
+    }
     if (!fileTable) { free(buf); free(roots); return NULL; }
 
     for (i=0, pos=0; i<nbFiles; i++) {

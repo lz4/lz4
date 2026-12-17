@@ -316,6 +316,16 @@ echo "one" > $FPREFIX-rtree/f1
 echo "two" > $FPREFIX-rtree/sub/f2
 lz4 -q -r $FPREFIX-rtree
 lz4 -q -t -m $FPREFIX-rtree/f1.lz4 $FPREFIX-rtree/sub/f2.lz4
+# -r : file list buffer growth past 8 KiB (LIST_SIZE_INCREASE)
+mkdir -p $FPREFIX-rtree-many/sub
+i=0
+while [ $i -lt 300 ]; do
+    printf '%s' "$i" > $FPREFIX-rtree-many/sub/file-name-padding-for-filelist-growth-$i
+    i=$((i + 1))
+done
+lz4 -q -r $FPREFIX-rtree-many
+test -f $FPREFIX-rtree-many/sub/file-name-padding-for-filelist-growth-299.lz4
+lz4 -q -t -m $FPREFIX-rtree-many/sub/*.lz4
 # -r : empty directories are nothing to do, also without other inputs ; without any input : stdin
 mkdir -p $FPREFIX-rempty/sub
 lz4 -r $FPREFIX-rempty
