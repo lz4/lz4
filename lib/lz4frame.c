@@ -292,7 +292,7 @@ static void LZ4F_writeLE64 (void* dst, U64 value64)
 #ifndef LZ4_SRC_INCLUDED   /* avoid double definition */
 #  define KB *(1<<10)
 #  define MB *(1<<20)
-#  define GB *(1<<30)
+#  define GB *(1U<<30)
 #endif
 
 #define _1BIT  0x01
