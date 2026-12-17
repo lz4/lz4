@@ -1815,7 +1815,8 @@ int LZ4_loadDictHC (LZ4_streamHC_t* LZ4_streamHCPtr,
     cParams_t cp;
     DEBUGLOG(4, "LZ4_loadDictHC(ctx:%p, dict:%p, dictSize:%d, clevel=%d)", LZ4_streamHCPtr, dictionary, dictSize, ctxPtr->compressionLevel);
     assert(LZ4_streamHCPtr != NULL);
-    if (dictionary == NULL || dictSize < 0) dictSize = 0;   /* invalid size or NULL dict : no dictionary */
+    if (dictSize < 0) dictSize = 0;   /* invalid size : no dictionary */
+    assert((dictSize == 0) || (dictionary != NULL));
     if (dictSize > 64 KB) {
         dictionary += (size_t)dictSize - 64 KB;
         dictSize = 64 KB;
