@@ -444,7 +444,7 @@ TEST(compress_destSize_truncatedMatchClearsPrev)
 {
     static const int pLens[] = { 782, 1100 };   /* ip == filledIp + 1, and ip < filledIp */
     enum { srcSize = 72000, tailNoise = 60, matchTail = 4000, dstCap = 2400 };
-    char* const src = (char*)malloc(srcSize);
+    char* const src = (char*)UT_malloc(srcSize);
     char* const dst = (char*)UT_malloc(dstCap);
     char* const decoded = (char*)UT_malloc(srcSize);
     const char* const noise = (const char*)UT_noMatch(2000 + tailNoise);
