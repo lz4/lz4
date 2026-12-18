@@ -3104,7 +3104,10 @@ selectDecoder(dRess_t* ress,
                 END_PROCESS(42, "Stream error : skippable size unreadable");
         }
         {   unsigned const size = LZ4IO_readLE32(MNstore);
-            int const errorNb = fseek_u32(finput, size, SEEK_CUR);
+            /* Only regular files have a known size. A failed seek on a pipe
+             * can discard buffered input (e.g. on Solaris). */
+            int const errorNb = srcFileSize > 0 ? fseek_u32(finput, size, SEEK_CUR)
+                                                : skipStream(finput, size);
             if (errorNb != 0)
                 END_PROCESS(43, "Stream error : cannot skip skippable area");
         }
