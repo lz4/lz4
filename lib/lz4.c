@@ -2436,9 +2436,10 @@ LZ4_decompress_generic(
         const int checkOffset = (dict != withPrefix64k) && (dictSize < (int)(64 KB));
 
 
-        /* Set up the "end" pointers for the shortcut. */
-        const BYTE* const shortiend = iend - 14 /*maxLL*/ - 2 /*offset*/;
-        const BYTE* const shortoend = oend - 14 /*maxLL*/ - 18 /*maxML*/;
+        /* Note : end-of-buffer distances below are compared as remaining
+         * sizes or uptrval arithmetic, never as iend/oend minus a constant :
+         * with a buffer smaller than that constant, forming such a pointer
+         * before the start of the buffer is undefined behavior (#2310). */
 
         /* shared by both loops : the fast loop can hand over a decoded match (safe_match_copy) */
         const BYTE* match;
@@ -2498,7 +2499,7 @@ LZ4_decompress_generic(
             DEBUGLOG(7, "blockPos%6u: litLength token = %u", (unsigned)(op-(BYTE*)dst), (unsigned)ll);
 
             /* too close to input end : the safe loop restarts this sequence */
-            if (ip > iend-(16 + 1/*max lit + offset + nextToken*/)) { ip--; break; }
+            if ((size_t)(iend-ip) < (16 + 1/*max lit + offset + nextToken*/)) { ip--; break; }
 
             /* decode literal length */
             if (ll == RUN_MASK) {
@@ -2516,13 +2517,16 @@ LZ4_decompress_generic(
 
                 /* copy literals, unless too close to the end for a wild copy :
                  * nothing is written yet, so the safe loop can restart this sequence */
-                cpy = op+ll;
                 LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
               #if LZ4_WILDCOPY64
-                if ((cpy>oend-64) || (ip+ll>iend-64)) { ip = tokenPos; break; }
+                if (((uptrval)op+ll>(uptrval)oend-64) || ((uptrval)ip+ll>(uptrval)iend-64)) { ip = tokenPos; break; }
+              #else
+                if (((uptrval)op+ll>(uptrval)oend-32) || ((uptrval)ip+ll>(uptrval)iend-32)) { ip = tokenPos; break; }
+              #endif
+                cpy = op+ll;   /* ll is now bounded by both buffers */
+              #if LZ4_WILDCOPY64
                 LZ4_wildCopy64(op, ip, cpy);
               #else
-                if ((cpy>oend-32) || (ip+ll>iend-32)) { ip = tokenPos; break; }
                 LZ4_wildCopy32(op, ip, cpy);
               #endif
                 ip += ll; op = cpy;
@@ -2536,7 +2540,7 @@ LZ4_decompress_generic(
             /* get offset */
             offset = LZ4_readLE16(ip); ip+=2;
             DEBUGLOG(6, "blockPos%6u: offset = %u", (unsigned)(op-(BYTE*)dst), (unsigned)offset);
-            match = op - offset;
+            match = (const BYTE*)((uptrval)op - offset);   /* offset may reach before dst : validated below */
             assert(match <= op);  /* overflow check */
 
             /* get matchlength */
@@ -2662,7 +2666,8 @@ LZ4_decompress_generic(
              */
             if ( (ll != RUN_MASK)
                 /* strictly "less than" on input, to re-enter the loop with at least one byte */
-              && likely((ip < shortiend) & (op <= shortoend)) ) {
+              && likely(((size_t)(iend-ip) > 14 /*maxLL*/ + 2 /*offset*/)
+                        & ((size_t)(oend-op) >= 14 /*maxLL*/ + 18 /*maxML*/))) {
                 /* Copy the literals */
                 LZ4_memcpy(op, ip, 16);
                 op += ll; ip += ll;
@@ -2670,7 +2675,7 @@ LZ4_decompress_generic(
                 /* The second stage: prepare for match copying, decode full info.
                  * If it doesn't work out, the info won't be wasted. */
                 offset = LZ4_readLE16(ip); ip += 2;
-                match = op - offset;
+                match = (const BYTE*)((uptrval)op - offset);   /* offset may reach before dst : validated below */
                 assert(match <= op); /* check overflow */
                 ml = token & ML_MASK;
                 DEBUGLOG(7, "blockPos%6u: matchLength token = %u (len=%u)", (unsigned)(op-(BYTE*)dst), (unsigned)ml, (unsigned)ml + 4);
@@ -2693,7 +2698,7 @@ LZ4_decompress_generic(
                 if (ll == RUN_MASK) {
                     /* literal length >= RUN_MASK means >= RUN_MASK literal bytes follow the extension bytes,
                      * so extension bytes cannot reach the last RUN_MASK bytes of input */
-                    size_t const addl = read_variable_length(&ip, iend-RUN_MASK);
+                    size_t const addl = read_variable_length(&ip, ((size_t)(iend-ip) > RUN_MASK) ? iend-RUN_MASK : ip);
                     if (addl == rvl_error) { goto _output_error; }
                     ll += addl;
                     if (unlikely((uptrval)(op)+ll<(uptrval)(op))) { goto _output_error; } /* overflow detection */
@@ -2701,9 +2706,8 @@ LZ4_decompress_generic(
                 }
 
                 /* copy literals */
-                cpy = op+ll;
                 LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
-                if ((cpy>oend-MFLIMIT) || (ip+ll>iend-(2+1+LASTLITERALS))) {
+                if (((uptrval)op+ll>(uptrval)oend-MFLIMIT) || ((uptrval)ip+ll>(uptrval)iend-(2+1+LASTLITERALS))) {
                     /* close to input or output end : these must be the last literals of the block,
                      * except with partialDecoding, which can also stop within them,
                      * and incompleteInput, which stops before them : the block goes on */
@@ -2712,27 +2716,29 @@ LZ4_decompress_generic(
                         /* stop at input end, or when output is full */
                         ll = MIN(ll, (size_t)(iend-ip));
                         ll = MIN(ll, (size_t)(oend-op));
-                    } else if ((ip+ll != iend) || (cpy > oend)) {
+                    } else if (((uptrval)ip+ll != (uptrval)iend) || ((uptrval)op+ll > (uptrval)oend)) {
                         /* last literals must end exactly at input end, within output */
-                        DEBUGLOG(5, "invalid last literals : they end at iend%+zi and oend%+zi", (ip+ll)-iend, cpy-oend);
-                        if ((ip+ll <= iend) && (cpy > oend-MFLIMIT)) goto _dst_too_small;   /* output full, input left */
+                        DEBUGLOG(5, "invalid last literals : they end at iend%+zi and oend%+zi",
+                                 (ptrdiff_t)((uptrval)ip+ll-(uptrval)iend), (ptrdiff_t)((uptrval)op+ll-(uptrval)oend));
+                        if (((uptrval)ip+ll <= (uptrval)iend) && ((uptrval)op+ll > (uptrval)oend-MFLIMIT)) goto _dst_too_small;   /* output full, input left */
                         goto _output_error;
                     }
                     LZ4_memmove(op, ip, ll);  /* supports overlapping memory regions, for in-place decompression scenarios */
                     ip += ll;
                     op += ll;
                     /* end of block, unless partialDecoding can go on : output not full, input left for a match */
-                    if (!partialDecoding || (op == oend) || (ip >= (iend-2))) {
+                    if (!partialDecoding || (op == oend) || ((size_t)(iend-ip) <= 2)) {
                         break;
                     }
                 } else {
+                    cpy = op+ll;   /* ll is bounded by both buffers here */
                     LZ4_wildCopy8(op, ip, cpy);   /* can overwrite up to 8 bytes beyond cpy */
                     ip += ll; op = cpy;
                 }
 
                 /* get offset */
                 offset = LZ4_readLE16(ip); ip+=2;
-                match = op - offset;
+                match = (const BYTE*)((uptrval)op - offset);   /* offset may reach before dst : validated below */
 
                 /* get matchlength */
                 ml = token & ML_MASK;
@@ -2742,7 +2748,7 @@ LZ4_decompress_generic(
             /* literals copied, offset decoded, ml == match length token */
             if (ml == ML_MASK) {
                 /* after match length extension bytes, at least 1 token + LASTLITERALS literals must remain */
-                size_t const addl = read_variable_length(&ip, iend - (1 + LASTLITERALS));
+                size_t const addl = read_variable_length(&ip, ((size_t)(iend-ip) > (1 + LASTLITERALS)) ? iend - (1 + LASTLITERALS) : ip);
                 if (addl == rvl_error) { goto _output_error; }
                 ml += addl;
                 if (unlikely((uptrval)(op)+ml+MINMATCH<(uptrval)op)) goto _output_error;   /* overflow detection */
@@ -2753,11 +2759,11 @@ LZ4_decompress_generic(
         safe_match_copy:
 #endif
             /* literals copied, match fully decoded (ml includes MINMATCH), offset not validated yet */
-            if ((checkOffset) && (unlikely(match + dictSize < lowPrefix))) goto _offset_error;   /* Error : offset outside buffers */
+            if ((checkOffset) && (unlikely((uptrval)match + dictSize < (uptrval)lowPrefix))) goto _offset_error;   /* Error : offset outside buffers */
 
             /* end of block : the last LASTLITERALS bytes must be literals */
             assert(op <= oend);
-            if (unlikely(op+ml > oend-LASTLITERALS)) {
+            if (unlikely((uptrval)op+ml > (uptrval)oend-LASTLITERALS)) {
                 if (partialDecoding) ml = MIN(ml, (size_t)(oend-op));   /* partialDecoding : may end anywhere */
                 else goto _dst_too_small;
             }
@@ -2771,7 +2777,7 @@ LZ4_decompress_generic(
             assert(match >= lowPrefix);
 
             /* close to block end : no wild copy */
-            if (unlikely(op+ml > oend-MATCH_SAFEGUARD_DISTANCE)) {
+            if (unlikely((uptrval)op+ml > (uptrval)oend-MATCH_SAFEGUARD_DISTANCE)) {
                 op = LZ4_copyMatchExact(op, match, ml);
                 if (op == oend) { break; }   /* partialDecoding : output buffer full */
                 continue;
