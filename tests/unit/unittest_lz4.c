@@ -360,6 +360,38 @@ TEST(compress_smallCapacity)
     ASSERT_EQ(LZ4_compress_destSize(src, dst, &srcSize, 0), 0);
 }
 
+/* inputs < LZ4_minLength (0..12 bytes) : fast path matches extState generic path */
+TEST(compress_tinyInputs)
+{
+    const char* const src = (const char*)UT_sample(16);
+    LZ4_stream_t* const stream = newStream();
+    int n;
+    for (n = 0; n <= 12; n++) {
+        int const bound = LZ4_compressBound(n);
+        int cap;
+        for (cap = 0; cap <= bound; cap++) {
+            char dstFast[32];
+            char dstRef[32];
+            int cFast, cRef;
+            memset(dstFast, 0xAA, sizeof(dstFast));
+            memset(dstRef, 0xAA, sizeof(dstRef));
+            cFast = LZ4_compress_default(src, dstFast, n, cap);
+            cRef = LZ4_compress_fast_extState(stream, src, dstRef, n, cap, 1);
+            ASSERT_EQ(cFast, cRef);
+            if (cap <= n) {
+                ASSERT_EQ(cFast, 0);
+            } else {
+                char dec[16];
+                ASSERT_EQ(cFast, n + 1);
+                ASSERT_EQ(memcmp(dstFast, dstRef, sizeof(dstFast)), 0);
+                ASSERT_EQ((unsigned char)dstFast[n + 1], 0xAA);
+                ASSERT_EQ(LZ4_decompress_safe(dstFast, dec, cFast, (int)sizeof(dec)), n);
+                if (n > 0) ASSERT_EQ(memcmp(dec, src, (size_t)n), 0);
+            }
+        }
+    }
+}
+
 /* a negative capacity is rejected, and nothing is written.
  * With 32-bit addresses, a heap buffer is usually below 2 GB : dst + INT_MIN wraps above dst */
 TEST(compress_negativeCapacity)

@@ -87,6 +87,41 @@ TEST(compress_HC_nullInputAndOutput)
         ASSERT_MSG(LZ4_compress_HC(NULL, NULL, 0, 0, level) == 0, "level %i : compressing into NULL must fail", level);
 }
 
+/* inputs < LZ4_minLength (0..12 bytes) : fast path matches extStateHC generic path */
+TEST(compress_HC_tinyInputs)
+{
+    const char* const src = (const char*)UT_sample(16);
+    LZ4_streamHC_t* const stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    int level;
+    for (level = LZ4HC_CLEVEL_MIN; level <= LZ4HC_CLEVEL_MAX; level++) {
+        int n;
+        for (n = 0; n <= 12; n++) {
+            int const bound = LZ4_compressBound(n);
+            int cap;
+            for (cap = 0; cap <= bound; cap++) {
+                char dstFast[32];
+                char dstRef[32];
+                int cFast, cRef;
+                memset(dstFast, 0xAA, sizeof(dstFast));
+                memset(dstRef, 0xAA, sizeof(dstRef));
+                cFast = LZ4_compress_HC(src, dstFast, n, cap, level);
+                cRef = LZ4_compress_HC_extStateHC(stream, src, dstRef, n, cap, level);
+                ASSERT_EQ(cFast, cRef);
+                if (cap <= n) {
+                    ASSERT_EQ(cFast, 0);
+                } else {
+                    char dec[16];
+                    ASSERT_EQ(cFast, n + 1);
+                    ASSERT_EQ(memcmp(dstFast, dstRef, sizeof(dstFast)), 0);
+                    ASSERT_EQ((unsigned char)dstFast[n + 1], 0xAA);
+                    ASSERT_EQ(LZ4_decompress_safe(dstFast, dec, cFast, (int)sizeof(dec)), n);
+                    if (n > 0) ASSERT_EQ(memcmp(dec, src, (size_t)n), 0);
+                }
+            }
+        }
+    }
+}
+
 TEST(initStreamHC_alignment)
 {
     typedef struct {

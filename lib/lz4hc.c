@@ -1681,6 +1681,13 @@ int LZ4_compress_HC(const char* src, char* dst, int srcSize, int dstCapacity, in
 {
     int cSize;
     DEBUGLOG(5, "LZ4_compress_HC")
+    if (unlikely((U32)srcSize < (U32)LZ4_minLength)) {
+        /* < LZ4_minLength : no match possible, emit a single literal run */
+        if (dstCapacity < srcSize + 1) return 0;
+        *(BYTE*)dst = (BYTE)(srcSize << ML_BITS);
+        if (srcSize) LZ4_memcpy(dst + 1, src, (size_t)srcSize);
+        return srcSize + 1;
+    }
 #if defined(LZ4HC_HEAPMODE) && LZ4HC_HEAPMODE==1
     {   /* extended state (with optimal workspace) for levels >= 10 only */
         size_t const stateSize = (LZ4HC_getCLevelParams(compressionLevel).strat == lz4opt)
