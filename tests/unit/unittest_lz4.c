@@ -152,6 +152,44 @@ TEST(decompress_safe_ipAtIend)
         ASSERT(LZ4_decompress_safe((const char*)block, decoded, sizeof(block), dstCapacities[n]) < 0);
 }
 
+/* Buffers smaller than the decoder's end-of-buffer constants (16/32/64) :
+ * forming iend-64 / oend-32 style pointers before the start of such a
+ * buffer is undefined behavior (#2310). Sweep exact-size allocations
+ * through both loops; every case must simply error or decode. */
+TEST(decompress_safe_tinyBuffers)
+{
+    /* long-literal token : reaches the iend-64 wild-copy guard in the
+     * fast loop when dstCapacity >= 64, the safe loop otherwise */
+    static const unsigned char longLit[25] = {
+        0xF0, 0x82, 0x19, 0x00, 0x00, 0x00, 0xF3, 0x00,
+        'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h',
+        'i', 'j', 'k', 'l', 'm', 'n', 'o', 0x0F, 0x00
+    };
+    int srcSize, dstCapacity;
+    for (srcSize = 1; srcSize <= (int)sizeof(longLit); srcSize++) {
+        char* const src = (char*)malloc(srcSize);
+        memcpy(src, longLit, srcSize);
+        for (dstCapacity = 1; dstCapacity <= 80; dstCapacity++) {
+            char* const dst = (char*)malloc(dstCapacity);
+            (void)LZ4_decompress_safe(src, dst, srcSize, dstCapacity);
+            (void)LZ4_decompress_safe_partial(src, dst, srcSize, dstCapacity, dstCapacity);
+            free(dst);
+        }
+        free(src);
+    }
+    /* valid tiny round-trip at exact sizes */
+    {   static const char payload[] = "abcabcabcabcabc";
+        int const payloadSize = (int)sizeof(payload) - 1;
+        char* const cBlock = (char*)UT_malloc(LZ4_COMPRESSBOUND(payloadSize));
+        int const cSize = LZ4_compress_default(payload, cBlock, payloadSize,
+                                               LZ4_COMPRESSBOUND(payloadSize));
+        char* const dst = (char*)UT_malloc(payloadSize);
+        ASSERT(cSize > 0);
+        ASSERT_EQ(LZ4_decompress_safe(cBlock, dst, cSize, payloadSize), payloadSize);
+        ASSERT(memcmp(dst, payload, payloadSize) == 0);
+    }
+}
+
 /* error codes : -1 malformed input, -2 decoded data larger than dstCapacity,
  * -3 reference before the start of output (missing dictionary).
  * Fixed content : the block must reference the dictionary */
