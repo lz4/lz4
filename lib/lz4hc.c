@@ -1846,6 +1846,11 @@ void LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream, const LZ4_streamHC
     const LZ4HC_CCtx_internal* dictCtx = (dictionary_stream == NULL) ? NULL :
         &(dictionary_stream->internal_donotuse);
 
+    /* Attaching a stream to itself : its loaded dictionary already is its history.
+     * Resetting it would destroy the dictionary being attached, and the working
+     * tables would then be searched as if they were a separate dictionary. */
+    if (working_stream == dictionary_stream) return;
+
     /* A state without content (new, or reset since loading) is an empty dictionary, as in LZ4_attach_dictionary() :
      * its tables don't match any buffer, so it's not attached */
     if ((dictCtx != NULL) && (dictCtx->end == dictCtx->prefixStart)) {
