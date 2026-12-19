@@ -440,7 +440,7 @@ static int LZ4HC_encodeLastLiterals (
         *op++ = (BYTE)(lastRunSize << ML_BITS);
     }
     assert(lastRunSize <= (size_t)(dstEnd - op));
-    LZ4_memcpy(op, anchor, lastRunSize);
+    LZ4_memmove(op, anchor, lastRunSize);   /* in-place compression : ranges can overlap */
     op += lastRunSize;
     return 0;
 
