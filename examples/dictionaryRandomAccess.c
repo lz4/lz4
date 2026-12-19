@@ -87,12 +87,12 @@ void test_compress(FILE* outFp, FILE* inpFp, void *dict, int dictSize)
             const int cmpBytes = LZ4_compress_fast_continue(
                 lz4Stream, inpBuf, cmpBuf, inpBytes, sizeof(cmpBuf), 1);
             if(cmpBytes <= 0) { exit(1); }
+            if (offsetsEnd - offsets >= MAX_BLOCKS) { exit(2); }
             write_bin(outFp, cmpBuf, (size_t)cmpBytes);
             /* Keep track of the offsets */
             *offsetsEnd = *(offsetsEnd - 1) + cmpBytes;
             ++offsetsEnd;
         }
-        if (offsetsEnd - offsets > MAX_BLOCKS) { exit(2); }
     }
     /* Write the tailing jump table */
     {
@@ -232,7 +232,10 @@ int main(int argc, char* argv[])
     printf("offset = [%d]\n", offset);
     printf("length = [%d]\n", length);
 
-    assert(offset < INT32_MAX); assert(length < INT32_MAX);
+    if (offset < 0 || length < 0 || offset > INT32_MAX - length) {
+        printf("offset and length must be non-negative and not overflow\n");
+        return 1;
+    }
 
     /* Load dictionary */
     {
