@@ -398,7 +398,16 @@ case "$(uname)" in MINGW*|MSYS*)
     head -c 1048576 /dev/zero > $FPREFIX-zeros
     lz4 -q -f $FPREFIX-zeros $FPREFIX-zeros.lz4
     lz4 -q -d -f $FPREFIX-zeros.lz4 $FPREFIX-zeros.dec
-    fsutil sparse queryflag "$(cygpath -w "$PWD/$FPREFIX-zeros.lz4")" | grep "NOT set as sparse"
-    fsutil sparse queryflag "$(cygpath -w "$PWD/$FPREFIX-zeros.dec")" | grep " is set as sparse"
+    # fsutil prints localized text, so query the attribute itself
+    # instead of matching its output against English words.
+    is_sparse() {
+        powershell.exe -NoProfile -Command \
+            "if(([IO.File]::GetAttributes('$1') -band [IO.FileAttributes]::SparseFile) -ne 0){exit 0}else{exit 1}"
+    }
+    if is_sparse "$(cygpath -w "$PWD/$FPREFIX-zeros.lz4")"; then
+        echo "Error: $FPREFIX-zeros.lz4 should not be sparse" >&2
+        exit 1
+    fi
+    is_sparse "$(cygpath -w "$PWD/$FPREFIX-zeros.dec")" || exit 1
     ;;
 esac
