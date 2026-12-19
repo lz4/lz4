@@ -1467,7 +1467,7 @@ _last_literals:
         } else {
             *op++ = (BYTE)(lastRun<<ML_BITS);
         }
-        LZ4_memcpy(op, anchor, lastRun);
+        LZ4_memmove(op, anchor, lastRun);   /* in-place compression : ranges can overlap */
         ip = anchor + lastRun;
         op += lastRun;
     }
