@@ -2700,7 +2700,7 @@ LZ4_decompress_generic(
                 if (ll == RUN_MASK) {
                     /* literal length >= RUN_MASK means >= RUN_MASK literal bytes follow the extension bytes,
                      * so extension bytes cannot reach the last RUN_MASK bytes of input */
-                    size_t const addl = read_variable_length(&ip, (iend-ip > RUN_MASK) ? iend-RUN_MASK : ip);
+                    size_t const addl = read_variable_length(&ip, (iend-ip > (ptrdiff_t)RUN_MASK) ? iend-RUN_MASK : ip);
                     if (addl == rvl_error) { goto _output_error; }
                     ll += addl;
                     if (unlikely((uptrval)(op)+ll<(uptrval)(op))) { goto _output_error; } /* overflow detection */
