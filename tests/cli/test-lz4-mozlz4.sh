@@ -39,6 +39,12 @@ test "$(lz4cat $FPREFIX-empty.jsonlz4 | wc -c)" -eq 0
 # like Firefox, the decompressed size is only used as decoding capacity
 { printf 'mozLz40\0'; le32 $(( $(wc -c < $FPREFIX-src) + 1000 )); tail -c +13 $FPREFIX.jsonlz4; } > $FPREFIX-large.jsonlz4
 lz4cat $FPREFIX-large.jsonlz4 | cmp $FPREFIX-src -
+# large declared capacity (LZ4_MAX_INPUT_SIZE) on small input must not over-allocate
+{ printf 'mozLz40\0'; le32 2113929216; printf '\0'; } > $FPREFIX-maxcap-empty.jsonlz4
+test "$(lz4cat $FPREFIX-maxcap-empty.jsonlz4 | wc -c)" -eq 0
+{ printf 'mozLz40\0'; le32 2113929216; } | lz4 -t && exit 1   # missing block with max capacity
+{ printf 'mozLz40\0'; le32 2113929216; tail -c +13 $FPREFIX.jsonlz4; } > $FPREFIX-maxcap.jsonlz4
+lz4cat $FPREFIX-maxcap.jsonlz4 | cmp $FPREFIX-src -
 
 # corrupted files
 head -c 1000 $FPREFIX.jsonlz4 > $FPREFIX-trunc.jsonlz4

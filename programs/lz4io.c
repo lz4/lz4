@@ -2295,9 +2295,9 @@ LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs)
 {
     unsigned char sizeStore[4];
     unsigned dstCapacity;
-    size_t srcCapacity, srcSize;
+    size_t srcCapacity, srcAlloc, srcSize;
     char* src;
-    char* dst;
+    char* dst = NULL;
     int decodedSize;
 
     if (fread(sizeStore, 1, sizeof(sizeStore), finput) != sizeof(sizeStore))
@@ -2307,21 +2307,61 @@ LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs)
         END_PROCESS(62, "Error: mozlz4 decompressed size too large (%u)", dstCapacity);
     srcCapacity = (size_t)LZ4_COMPRESSBOUND(dstCapacity);   /* no valid block is larger */
 
-    src = (char*)malloc(srcCapacity);
-    dst = (char*)malloc(MAX(dstCapacity, 1));   /* malloc(0) may return NULL */
-    if (!src || !dst) END_PROCESS(61, "Allocation error : not enough memory");
+    /* Read compressed input incrementally so a small file with a large header
+     * dstCapacity does not allocate up to LZ4_COMPRESSBOUND(LZ4_MAX_INPUT_SIZE). */
+    srcAlloc = MIN(srcCapacity, 64 KB);
+    src = (char*)malloc(srcAlloc);
+    if (!src) END_PROCESS(61, "Allocation error : not enough memory");
 
-    srcSize = fread(src, 1, srcCapacity, finput);
-    if (ferror(finput)) END_PROCESS(65, "Read error : ferror");
+    srcSize = 0;
+    while (srcSize < srcCapacity) {
+        if (srcSize == srcAlloc) {
+            size_t const nextAlloc = (srcAlloc > srcCapacity / 2) ? srcCapacity : srcAlloc * 2;
+            char* const newSrc = (char*)realloc(src, nextAlloc);
+            if (!newSrc) {
+                free(src);
+                END_PROCESS(61, "Allocation error : not enough memory");
+            }
+            src = newSrc;
+            srcAlloc = nextAlloc;
+        }
+        {   size_t const n = fread(src + srcSize, 1, srcAlloc - srcSize, finput);
+            if (ferror(finput)) {
+                free(src);
+                END_PROCESS(65, "Read error : ferror");
+            }
+            if (n == 0) break;   /* EOF */
+            srcSize += n;
+    }   }
 
-    if (srcSize == 0 && dstCapacity == 0)
-        decodedSize = 0;   /* empty content : Firefox writes no block */
-    else
-        decodedSize = LZ4_decompress_safe(src, dst, (int)srcSize, (int)dstCapacity);
-    if (decodedSize < 0) END_PROCESS(64, "Decoding Failed ! Corrupted input detected !");
-    {   unsigned const storedSkips = LZ4IO_fwriteSparse(foutput, dst, (size_t)decodedSize, prefs->sparseFileSupport, 0, NULL); /* success or die */
-        LZ4IO_fwriteSparseEnd(foutput, storedSkips);
-    }
+    if (srcSize == 0) {
+        if (dstCapacity == 0) {
+            decodedSize = 0;   /* empty content : Firefox writes no block */
+        } else {
+            free(src);
+            END_PROCESS(64, "Decoding Failed ! Corrupted input detected !");
+        }
+    } else {
+        /* Any valid LZ4 block expands by strictly less than 255x, so cap the
+         * output buffer allocation to avoid multi-GiB allocations on tiny inputs. */
+        size_t const maxDecodedSize = (srcSize > (size_t)LZ4_MAX_INPUT_SIZE / 255)
+                                    ? (size_t)LZ4_MAX_INPUT_SIZE
+                                    : srcSize * 255;
+        unsigned const dstAllocCap = (unsigned)MIN((size_t)dstCapacity, maxDecodedSize);
+        dst = (char*)malloc(MAX(dstAllocCap, 1));   /* malloc(0) may return NULL */
+        if (!dst) {
+            free(src);
+            END_PROCESS(61, "Allocation error : not enough memory");
+        }
+        decodedSize = LZ4_decompress_safe(src, dst, (int)srcSize, (int)dstAllocCap);
+        if (decodedSize < 0) {
+            free(src);
+            free(dst);
+            END_PROCESS(64, "Decoding Failed ! Corrupted input detected !");
+        }
+        {   unsigned const storedSkips = LZ4IO_fwriteSparse(foutput, dst, (size_t)decodedSize, prefs->sparseFileSupport, 0, NULL); /* success or die */
+            LZ4IO_fwriteSparseEnd(foutput, storedSkips);
+    }   }
 
     free(src);
     free(dst);
