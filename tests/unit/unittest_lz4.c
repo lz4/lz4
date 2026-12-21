@@ -152,6 +152,41 @@ TEST(decompress_safe_ipAtIend)
         ASSERT(LZ4_decompress_safe((const char*)block, decoded, sizeof(block), dstCapacities[n]) < 0);
 }
 
+/* Parsing limits derived from the ends of the buffers (ex: iend - 16, oend - 32) must not be
+ * computed as pointers : with a source or a destination shorter than the limit, they would precede
+ * the buffer, which is undefined behavior (#2310).
+ * The buffers are exactly sized, so that such a pointer lands outside of them : the check requires
+ * `-fsanitize=address,pointer-compare,pointer-subtract` and ASAN_OPTIONS=detect_invalid_pointer_pairs=2 */
+TEST(decompress_safe_smallBuffers)
+{
+    /* all offsets are 1 or 0, so that matches stay within the destination :
+     * only the limits derived from the ends of the buffers are exercised */
+    static const unsigned char blocks[][14] = {
+        { 0xf0, 0x00, 0x01, 0x00, 0x0f, 0x00, 0x01, 0x00 },   /* long literals, then long match */
+        { 0x1f, 0x41, 0x01, 0x00, 0xff, 0x00 },               /* 1 literal, long match */
+        { 0x4f, 0x41, 0x42, 0x43, 0x44, 0x01, 0x00 },         /* 4 literals, long match */
+        { 0xff, 0xff, 0xff, 0x01, 0x00 },                     /* literal length beyond the input */
+        { 0x30, 0x41, 0x42, 0x43, 0x01, 0x00,                 /* 3 literals, short match, */
+          0x50, 0x41, 0x42, 0x43, 0x44, 0x45, 0x01, 0x00 }    /* then 5 literals, short match */
+    };
+    unsigned b;
+    int srcSize, dstCapacity;
+    for (b = 0; b < ARRAY_SIZE(blocks); b++) {
+        /* sizes cover the input limits (2, 6, 8, 15, 16, 17, 32 and 64 bytes before iend)
+         * and the output limits (5, 12, 32 and 64 bytes before oend) */
+        for (srcSize = 1; srcSize <= 72; srcSize++) {
+            for (dstCapacity = 1; dstCapacity <= 72; dstCapacity++) {
+                char* const src = (char*)UT_malloc((size_t)srcSize);
+                char* const dst = (char*)UT_malloc((size_t)dstCapacity);
+                memset(src, 0, (size_t)srcSize);
+                memcpy(src, blocks[b], MIN((size_t)srcSize, sizeof(blocks[0])));
+                ASSERT(LZ4_decompress_safe(src, dst, srcSize, dstCapacity) <= dstCapacity);
+                ASSERT(LZ4_decompress_safe_partial(src, dst, srcSize, dstCapacity, dstCapacity) <= dstCapacity);
+                UT_release(src);
+                UT_release(dst);
+    }   }   }
+}
+
 /* error codes : -1 malformed input, -2 decoded data larger than dstCapacity,
  * -3 reference before the start of output (missing dictionary).
  * Fixed content : the block must reference the dictionary */
