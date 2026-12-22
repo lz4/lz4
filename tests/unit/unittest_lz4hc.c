@@ -1663,3 +1663,87 @@ TEST(setCompressionLevel_midHistory)
         }
     }
 }
+
+/* Streaming > 2 GB followed by an empty prefix (non-contiguous 0-byte block or
+ * LZ4_saveDictHC(..., 0)) must reinitialize cleanly instead of calling
+ * LZ4HC_setExternalDict() on a NULL prefixStart (dictLimit == 0), and the > 2 GB
+ * check must include the incoming *srcSizePtr. */
+TEST(compress_HC_continue_overflow_emptyPrefix)
+{
+    static const int levels[] = { 2, 3, 9, LZ4HC_CLEVEL_OPT_MIN };
+    int const stepSize = 16 MB;
+    int const stepCap = LZ4_COMPRESSBOUND(stepSize);
+    int const tailSize = 4 KB;
+    char* const stepA = (char*)UT_malloc((size_t)stepSize);
+    char* const stepB = (char*)UT_malloc((size_t)stepSize);
+    char* const payload = (char*)UT_malloc((size_t)stepSize);
+    char* const stepDst = (char*)UT_malloc((size_t)stepCap);
+    char* const decoded = (char*)UT_malloc((size_t)stepSize);
+    char safeBuf[64];
+    LZ4_streamHC_t* const baseMid = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const baseHc = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    size_t l;
+    int i;
+
+    memset(stepA, 0, (size_t)stepSize);
+    memset(stepB, 0, (size_t)stepSize);
+    memset(payload, 0, (size_t)stepSize);
+    memcpy(payload, UT_sample((size_t)tailSize), (size_t)tailSize);
+
+    /* Advance two template streams (lz4mid L2 and hash-chain L3) to
+     * 2032 MB + 64 KB (just under 2 GB) using two alternating 16 MB buffers. */
+    memset(baseMid, 0xA5, sizeof(*baseMid));
+    memset(baseHc, 0xA5, sizeof(*baseHc));
+    ASSERT(LZ4_initStreamHC(baseMid, sizeof(*baseMid)) != NULL);
+    ASSERT(LZ4_initStreamHC(baseHc, sizeof(*baseHc)) != NULL);
+    LZ4_setCompressionLevel(baseMid, 2);
+    LZ4_setCompressionLevel(baseHc, 3);
+    for (i = 0; i < 127; i++) {
+        const char* const buf = (i & 1) ? stepB : stepA;
+        ASSERT(LZ4_compress_HC_continue(baseMid, buf, stepDst, stepSize, stepCap) > 0);
+        ASSERT(LZ4_compress_HC_continue(baseHc, buf, stepDst, stepSize, stepCap) > 0);
+    }
+
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        int mode;
+        for (mode = 0; mode < 3; mode++) {
+            LZ4_streamHC_t* const stream = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+            int cSize;
+            memcpy(stream, levels[l] < 3 ? baseMid : baseHc, sizeof(*stream));
+            LZ4_setCompressionLevel(stream, levels[l]);
+            if (mode == 2) LZ4_favorDecompressionSpeed(stream, 1);
+
+            /* Leave prefix empty while dictLimit == 2032 MB + 64 KB. */
+            if (mode == 0) {
+                ASSERT_EQ(LZ4_compress_HC_continue(stream, safeBuf, stepDst, 0, stepCap), 1);
+            } else {
+                ASSERT_EQ(LZ4_saveDictHC(stream, safeBuf, 0), 0);
+            }
+
+            /* Next 16 MB block crosses 2 GB with dictSize == 0, triggering
+             * empty-prefix renormalization. */
+            cSize = LZ4_compress_HC_continue(stream, payload, stepDst, stepSize, stepCap);
+            ASSERT(cSize > 0);
+            ASSERT(stream->internal_donotuse.dictLimit >= 64 KB);
+            ASSERT(stream->internal_donotuse.dictLimit
+                   + (size_t)(stream->internal_donotuse.end - stream->internal_donotuse.prefixStart)
+                   <= (size_t)2048 MB);
+            ASSERT_EQ(LZ4_decompress_safe(stepDst, decoded, cSize, stepSize), stepSize);
+            ASSERT_MEMEQ(decoded, payload, (size_t)stepSize);
+        }
+    }
+
+    /* Pre-block > 2 GB check must account for incoming *srcSizePtr so the stream
+     * index never exceeds 2 GB after compressing a block. */
+    {   LZ4_streamHC_t* const stream = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+        int cSize;
+        memcpy(stream, baseHc, sizeof(*stream));
+        /* dictLimit + (end - prefixStart) is 2032 MB + 64 KB (<= 2 GB),
+         * while adding the next 16 MB block crosses 2 GB. */
+        cSize = LZ4_compress_HC_continue(stream, stepB, stepDst, stepSize, stepCap);
+        ASSERT(cSize > 0);
+        ASSERT(stream->internal_donotuse.dictLimit
+               + (size_t)(stream->internal_donotuse.end - stream->internal_donotuse.prefixStart)
+               <= (size_t)2048 MB);
+    }
+}
