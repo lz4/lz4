@@ -298,6 +298,7 @@ TEST(slideInputBufferHC)
         ASSERT_MEMEQ(decoded, src, (size_t)(2 * blockSize));
 
         ASSERT(LZ4_slideInputBufferHC(ctx) == buffer);
+        ASSERT(LZ4_slideInputBufferHC(ctx) == NULL);   /* already reset : prefixStart == NULL */
         memcpy(buffer, src + 2 * blockSize, (size_t)blockSize);
         refSize = LZ4_compress_HC(buffer, ref, blockSize, capacity, g_levels[l]);
         ASSERT(refSize > 0);
@@ -939,6 +940,64 @@ TEST(compress_HC_continue_beyond2GB)
             memmove(history, history + blockSize, 2 * blockSize);
         }
     }
+}
+
+/* Crossing 2 GB with an empty prefix (end == prefixStart) resets via LZ4_loadDictHC(..., 0),
+ * which leaves prefixStart == NULL and dictLimit == 0 : next compression must re-init dictLimit >= 64 KB */
+TEST(compress_HC_continue_beyond2GB_emptyPrefix)
+{
+    static const int levels[] = { LZ4HC_CLEVEL_MIN, LZ4HC_CLEVEL_DEFAULT, LZ4HC_CLEVEL_OPT_MIN };
+    enum { chunkSize = 1 MB, testSize = 8 KB };
+    int const dstCap = LZ4_COMPRESSBOUND(chunkSize);
+    char* const zbuf = (char*)UT_malloc((size_t)chunkSize + 16);
+    char* const dst  = (char*)UT_malloc((size_t)dstCap);
+    const char* const src = (const char*)UT_fixedSample(testSize);
+    char* const decoded = (char*)UT_malloc(testSize);
+    char sep[16];
+    LZ4_streamHC_t* const baseStream = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const lvlBase = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const stream = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    size_t l;
+    int n, mode;
+    memset(zbuf, 0, (size_t)chunkSize + 16);
+    memset(sep, 0, sizeof(sep));
+
+    /* Poison chainTable to catch uninitialized chain reads if dictLimit drops to 0 */
+    memset(baseStream, 0xA5, sizeof(*baseStream));
+    ASSERT(LZ4_initStreamHC(baseStream, sizeof(*baseStream)) != NULL);
+    LZ4_setCompressionLevel(baseStream, LZ4HC_CLEVEL_MIN);
+
+    /* Advance endIndex to 2 GB - 4 KB (64 KB + 2047 MB + 956 KB) */
+    for (n = 0; n < 2047; n++) {
+        ASSERT(LZ4_compress_HC_continue(baseStream, zbuf + (n & 1), dst, chunkSize, dstCap) > 0);
+    }
+    ASSERT(LZ4_compress_HC_continue(baseStream, zbuf + 2, dst, 956 KB, dstCap) > 0);
+
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        memcpy(lvlBase, baseStream, sizeof(*lvlBase));
+        ASSERT_EQ(LZ4_saveDictHC(lvlBase, sep, 0), 0);
+        LZ4_setCompressionLevel(lvlBase, levels[l]);
+        LZ4_favorDecompressionSpeed(lvlBase, levels[l] >= LZ4HC_CLEVEL_OPT_MIN);
+        /* Push endIndex past 2 GB (to 2 GB + 4 KB) at target level */
+        ASSERT(LZ4_compress_HC_continue(lvlBase, zbuf + 2, dst, 8 KB, dstCap) > 0);
+
+        for (mode = 0; mode < 3; mode++) {
+            int cSize;
+            memcpy(stream, lvlBase, sizeof(*stream));
+            if (mode == 0) {
+                ASSERT_EQ(LZ4_saveDictHC(stream, sep, 0), 0);
+            } else if (mode == 1) {
+                ASSERT_EQ(LZ4_compress_HC_continue(stream, sep, dst, 0, dstCap), 1);
+                ASSERT_EQ(dst[0], 0);
+            } else {
+                ASSERT_EQ(LZ4_saveDictHC(stream, NULL, 0), 0);
+            }
+            cSize = LZ4_compress_HC_continue(stream, src, dst, testSize, dstCap);
+            ASSERT_MSG(cSize > 0, "level %i, mode %i : compression failed", levels[l], mode);
+            ASSERT_MSG(LZ4_decompress_safe(dst, decoded, cSize, testSize) == testSize
+                       && !memcmp(decoded, src, testSize),
+                       "level %i, mode %i : corrupted output", levels[l], mode);
+    }   }
 }
 
 
