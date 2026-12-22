@@ -1186,6 +1186,41 @@ TEST(compress_fast_continue_beyond2GB)
     }
 }
 
+/* Crossing 2 GB (LZ4_renormDictT()) when dictionary == NULL and dictSize == 0
+ * must not perform NULL pointer arithmetic */
+TEST(compress_fast_continue_beyond2GB_nullDict)
+{
+    enum { chunkSize = 1 MB, smallSize = 32 };   /* < LZ4_CLEAR_TABLE_THRESHOLD for all LZ4_MEMORY_USAGE */
+    int const dstCap = LZ4_COMPRESSBOUND(chunkSize);
+    char* const zbuf = (char*)UT_malloc((size_t)chunkSize + 16);
+    char* const dst  = (char*)UT_malloc((size_t)dstCap);
+    const char* const src = (const char*)UT_fixedSample(smallSize);
+    char* const decoded = (char*)UT_malloc(smallSize);
+    LZ4_stream_t* const baseStream = newStream();
+    LZ4_stream_t* const stream = newStream();
+    int n, mode;
+    memset(zbuf, 0, (size_t)chunkSize + 16);
+
+    for (n = 0; n < 2048; n++) {
+        ASSERT(LZ4_compress_fast_continue(baseStream, zbuf + (n & 1), dst, chunkSize, dstCap, 1) > 0);
+    }
+
+    for (mode = 0; mode < 2; mode++) {
+        int cSize;
+        memcpy(stream, baseStream, sizeof(*stream));
+        if (mode == 0) {
+            ASSERT_EQ(LZ4_compress_fast_continue(stream, NULL, dst, 0, dstCap, 1), 1);
+            ASSERT_EQ(dst[0], 0);
+        } else {
+            ASSERT_EQ(LZ4_saveDict(stream, NULL, 0), 0);
+        }
+        cSize = LZ4_compress_fast_continue(stream, src, dst, smallSize, dstCap, 1);
+        ASSERT(cSize > 0);
+        ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, smallSize), smallSize);
+        ASSERT_MEMEQ(decoded, src, smallSize);
+    }
+}
+
 
 
 /*-************************************
