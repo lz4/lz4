@@ -2307,7 +2307,7 @@ LZ4IO_decodeLegacyStream(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs
  * then a single LZ4 block, extending to the end of input.
  * Like Firefox, the decompressed size is only used as decoding capacity. */
 static unsigned long long
-LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs)
+LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, U64 srcFileSize, const LZ4IO_prefs_t* prefs)
 {
     unsigned char sizeStore[4];
     unsigned dstCapacity;
@@ -2322,18 +2322,20 @@ LZ4IO_decodeMozLZ4(FILE* finput, FILE* foutput, const LZ4IO_prefs_t* prefs)
     if (dstCapacity > (unsigned)LZ4_MAX_INPUT_SIZE)   /* can't be compressed into a single block */
         END_PROCESS(62, "Error: mozlz4 decompressed size too large (%u)", dstCapacity);
     srcCapacity = (size_t)LZ4_COMPRESSBOUND(dstCapacity);   /* no valid block is larger */
+    if (srcFileSize >= MOZLZ4_MAGIC_SIZE + 4)
+        srcCapacity = (size_t)MIN((U64)srcCapacity, srcFileSize - (MOZLZ4_MAGIC_SIZE + 4));
 
-    src = (char*)malloc(srcCapacity);
-    dst = (char*)malloc(MAX(dstCapacity, 1));   /* malloc(0) may return NULL */
-    if (!src || !dst) END_PROCESS(61, "Allocation error : not enough memory");
-
+    src = (char*)malloc(MAX(srcCapacity, 1));   /* malloc(0) may return NULL */
+    if (!src) END_PROCESS(61, "Allocation error : not enough memory");
     srcSize = fread(src, 1, srcCapacity, finput);
     if (ferror(finput)) END_PROCESS(65, "Read error : ferror");
 
-    if (srcSize == 0 && dstCapacity == 0)
-        decodedSize = 0;   /* empty content : Firefox writes no block */
-    else
-        decodedSize = LZ4_decompress_safe(src, dst, (int)srcSize, (int)dstCapacity);
+    if (srcSize == 0 && dstCapacity == 0) { free(src); return 0; }   /* empty content : Firefox writes no block */
+    dstCapacity = (unsigned)MIN((U64)dstCapacity, (U64)srcSize * 255);   /* valid LZ4 block expands by < 255x */
+    dst = (char*)malloc(MAX(dstCapacity, 1));   /* malloc(0) may return NULL */
+    if (!dst) END_PROCESS(61, "Allocation error : not enough memory");
+
+    decodedSize = LZ4_decompress_safe(src, dst, (int)srcSize, (int)dstCapacity);
     if (decodedSize < 0) END_PROCESS(64, "Decoding Failed ! Corrupted input detected !");
     {   unsigned const storedSkips = LZ4IO_fwriteSparse(foutput, dst, (size_t)decodedSize, prefs->sparseFileSupport, 0, NULL); /* success or die */
         LZ4IO_fwriteSparseEnd(foutput, storedSkips);
@@ -3083,7 +3085,7 @@ selectDecoder(dRess_t* ress,
         if ( MNsize == MOZLZ4_MAGIC_SIZE
           && !memcmp(MNstore + MAGICNUMBER_SIZE, &MOZLZ4_MAGIC[MAGICNUMBER_SIZE], secondHalfSize) ) {
             DISPLAYLEVEL(4, "Detected : mozlz4 format \n");
-            return LZ4IO_decodeMozLZ4(finput, foutput, prefs);
+            return LZ4IO_decodeMozLZ4(finput, foutput, srcFileSize, prefs);
         }
         /* not mozlz4 : undecodable, see default case */
     }
