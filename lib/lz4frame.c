@@ -499,6 +499,25 @@ static LZ4F_blockSizeID_t LZ4F_optimalBSID(const LZ4F_blockSizeID_t requestedBSI
     return requestedBSID;
 }
 
+/*! Saturating arithmetic for size bounds :
+ * a bound must never wrap to a value smaller than the input it covers,
+ * otherwise a caller sizing its destination buffer from the bound
+ * (as documented) would allocate too little.  Saturation point is the
+ * largest result that is not an error code, so allocation of the bound
+ * simply fails instead of succeeding with an undersized buffer. */
+static size_t LZ4F_boundAdd(size_t a, size_t b)
+{
+    size_t const max = LZ4F_maxValidResult();
+    if (a > max || b > max - a) return max;
+    return a + b;
+}
+static size_t LZ4F_boundMul(size_t a, size_t b)
+{
+    size_t const max = LZ4F_maxValidResult();
+    if (a != 0 && b > max / a) return max;
+    return a * b;
+}
+
 /*! LZ4F_compressBound_autoFlush() :
  *  worst case : @srcSize as blocks stored uncompressed, the last one partial, then the frame footer.
  *  Also bounds one-shot compression (LZ4F_compressFrameBound()), which compresses all its input at once.
@@ -515,8 +534,10 @@ static size_t LZ4F_compressBound_autoFlush(size_t srcSize, const LZ4F_preference
     assert(prefsPtr->autoFlush);
     assert((unsigned)prefsPtr->frameInfo.blockChecksumFlag <= 1);
     assert((unsigned)prefsPtr->frameInfo.contentChecksumFlag <= 1);
-    return ((BHSize + blockCRCSize) * nbBlocks) +
-           (blockSize * nbFullBlocks) + lastBlockSize + frameEnd;
+    return LZ4F_boundAdd(
+             LZ4F_boundAdd(LZ4F_boundMul(BHSize + blockCRCSize, nbBlocks),
+                           LZ4F_boundMul(blockSize, nbFullBlocks)),
+             lastBlockSize + frameEnd);
 }
 
 size_t LZ4F_compressFrameBound(size_t srcSize, const LZ4F_preferences_t* preferencesPtr)
@@ -528,7 +549,7 @@ size_t LZ4F_compressFrameBound(size_t srcSize, const LZ4F_preferences_t* prefere
     else MEM_INIT(&prefs, 0, sizeof(prefs));
     prefs.autoFlush = 1;
 
-    return headerSize + LZ4F_compressBound_autoFlush(srcSize, &prefs);
+    return LZ4F_boundAdd(headerSize, LZ4F_compressBound_autoFlush(srcSize, &prefs));
 }
 
 
@@ -594,8 +615,9 @@ static int LZ4F_mtEligible(const LZ4F_preferences_t* prefs)
  * @return worst case size of LZ4F_compressBlocks_internal() output */
 static size_t LZ4F_blocksBound(size_t srcSize, size_t blockSize, LZ4F_blockChecksum_t crcFlag)
 {
-    size_t const nbBlocks = (srcSize + blockSize - 1) / blockSize;
-    return srcSize + nbBlocks * (BHSize + (size_t)crcFlag * BFSize);
+    size_t const nbBlocks = srcSize / blockSize + (srcSize % blockSize != 0);
+    return LZ4F_boundAdd(srcSize,
+             LZ4F_boundMul(nbBlocks, BHSize + (size_t)crcFlag * BFSize));
 }
 
 /*! LZ4F_mtCompressBound() :
@@ -613,7 +635,9 @@ static size_t LZ4F_mtCompressBound(size_t srcSize, const LZ4F_preferences_t* pre
     size_t const frameEnd = BHSize + (prefs->frameInfo.contentChecksumFlag*BFSize);
     assert((unsigned)prefs->frameInfo.blockChecksumFlag <= 1);
     assert((unsigned)prefs->frameInfo.contentChecksumFlag <= 1);
-    return nbJobs * LZ4F_blocksBound(jobSize, blockSize, prefs->frameInfo.blockChecksumFlag) + frameEnd;
+    return LZ4F_boundAdd(
+             LZ4F_boundMul(nbJobs, LZ4F_blocksBound(jobSize, blockSize, prefs->frameInfo.blockChecksumFlag)),
+             frameEnd);
 }
 
 /*! LZ4F_compressFrame_usingCDict() :
@@ -1210,7 +1234,7 @@ size_t LZ4F_compressBound(size_t srcSize, const LZ4F_preferences_t* preferencesP
     if (preferencesPtr && preferencesPtr->autoFlush) {
         /* + 1 : output of LZ4F_flush() and LZ4F_compressEnd() remains strictly below LZ4F_compressBound(0),
          * since a filled dstBuffer means more output may remain */
-        return LZ4F_compressBound_autoFlush(srcSize, preferencesPtr) + (srcSize == 0);
+        return LZ4F_boundAdd(LZ4F_compressBound_autoFlush(srcSize, preferencesPtr), (srcSize == 0));
     }
     /* single-threaded : full blocks only, each one stored uncompressed in worst case.
      * Up to (blockSize-1) bytes can already be buffered : srcSize completes at most srcSize/blockSize + 1 blocks.
@@ -1226,7 +1250,9 @@ size_t LZ4F_compressBound(size_t srcSize, const LZ4F_preferences_t* preferencesP
         size_t const nbBlocks = srcSize / blockSize + 1;
         assert(preferencesPtr == NULL || (unsigned)preferencesPtr->frameInfo.blockChecksumFlag <= 1);
         assert(preferencesPtr == NULL || (unsigned)preferencesPtr->frameInfo.contentChecksumFlag <= 1);
-        bound = nbBlocks * (blockSize + BHSize + blockCRCSize) + BHSize + contentCRCSize;
+        bound = LZ4F_boundAdd(
+                    LZ4F_boundMul(nbBlocks, blockSize + BHSize + blockCRCSize),
+                    BHSize + contentCRCSize);
     }
     return bound;
 }
