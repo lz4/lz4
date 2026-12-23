@@ -1846,6 +1846,9 @@ void LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream, const LZ4_streamHC
     const LZ4HC_CCtx_internal* dictCtx = (dictionary_stream == NULL) ? NULL :
         &(dictionary_stream->internal_donotuse);
 
+    assert(working_stream != NULL);
+    assert(working_stream != dictionary_stream);
+
     /* A state without content (new, or reset since loading) is an empty dictionary, as in LZ4_attach_dictionary() :
      * its tables don't match any buffer, so it's not attached */
     if ((dictCtx != NULL) && (dictCtx->end == dictCtx->prefixStart)) {

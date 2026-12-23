@@ -1896,6 +1896,8 @@ void LZ4_attach_dictionary(LZ4_stream_t* workingStream, const LZ4_stream_t* dict
     DEBUGLOG(4, "LZ4_attach_dictionary (%p, %p, size %u)",
              (void*)workingStream, (void*)dictionaryStream,
              dictCtx != NULL ? dictCtx->dictSize : 0);
+    assert(workingStream != NULL);
+    assert(workingStream != dictionaryStream);
 
     if (dictCtx != NULL) {
         /* The dictionary replaces the stream history (see lz4.h) : drop it, as LZ4F_initStream() does.
