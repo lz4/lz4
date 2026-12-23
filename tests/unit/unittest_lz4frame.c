@@ -261,6 +261,28 @@ TEST(compressBound_nullPreferences)
         ASSERT_MSG(LZ4F_compressBound(srcSizes[i], NULL) >= LZ4F_compressBound(srcSizes[i], &prefs), "srcSize %u", (unsigned)srcSizes[i]);
 }
 
+/* Bounds for unrepresentable srcSize saturate instead of wrapping to a small,
+ * allocatable value : every bound path stays above half the address space,
+ * and is not an error code (these functions cannot fail) */
+TEST(compressBound_hugeInputSaturates)
+{
+    size_t const huge = (size_t)-1;
+    LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+    size_t bound;
+    bound = LZ4F_compressFrameBound(huge, NULL);
+    ASSERT(!LZ4F_isError(bound)); ASSERT(bound > huge / 2);
+    bound = LZ4F_compressBound(huge, NULL);
+    ASSERT(!LZ4F_isError(bound)); ASSERT(bound > huge / 2);
+    prefs.autoFlush = 1;
+    bound = LZ4F_compressBound(huge, &prefs);
+    ASSERT(!LZ4F_isError(bound)); ASSERT(bound > huge / 2);
+    prefs.autoFlush = 0;
+    prefs.nbWorkers = 2;
+    prefs.frameInfo.blockMode = LZ4F_blockLinked;
+    bound = LZ4F_compressBound(huge, &prefs);
+    ASSERT(!LZ4F_isError(bound)); ASSERT(bound > huge / 2);
+}
+
 /* Programs compare LZ4F_getErrorCode() results with LZ4F_ErrorEnum values, possibly from another version
  * of the library (shared library) : values never change, new codes are only added before LZ4F_ERROR_maxCode */
 TEST(errorCodes_values)
