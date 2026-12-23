@@ -452,7 +452,7 @@ LZ4LIB_API int LZ4_loadDictSlow(LZ4_stream_t* streamPtr, const char* dictionary,
  *  The dictionary will only remain attached to the working stream through the
  *  first compression call, at the end of which it is cleared.
  * @dictionaryStream stream (and source buffer) must remain in-place / accessible / unchanged
- *  through the completion of the compression session.
+ *  through the completion of the compression session, and must not alias @workingStream.
  *
  *  Note: there is no equivalent LZ4_attach_*() method on the decompression side
  *  because there is no initialization cost, hence no need to share the cost across multiple sessions.
