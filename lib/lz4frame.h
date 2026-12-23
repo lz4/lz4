@@ -301,6 +301,8 @@ LZ4FLIB_API size_t LZ4F_compressFrame(void* dstBuffer, size_t dstCapacity,
  * `preferencesPtr` is optional. It can be replaced by NULL, in which case, the function will assume default preferences.
  *  When provided, `preferencesPtr` must be initialized and contain valid enum values.
  *  Note : this result is only usable with LZ4F_compressFrame().
+ *  For srcSize values too large to be represented, the result saturates
+ *  at the largest non-error value instead of wrapping around.
  *         It may also be relevant to LZ4F_compressUpdate() _only if_ no flush() operation is ever performed.
  */
 LZ4FLIB_API size_t LZ4F_compressFrameBound(size_t srcSize, const LZ4F_preferences_t* preferencesPtr);
