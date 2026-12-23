@@ -2828,6 +2828,153 @@ size_t LZ4F_compressEnd(LZ4F_cctx* cctxPtr,
 
 
 /*-***************************************************
+*   Bounded Frame Cursors (Decompression)
+*****************************************************/
+
+/* Fail-closed byte cursors tracking pointer + remaining length rather than
+ * forming end pointers (src + size) or relying on pointer subtraction.
+ * Storing immutable total allows consumed/written to be derived as (total - rem)
+ * without drift.
+ */
+typedef struct {
+    const BYTE* ptr;
+    size_t      rem;
+    size_t      total;
+} LZ4F_ByteReader;
+
+typedef struct {
+    BYTE*  ptr;
+    size_t rem;
+    size_t total;
+} LZ4F_ByteWriter;
+
+static LZ4F_ByteReader LZ4F_readerInit(const void* src, size_t size)
+{
+    LZ4F_ByteReader r;
+    r.ptr = (const BYTE*)src;
+    r.rem = (src != NULL) ? size : 0;
+    r.total = r.rem;
+    return r;
+}
+
+static size_t LZ4F_readerConsumed(const LZ4F_ByteReader* r)
+{
+    return r->total - r->rem;
+}
+
+static int LZ4F_readerTakeSlice(LZ4F_ByteReader* r, size_t n, const BYTE** outPtr)
+{
+    if (n > r->rem) return 0;
+    *outPtr = r->ptr;
+    if (n > 0) {
+        assert(r->ptr != NULL);
+        r->ptr += n;
+        r->rem -= n;
+    }
+    return 1;
+}
+
+static int LZ4F_readerReadBytes(LZ4F_ByteReader* r, BYTE* dst, size_t n)
+{
+    const BYTE* slice = NULL;
+    if (!LZ4F_readerTakeSlice(r, n, &slice)) return 0;
+    if (n > 0) {
+        assert(dst != NULL);
+        LZ4_memcpy(dst, slice, n);
+    }
+    return 1;
+}
+
+static int LZ4F_readerReadU8(LZ4F_ByteReader* r, BYTE* out)
+{
+    const BYTE* slice = NULL;
+    if (!LZ4F_readerTakeSlice(r, 1, &slice)) return 0;
+    *out = slice[0];
+    return 1;
+}
+
+static int LZ4F_readerReadU32LE(LZ4F_ByteReader* r, U32* out)
+{
+    const BYTE* slice = NULL;
+    if (!LZ4F_readerTakeSlice(r, 4, &slice)) return 0;
+    *out = LZ4F_readLE32(slice);
+    return 1;
+}
+
+static int LZ4F_readerReadU64LE(LZ4F_ByteReader* r, U64* out)
+{
+    const BYTE* slice = NULL;
+    if (!LZ4F_readerTakeSlice(r, 8, &slice)) return 0;
+    *out = LZ4F_readLE64(slice);
+    return 1;
+}
+
+static size_t LZ4F_readerSkipUpTo(LZ4F_ByteReader* r, size_t maxN)
+{
+    const BYTE* unused = NULL;
+    size_t const n = MIN(maxN, r->rem);
+    (void)LZ4F_readerTakeSlice(r, n, &unused);
+    return n;
+}
+
+static int LZ4F_readerPeekU32LEAt(const LZ4F_ByteReader* r, size_t offset, U32* out)
+{
+    if ((offset > r->rem) || (r->rem - offset < 4)) return 0;
+    assert(r->ptr != NULL);
+    *out = LZ4F_readLE32(r->ptr + offset);
+    return 1;
+}
+
+static LZ4F_ByteWriter LZ4F_writerInit(void* dst, size_t cap)
+{
+    LZ4F_ByteWriter w;
+    w.ptr = (BYTE*)dst;
+    w.rem = (dst != NULL) ? cap : 0;
+    w.total = w.rem;
+    return w;
+}
+
+static size_t LZ4F_writerWritten(const LZ4F_ByteWriter* w)
+{
+    return w->total - w->rem;
+}
+
+static int LZ4F_writerAdvance(LZ4F_ByteWriter* w, size_t n)
+{
+    if (n > w->rem) return 0;
+    if (n > 0) {
+        assert(w->ptr != NULL);
+        w->ptr += n;
+        w->rem -= n;
+    }
+    return 1;
+}
+
+static int LZ4F_writerWrite(LZ4F_ByteWriter* w, const BYTE* src, size_t n)
+{
+    if (n > w->rem) return 0;
+    if (n > 0) {
+        assert(w->ptr != NULL);
+        assert(src != NULL);
+        LZ4_memcpy(w->ptr, src, n);
+        w->ptr += n;
+        w->rem -= n;
+    }
+    return 1;
+}
+
+/* Overflow-safe check for whether [a, a + aSize) and [b, b + bSize) overlap. */
+static int LZ4F_rangesOverlap(const void* a, size_t aSize, const void* b, size_t bSize)
+{
+    size_t aAddr, bAddr;
+    if ((aSize == 0) || (bSize == 0)) return 0;
+    aAddr = (size_t)a;
+    bAddr = (size_t)b;
+    return (aAddr < bAddr) ? ((bAddr - aAddr) < aSize) : ((aAddr - bAddr) < bSize);
+}
+
+
+/*-***************************************************
 *   Frame Decompression
 *****************************************************/
 
@@ -2969,20 +3116,34 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
 {
     unsigned blockMode, blockChecksumFlag, contentSizeFlag, contentChecksumFlag, dictIDFlag, blockSizeID;
     size_t frameHeaderSize;
-    const BYTE* srcPtr = (const BYTE*)src;
+    LZ4F_ByteReader r = LZ4F_readerInit(src, srcSize);
+    U32 magic = 0;
+    U64 contentSize = 0;
+    U32 dictID = 0;
+    const BYTE* descStart;
+    size_t descSize;
+    BYTE flg = 0;
+    BYTE bd = 0;
+    BYTE hc = 0;
 
     DEBUGLOG(5, "LZ4F_decodeHeader");
     assert(srcSize >= minFHSize);   /* minimal frame header size */
+    if (r.rem < minFHSize)
+        RETURN_ERROR(frameHeader_incomplete);
     MEM_INIT(&(dctx->frameInfo), 0, sizeof(dctx->frameInfo));
     dctx->frameEnded = 0;
 
+    if (!LZ4F_readerReadU32LE(&r, &magic))
+        RETURN_ERROR(frameHeader_incomplete);
+
     /* special case : skippable frames */
-    if ((LZ4F_readLE32(srcPtr) & 0xFFFFFFF0U) == LZ4F_MAGIC_SKIPPABLE_START) {
+    if ((magic & 0xFFFFFFF0U) == LZ4F_MAGIC_SKIPPABLE_START) {
         dctx->frameInfo.frameType = LZ4F_skippableFrame;
         dctx->dStage = dstage_getSFrameSize;
-        if (src == (void*)(dctx->header)) {
+        if (src == (const void*)(dctx->header)) {
             /* the beginning of the frame size field is already gathered in header+4 */
             assert(srcSize <= 8);
+            if (srcSize > 8) RETURN_ERROR(frameHeader_incomplete);
             dctx->tmpInSize = srcSize - 4;
             return srcSize;
         } else {
@@ -2992,15 +3153,20 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
 
     /* control magic number */
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-    if (LZ4F_readLE32(srcPtr) != LZ4F_MAGICNUMBER) {
+    if (magic != LZ4F_MAGICNUMBER) {
         DEBUGLOG(4, "frame header error : unknown magic number");
         RETURN_ERROR(frameType_unknown);
     }
 #endif
     dctx->frameInfo.frameType = LZ4F_frame;
 
+    /* Frame Descriptor starts at FLG byte (immediately after 4-byte magic) */
+    descStart = r.ptr;
+
     /* Flags */
-    {   U32 const FLG = srcPtr[4];
+    if (!LZ4F_readerReadU8(&r, &flg))
+        RETURN_ERROR(frameHeader_incomplete);
+    {   U32 const FLG = flg;
         U32 const version = (FLG>>6) & _2BITS;
         blockChecksumFlag = (FLG>>4) & _1BIT;
         blockMode = (FLG>>5) & _1BIT;
@@ -3018,14 +3184,16 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
 
     if (srcSize < frameHeaderSize) {
         /* only the minimal header is gathered into dctx->header : gather the rest */
-        assert(srcPtr == dctx->header);
+        assert(src == (const void*)dctx->header);
         assert(dctx->dStage == dstage_storeFrameHeader);
         assert(dctx->tmpInSize == srcSize);
         dctx->tmpInTarget = frameHeaderSize;
         return srcSize;
     }
 
-    {   U32 const BD = srcPtr[5];
+    if (!LZ4F_readerReadU8(&r, &bd))
+        RETURN_ERROR(frameHeader_incomplete);
+    {   U32 const BD = bd;
         blockSizeID = (BD>>4) & _3BITS;
         /* validate */
         if (((BD>>7)&_1BIT) != 0) RETURN_ERROR(reservedFlag_set);   /* Reserved bit */
@@ -3033,12 +3201,24 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
         if (((BD>>0)&_4BITS) != 0) RETURN_ERROR(reservedFlag_set);  /* Reserved bits */
     }
 
-    /* check header */
-    assert(frameHeaderSize > 5);
+    if (contentSizeFlag && !LZ4F_readerReadU64LE(&r, &contentSize))
+        RETURN_ERROR(frameHeader_incomplete);
+    if (dictIDFlag && !LZ4F_readerReadU32LE(&r, &dictID))
+        RETURN_ERROR(frameHeader_incomplete);
+
+    /* check header checksum over [FLG .. optional fields] without raw pointer subtraction */
+    descSize = LZ4F_readerConsumed(&r) - 4;
+    assert(descSize == frameHeaderSize - 5);
+    if (!LZ4F_readerReadU8(&r, &hc))
+        RETURN_ERROR(frameHeader_incomplete);
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-    {   BYTE const HC = LZ4F_headerChecksum(srcPtr+4, frameHeaderSize-5);
-        RETURN_ERROR_IF(HC != srcPtr[frameHeaderSize-1], headerChecksum_invalid);
+    {   BYTE const calcHC = LZ4F_headerChecksum(descStart, descSize);
+        RETURN_ERROR_IF(calcHC != hc, headerChecksum_invalid);
     }
+#else
+    (void)descStart;
+    (void)descSize;
+    (void)hc;
 #endif
 
     /* save */
@@ -3048,14 +3228,15 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
     dctx->frameInfo.blockSizeID = (LZ4F_blockSizeID_t)blockSizeID;
     dctx->maxBlockSize = LZ4F_blockSize((LZ4F_blockSizeID_t)blockSizeID);
     if (contentSizeFlag) {
-        dctx->frameRemainingSize = dctx->frameInfo.contentSize = LZ4F_readLE64(srcPtr+6);
+        dctx->frameRemainingSize = dctx->frameInfo.contentSize = contentSize;
     }
     if (dictIDFlag)
-        dctx->frameInfo.dictID = LZ4F_readLE32(srcPtr + frameHeaderSize - 5);
+        dctx->frameInfo.dictID = dictID;
 
     dctx->dStage = dstage_init;
 
-    return frameHeaderSize;
+    assert(LZ4F_readerConsumed(&r) == frameHeaderSize);
+    return LZ4F_readerConsumed(&r);
 }
 
 
@@ -3065,26 +3246,36 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
  */
 size_t LZ4F_headerSize(const void* src, size_t srcSize)
 {
+    LZ4F_ByteReader r;
+    U32 magic = 0;
+    BYTE flg = 0;
+
     RETURN_ERROR_IF(src == NULL, srcPtr_wrong);
 
-    /* minimal srcSize to determine header size */
-    if (srcSize < LZ4F_MIN_SIZE_TO_KNOW_HEADER_LENGTH)
+    r = LZ4F_readerInit(src, srcSize);
+
+    /* minimal srcSize to determine header size (kept before skippable check for API compat) */
+    if (r.rem < LZ4F_MIN_SIZE_TO_KNOW_HEADER_LENGTH)
+        RETURN_ERROR(frameHeader_incomplete);
+
+    if (!LZ4F_readerReadU32LE(&r, &magic))
         RETURN_ERROR(frameHeader_incomplete);
 
     /* special case : skippable frames */
-    if ((LZ4F_readLE32(src) & 0xFFFFFFF0U) == LZ4F_MAGIC_SKIPPABLE_START)
+    if ((magic & 0xFFFFFFF0U) == LZ4F_MAGIC_SKIPPABLE_START)
         return 8;
 
     /* control magic number */
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-    if (LZ4F_readLE32(src) != LZ4F_MAGICNUMBER)
+    if (magic != LZ4F_MAGICNUMBER)
         RETURN_ERROR(frameType_unknown);
 #endif
 
     /* Frame Header Size */
-    {   BYTE const FLG = ((const BYTE*)src)[4];
-        U32 const contentSizeFlag = (FLG>>3) & _1BIT;
-        U32 const dictIDFlag = FLG & _1BIT;
+    if (!LZ4F_readerReadU8(&r, &flg))
+        RETURN_ERROR(frameHeader_incomplete);
+    {   U32 const contentSizeFlag = (flg>>3) & _1BIT;
+        U32 const dictIDFlag = flg & _1BIT;
         return minFHSize + (contentSizeFlag?8:0) + (dictIDFlag?4:0);
     }
 }
@@ -3279,9 +3470,10 @@ static LZ4F_errorCode_t LZ4F_updateDict(LZ4F_dctx* dctx,
  * the frame's endMark is within input, right after the block just output (after @skip bytes : its block checksum, if not consumed yet) :
  * no block follows, so the history of linked blocks is no longer needed (saving it can cost as much as decoding a small block).
  * Only valid once the block is entirely output : the same invocation then reads the endMark, which ends the frame. */
-static int LZ4F_endMarkFollows(const BYTE* srcPtr, const BYTE* srcEnd, size_t skip)
+static int LZ4F_endMarkFollows(const LZ4F_ByteReader* src, size_t skip)
 {
-    return ((size_t)(srcEnd - srcPtr) >= skip + BHSize) && (LZ4F_readLE32(srcPtr + skip) == 0);
+    U32 mark = 0;
+    return LZ4F_readerPeekU32LEAt(src, skip, &mark) && (mark == 0);
 }
 
 /* LZ4F_decodeBlock() :
@@ -3395,29 +3587,39 @@ static void LZ4F_endBlock(LZ4F_dctx* dctx)
 
 
 /* LZ4F_gatherInput() :
- * Provides @wanted contiguous input bytes : directly from src if they are all available and none is buffered yet,
- * otherwise accumulated into @buffer, over as many calls as needed (dctx->tmpInSize bytes buffered so far).
- * @return : pointer to the @wanted bytes (*srcPtrPtr is moved past consumed input),
- *           or NULL if input is exhausted before (all of it is then buffered).
+ * Provides @wanted contiguous input bytes : directly from @src if they are all available and none is buffered yet,
+ * otherwise accumulated into @buffer (capacity @bufCapacity), over as many calls as needed (dctx->tmpInSize bytes buffered so far).
+ * Sets *outPtr to the @wanted bytes when complete, or NULL if more input is needed.
+ * @return : 0 on success (check *outPtr for completion vs need-more-input),
+ *           or an error code on capacity/state violation (fail-closed, never silently stalls).
  */
-static const BYTE*
-LZ4F_gatherInput(LZ4F_dctx* dctx, BYTE* buffer, size_t wanted,
-                 const BYTE** srcPtrPtr, const BYTE* srcEnd)
+static LZ4F_errorCode_t
+LZ4F_gatherInput(LZ4F_dctx* dctx, BYTE* buffer, size_t bufCapacity, size_t wanted,
+                 LZ4F_ByteReader* src, const BYTE** outPtr)
 {
-    const BYTE* const srcPtr = *srcPtrPtr;
-    size_t const available = (size_t)(srcEnd - srcPtr);
+    size_t const available = src->rem;
+    *outPtr = NULL;
     if ((dctx->tmpInSize == 0) && (available >= wanted)) {
-        *srcPtrPtr = srcPtr + wanted;
-        return srcPtr;
+        if (!LZ4F_readerTakeSlice(src, wanted, outPtr))
+            RETURN_ERROR(GENERIC);
+        return LZ4F_OK_NoError;
     }
+    assert(buffer != NULL);
+    assert(wanted <= bufCapacity);
+    assert(dctx->tmpInSize <= wanted);
+    if ((buffer == NULL) || (wanted > bufCapacity) || (dctx->tmpInSize > wanted))
+        RETURN_ERROR(GENERIC);
     {   size_t const sizeToCopy = MIN(wanted - dctx->tmpInSize, available);
-        LZ4_memcpy(buffer + dctx->tmpInSize, srcPtr, sizeToCopy);
-        dctx->tmpInSize += sizeToCopy;
-        *srcPtrPtr = srcPtr + sizeToCopy;
+        if (sizeToCopy > 0) {
+            if (!LZ4F_readerReadBytes(src, buffer + dctx->tmpInSize, sizeToCopy))
+                RETURN_ERROR(GENERIC);
+            dctx->tmpInSize += sizeToCopy;
+        }
     }
-    if (dctx->tmpInSize < wanted) return NULL;
+    if (dctx->tmpInSize < wanted) return LZ4F_OK_NoError;
     dctx->tmpInSize = 0;   /* ready for next gathering */
-    return buffer;
+    *outPtr = buffer;
+    return LZ4F_OK_NoError;
 }
 
 
@@ -3444,15 +3646,10 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                        const void* srcBuffer, size_t* srcSizePtr,
                        const LZ4F_decompressOptions_t* decompressOptionsPtr)
 {
-    static const BYTE emptySrc = 0;   /* NULL srcBuffer (no input) points here instead :
-                                       * NULL+0 and LZ4_memcpy(dst, NULL, 0) are UB */
     LZ4F_decompressOptions_t optionsNull;
-    const BYTE* const srcStart = srcBuffer ? (const BYTE*)srcBuffer : &emptySrc;
-    const BYTE* const srcEnd = srcBuffer ? srcStart + *srcSizePtr : srcStart;
-    const BYTE* srcPtr = srcStart;
-    BYTE* const dstStart = (BYTE*)dstBuffer;
-    BYTE* const dstEnd = dstStart ? dstStart + *dstSizePtr : NULL;
-    BYTE* dstPtr = dstStart;
+    LZ4F_ByteReader srcR = LZ4F_readerInit(srcBuffer, *srcSizePtr);
+    LZ4F_ByteWriter dstW = LZ4F_writerInit(dstBuffer, *dstSizePtr);
+    const BYTE* const dstStart = (const BYTE*)dstBuffer;
     const BYTE* selectedIn = NULL;
     unsigned doAnotherStage = 1;
     size_t nextSrcSizeHint = 1;
@@ -3484,24 +3681,34 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
 
         case dstage_getFrameHeader:
             DEBUGLOG(6, "dstage_getFrameHeader");
-            if ((size_t)(srcEnd-srcPtr) >= maxFHSize) {  /* enough to decode - shortcut */
-                size_t const hSize = LZ4F_decodeHeader(dctx, srcPtr, (size_t)(srcEnd-srcPtr));  /* will update dStage appropriately */
+            if (srcR.rem >= maxFHSize) {  /* enough to decode - shortcut */
+                const BYTE* unused = NULL;
+                size_t const hSize = LZ4F_decodeHeader(dctx, srcR.ptr, srcR.rem);  /* will update dStage appropriately */
                 if (LZ4F_isError(hSize)) { nextSrcSizeHint = hSize; goto _error; }
-                srcPtr += hSize;
+                if (!LZ4F_readerTakeSlice(&srcR, hSize, &unused)) {
+                    nextSrcSizeHint = LZ4F_encodeError_internal(LZ4F_ERROR_frameHeader_incomplete);
+                    goto _error;
+                }
                 break;
             }
             dctx->tmpInSize = 0;
-            if (srcEnd-srcPtr == 0) return minFHSize;   /* 0-size input */
+            if (srcR.rem == 0) return minFHSize;   /* 0-size input */
             dctx->tmpInTarget = minFHSize;   /* minimum size to decode header */
             dctx->dStage = dstage_storeFrameHeader;
             /* fall-through */
 
         case dstage_storeFrameHeader:
             DEBUGLOG(6, "dstage_storeFrameHeader");
-            {   size_t const sizeToCopy = MIN(dctx->tmpInTarget - dctx->tmpInSize, (size_t)(srcEnd - srcPtr));
-                LZ4_memcpy(dctx->header + dctx->tmpInSize, srcPtr, sizeToCopy);
+            if ((dctx->tmpInTarget > sizeof(dctx->header)) || (dctx->tmpInSize > dctx->tmpInTarget)) {
+                nextSrcSizeHint = LZ4F_encodeError_internal(LZ4F_ERROR_GENERIC);
+                goto _error;
+            }
+            {   size_t const sizeToCopy = MIN(dctx->tmpInTarget - dctx->tmpInSize, srcR.rem);
+                if (!LZ4F_readerReadBytes(&srcR, dctx->header + dctx->tmpInSize, sizeToCopy)) {
+                    nextSrcSizeHint = LZ4F_encodeError_internal(LZ4F_ERROR_GENERIC);
+                    goto _error;
+                }
                 dctx->tmpInSize += sizeToCopy;
-                srcPtr += sizeToCopy;
             }
             if (dctx->tmpInSize < dctx->tmpInTarget) {
                 nextSrcSizeHint = (dctx->tmpInTarget - dctx->tmpInSize) + BHSize;   /* rest of header + nextBlockHeader */
@@ -3531,7 +3738,9 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
             /* fall-through */
 
         case dstage_getBlockHeader:
-            selectedIn = LZ4F_gatherInput(dctx, dctx->header, BHSize, &srcPtr, srcEnd);
+            {   LZ4F_errorCode_t const gErr = LZ4F_gatherInput(dctx, dctx->header, sizeof(dctx->header), BHSize, &srcR, &selectedIn);
+                if (LZ4F_isError(gErr)) { nextSrcSizeHint = gErr; goto _error; }
+            }
             if (selectedIn == NULL) {   /* not enough input for cBlockSize */
                 nextSrcSizeHint = BHSize - dctx->tmpInSize;
                 doAnotherStage = 0;
@@ -3570,7 +3779,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 dctx->tmpInTarget = nextCBlockSize + crcSize;
                 assert(dctx->tmpInDecoded == 0 && dctx->blockDecoded == 0);   /* see LZ4F_endBlock() */
                 dctx->dStage = dstage_getCBlock;
-                if (dstPtr==dstEnd || srcPtr==srcEnd) {
+                if ((dstW.rem == 0) || (srcR.rem == 0)) {
                     nextSrcSizeHint = BHSize + nextCBlockSize + crcSize;
                     doAnotherStage = 0;
                 }
@@ -3580,28 +3789,37 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
         case dstage_copyDirect:   /* uncompressed block */
             DEBUGLOG(6, "dstage_copyDirect");
             {   size_t sizeToCopy;
-                if (dstPtr == NULL) {
+                if (dstW.ptr == NULL) {
                     sizeToCopy = 0;
                 } else {
-                    size_t const minBuffSize = MIN((size_t)(srcEnd-srcPtr), (size_t)(dstEnd-dstPtr));
+                    size_t const minBuffSize = MIN(srcR.rem, dstW.rem);
                     sizeToCopy = MIN(dctx->tmpInTarget, minBuffSize);
-                    LZ4_memcpy(dstPtr, srcPtr, sizeToCopy);
-                    if (dctx->frameInfo.blockChecksumFlag && !dctx->skipBlockChecksum)
-                        (void)XXH32_update(&dctx->blockChecksum, srcPtr, sizeToCopy);
-                    if (dctx->frameInfo.contentChecksumFlag && !dctx->skipContentChecksum)
-                        (void)XXH32_update(&dctx->xxh, srcPtr, sizeToCopy);
-                    if (dctx->frameInfo.contentSize)
-                        dctx->frameRemainingSize -= sizeToCopy;
+                    if (sizeToCopy > 0) {
+                        const BYTE* const srcSlice = srcR.ptr;
+                        BYTE* const outPtr = dstW.ptr;
+                        const BYTE* unused = NULL;
+                        LZ4_memcpy(outPtr, srcSlice, sizeToCopy);
+                        if (dctx->frameInfo.blockChecksumFlag && !dctx->skipBlockChecksum)
+                            (void)XXH32_update(&dctx->blockChecksum, srcSlice, sizeToCopy);
+                        if (dctx->frameInfo.contentChecksumFlag && !dctx->skipContentChecksum)
+                            (void)XXH32_update(&dctx->xxh, srcSlice, sizeToCopy);
+                        if (dctx->frameInfo.contentSize)
+                            dctx->frameRemainingSize -= sizeToCopy;
 
-                    /* history management (linked blocks only), unless the frame ends with this block */
-                    if ( (dctx->frameInfo.blockMode == LZ4F_blockLinked)
-                      && !( (sizeToCopy == dctx->tmpInTarget)
-                         && LZ4F_endMarkFollows(srcPtr + sizeToCopy, srcEnd, dctx->frameInfo.blockChecksumFlag * BFSize) ) ) {
-                        size_t const err = LZ4F_updateDict(dctx, dstPtr, sizeToCopy, dstStart, 0);
-                        if (LZ4F_isError(err)) { nextSrcSizeHint = err; goto _error; }
+                        /* history management (linked blocks only), unless the frame ends with this block.
+                         * Keep cursor advance after LZ4F_updateDict() to preserve exact error-path accounting. */
+                        if ( (dctx->frameInfo.blockMode == LZ4F_blockLinked)
+                          && !( (sizeToCopy == dctx->tmpInTarget)
+                             && LZ4F_endMarkFollows(&srcR, sizeToCopy + dctx->frameInfo.blockChecksumFlag * BFSize) ) ) {
+                            size_t const err = LZ4F_updateDict(dctx, outPtr, sizeToCopy, dstStart, 0);
+                            if (LZ4F_isError(err)) { nextSrcSizeHint = err; goto _error; }
+                        }
+                        if (!LZ4F_readerTakeSlice(&srcR, sizeToCopy, &unused)
+                          || !LZ4F_writerAdvance(&dstW, sizeToCopy)) {
+                            nextSrcSizeHint = LZ4F_encodeError_internal(LZ4F_ERROR_GENERIC);
+                            goto _error;
+                        }
                     }
-                    srcPtr += sizeToCopy;
-                    dstPtr += sizeToCopy;
                 }
                 if (sizeToCopy == dctx->tmpInTarget) {   /* all done */
                     if (dctx->frameInfo.blockChecksumFlag)
@@ -3621,7 +3839,9 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
         /* check block checksum for recently transferred uncompressed block */
         case dstage_getBlockChecksum:
             DEBUGLOG(6, "dstage_getBlockChecksum");
-            selectedIn = LZ4F_gatherInput(dctx, dctx->header, BFSize, &srcPtr, srcEnd);
+            {   LZ4F_errorCode_t const gErr = LZ4F_gatherInput(dctx, dctx->header, sizeof(dctx->header), BFSize, &srcR, &selectedIn);
+                if (LZ4F_isError(gErr)) { nextSrcSizeHint = gErr; goto _error; }
+            }
             if (selectedIn == NULL) {   /* all input consumed */
                 nextSrcSizeHint = (BFSize - dctx->tmpInSize) + BHSize /* next header size */;
                 doAnotherStage = 0;
@@ -3648,12 +3868,12 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
 
         case dstage_getCBlock:
             DEBUGLOG(6, "dstage_getCBlock");
-            if ((dctx->tmpInSize == 0) && (srcEnd == srcPtr)) {
+            if ((dctx->tmpInSize == 0) && (srcR.rem == 0)) {
                 nextSrcSizeHint = dctx->tmpInTarget + BHSize;
                 doAnotherStage = 0;
                 break;
             }
-            if ((dctx->tmpInSize == 0) && ((size_t)(srcEnd - srcPtr) < dctx->tmpInTarget)
+            if ((dctx->tmpInSize == 0) && (srcR.rem < dctx->tmpInTarget)
               && (dctx->maxBlockSize + BFSize > dctx->tmpInCapacity)) {
                 size_t const need = dctx->maxBlockSize + BFSize;
                 BYTE* const buf = (BYTE*)LZ4F_malloc(need, dctx->cmem);
@@ -3662,15 +3882,20 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 dctx->tmpIn = buf;
                 dctx->tmpInCapacity = need;
             }
-            selectedIn = LZ4F_gatherInput(dctx, dctx->tmpIn, dctx->tmpInTarget, &srcPtr, srcEnd);
+            {   LZ4F_errorCode_t const gErr = LZ4F_gatherInput(dctx, dctx->tmpIn, dctx->tmpInCapacity, dctx->tmpInTarget, &srcR, &selectedIn);
+                if (LZ4F_isError(gErr)) { nextSrcSizeHint = gErr; goto _error; }
+            }
             if (selectedIn == NULL) {   /* need more input */
                 /* first block of the frame : output what can be decoded already (see LZ4F_setProgressiveDecoding()),
                  * unless a block checksum must be verified first */
                 if ( dctx->progressiveFrame && (dctx->blockNb == 1)
-                  && !dctx->frameInfo.blockChecksumFlag && (dstPtr != NULL) ) {
-                    size_t const decodedSize = LZ4F_decodeProgressive(dctx, dstPtr, (size_t)(dstEnd - dstPtr), dstStart);
+                  && !dctx->frameInfo.blockChecksumFlag && (dstW.ptr != NULL) ) {
+                    size_t const decodedSize = LZ4F_decodeProgressive(dctx, dstW.ptr, dstW.rem, dstStart);
                     if (LZ4F_isError(decodedSize)) { nextSrcSizeHint = decodedSize; goto _error; }
-                    dstPtr += decodedSize;
+                    if (!LZ4F_writerAdvance(&dstW, decodedSize)) {
+                        nextSrcSizeHint = LZ4F_encodeError_internal(LZ4F_ERROR_GENERIC);
+                        goto _error;
+                    }
                 }
                 nextSrcSizeHint = (dctx->tmpInTarget - dctx->tmpInSize)   /* block checksum included */
                                 + BHSize /* next header size */;
@@ -3707,24 +3932,27 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 {   size_t const maxRemain = dctx->maxBlockSize - dctx->blockDecoded;
                     size_t const directCap = (dctx->frameInfo.contentSize && dctx->frameRemainingSize && dctx->frameRemainingSize < maxRemain)
                                            ? (size_t)dctx->frameRemainingSize : maxRemain;
-                    if ((dstPtr != NULL) && ((size_t)(dstEnd - dstPtr) >= directCap)) {
+                    if ((dstW.ptr != NULL) && (dstW.rem >= directCap)) {
                         size_t const decodedSize = LZ4F_decodeBlock(dctx,
                                         selectedIn + dctx->tmpInDecoded, blockDataSize - dctx->tmpInDecoded,
-                                        dstPtr, directCap, NULL);
+                                        dstW.ptr, directCap, NULL);
                         if (!LZ4F_isError(decodedSize)) {
                             /* dictionary management, unless the frame ends with this block */
                             if ( (dctx->frameInfo.blockMode==LZ4F_blockLinked)
-                              && !LZ4F_endMarkFollows(srcPtr, srcEnd, 0) ) {
-                                size_t const err = LZ4F_updateDict(dctx, dstPtr, decodedSize, dstStart, 0);
+                              && !LZ4F_endMarkFollows(&srcR, 0) ) {
+                                size_t const err = LZ4F_updateDict(dctx, dstW.ptr, decodedSize, dstStart, 0);
                                 if (LZ4F_isError(err)) { nextSrcSizeHint = err; goto _error; }
                             }
-                            dstPtr += decodedSize;
+                            if (!LZ4F_writerAdvance(&dstW, decodedSize)) {
+                                nextSrcSizeHint = LZ4F_encodeError_internal(LZ4F_ERROR_GENERIC);
+                                goto _error;
+                            }
                             LZ4F_endBlock(dctx);
                             dctx->dStage = dstage_getBlockHeader;  /* end of block, let's get another one */
                             break;
                         }
                         if ((directCap == maxRemain)
-                          || (((size_t)(selectedIn + blockDataSize) > (size_t)dstPtr) && ((size_t)selectedIn < (size_t)(dstPtr + directCap)))) {
+                          || LZ4F_rangesOverlap(selectedIn, blockDataSize, dstW.ptr, directCap)) {
                             nextSrcSizeHint = decodedSize;
                             goto _error;
                 }   }   }
@@ -3765,18 +3993,23 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
 
         case dstage_flushOut:  /* flush decoded data from tmpOut to dstBuffer */
             DEBUGLOG(6, "dstage_flushOut");
-            if (dstPtr != NULL) {
-                size_t const sizeToCopy = MIN(dctx->tmpOutSize - dctx->tmpOutStart, (size_t)(dstEnd-dstPtr));
-                LZ4_memcpy(dstPtr, dctx->tmpOut + dctx->tmpOutStart, sizeToCopy);
+            if (dstW.ptr != NULL) {
+                size_t const sizeToCopy = MIN(dctx->tmpOutSize - dctx->tmpOutStart, dstW.rem);
+                BYTE* const outPtr = dstW.ptr;
+                if (sizeToCopy > 0) {
+                    if (!LZ4F_writerWrite(&dstW, dctx->tmpOut + dctx->tmpOutStart, sizeToCopy)) {
+                        nextSrcSizeHint = LZ4F_encodeError_internal(LZ4F_ERROR_GENERIC);
+                        goto _error;
+                    }
 
-                /* dictionary management, unless the frame ends with this block */
-                if ( (dctx->frameInfo.blockMode == LZ4F_blockLinked)
-                  && !( (dctx->tmpOutStart + sizeToCopy == dctx->tmpOutSize)
-                     && LZ4F_endMarkFollows(srcPtr, srcEnd, 0) ) )
-                    (void)LZ4F_updateDict(dctx, dstPtr, sizeToCopy, dstStart, 1 /*withinTmp*/); /* tmpOutBuffer already allocated */
+                    /* dictionary management, unless the frame ends with this block */
+                    if ( (dctx->frameInfo.blockMode == LZ4F_blockLinked)
+                      && !( (dctx->tmpOutStart + sizeToCopy == dctx->tmpOutSize)
+                         && LZ4F_endMarkFollows(&srcR, 0) ) )
+                        (void)LZ4F_updateDict(dctx, outPtr, sizeToCopy, dstStart, 1 /*withinTmp*/); /* tmpOutBuffer already allocated */
 
-                dctx->tmpOutStart += sizeToCopy;
-                dstPtr += sizeToCopy;
+                    dctx->tmpOutStart += sizeToCopy;
+                }
             }
             if (dctx->tmpOutStart == dctx->tmpOutSize) { /* all flushed */
                 dctx->dStage = dstage_getBlockHeader;  /* get next block */
@@ -3798,7 +4031,9 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 doAnotherStage = 0;
                 break;
             }
-            selectedIn = LZ4F_gatherInput(dctx, dctx->header, 4, &srcPtr, srcEnd);
+            {   LZ4F_errorCode_t const gErr = LZ4F_gatherInput(dctx, dctx->header, sizeof(dctx->header), 4, &srcR, &selectedIn);
+                if (LZ4F_isError(gErr)) { nextSrcSizeHint = gErr; goto _error; }
+            }
             if (selectedIn == NULL) {   /* not enough input to read complete suffix */
                 nextSrcSizeHint = 4 - dctx->tmpInSize;
                 doAnotherStage = 0;
@@ -3824,7 +4059,9 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
             break;
 
         case dstage_getSFrameSize:
-            selectedIn = LZ4F_gatherInput(dctx, dctx->header + 4, 4, &srcPtr, srcEnd);
+            {   LZ4F_errorCode_t const gErr = LZ4F_gatherInput(dctx, dctx->header + 4, sizeof(dctx->header) - 4, 4, &srcR, &selectedIn);
+                if (LZ4F_isError(gErr)) { nextSrcSizeHint = gErr; goto _error; }
+            }
             if (selectedIn == NULL) {   /* not enough input to read the skippable frame size */
                 nextSrcSizeHint = 4 - dctx->tmpInSize;
                 doAnotherStage = 0;
@@ -3838,8 +4075,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
             }
 
         case dstage_skipSkippable:
-            {   size_t const skipSize = MIN(dctx->tmpInTarget, (size_t)(srcEnd-srcPtr));
-                srcPtr += skipSize;
+            {   size_t const skipSize = LZ4F_readerSkipUpTo(&srcR, dctx->tmpInTarget);
                 dctx->tmpInTarget -= skipSize;
                 doAnotherStage = 0;
                 /* keep hint out of the LZ4F_isError() range on 32-bit targets (skippable size can reach 0xFFFFFFFFU) */
@@ -3881,15 +4117,15 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
         }
     }
 
-    *srcSizePtr = (size_t)(srcPtr - srcStart);
-    *dstSizePtr = dstStart ? (size_t)(dstPtr - dstStart) : 0;
+    *srcSizePtr = LZ4F_readerConsumed(&srcR);
+    *dstSizePtr = LZ4F_writerWritten(&dstW);
     dctx->nextSrcSizeHint = nextSrcSizeHint;
     return nextSrcSizeHint;
 
 _error:   /* on error : invalidate context until reset, report progress, do not preserve history */
     dctx->dStage = dstage_error;
-    *srcSizePtr = (size_t)(srcPtr - srcStart);
-    *dstSizePtr = dstStart ? (size_t)(dstPtr - dstStart) : 0;
+    *srcSizePtr = LZ4F_readerConsumed(&srcR);
+    *dstSizePtr = LZ4F_writerWritten(&dstW);
     return nextSrcSizeHint;
 }
 

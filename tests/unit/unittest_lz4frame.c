@@ -5382,3 +5382,322 @@ TEST(lz4file_seek_bounds)
     ASSERT_LZ4F_ERROR(LZ4F_seek(rf, llongMax, SEEK_CUR), LZ4F_ERROR_parameter_invalid);
     ASSERT_EQ(LZ4F_tell(rf), srcSize);
 }
+
+
+/* Exact-size heap allocations catch any 1-byte over-read under ASan/UBSan across
+ * every header length, flag combination, skippable header, and invalid header
+ * (both slow gather path and >= maxFHSize fast path). */
+TEST(decompress_boundedCursor_exactHeapHeaders)
+{
+    static const BYTE sample[64] = "bounded-cursor-header-truncation-test-payload-0123456789ABCDEF";
+    static const struct {
+        unsigned contentSize;
+        unsigned dictID;
+        size_t   expectedHSize;
+    } cases[4] = {
+        { 0, 0, 7  },
+        { 0, 1, 11 },
+        { 1, 0, 15 },
+        { 1, 1, 19 }
+    };
+    size_t ci;
+
+    for (ci = 0; ci < 4; ci++) {
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        BYTE frame[256];
+        size_t frameSize, len;
+
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        prefs.frameInfo.blockChecksumFlag = LZ4F_blockChecksumEnabled;
+        if (cases[ci].contentSize) prefs.frameInfo.contentSize = sizeof(sample);
+        if (cases[ci].dictID) prefs.frameInfo.dictID = 0x12345678U;
+
+        frameSize = LZ4F_OK(LZ4F_compressFrame(frame, sizeof(frame), sample, sizeof(sample), &prefs));
+        ASSERT_EQ(LZ4F_OK(LZ4F_headerSize(frame, frameSize)), cases[ci].expectedHSize);
+
+        for (len = 0; len <= cases[ci].expectedHSize; len++) {
+            BYTE* const exact = len ? (BYTE*)malloc(len) : NULL;
+            LZ4F_dctx* dctx = NULL;
+            LZ4F_frameInfo_t info;
+            size_t srcSize = len;
+            size_t dstSize = sizeof(sample);
+            BYTE out[sizeof(sample)];
+            size_t r;
+
+            if (len) {
+                ASSERT(exact != NULL);
+                memcpy(exact, frame, len);
+            }
+
+            /* LZ4F_headerSize on exact-size heap buffer */
+            r = LZ4F_headerSize(exact, len);
+            if (len == 0) {
+                ASSERT_LZ4F_ERROR(r, LZ4F_ERROR_srcPtr_wrong);
+            } else if (len < LZ4F_MIN_SIZE_TO_KNOW_HEADER_LENGTH) {
+                ASSERT_LZ4F_ERROR(r, LZ4F_ERROR_frameHeader_incomplete);
+            } else {
+                ASSERT_EQ(LZ4F_OK(r), cases[ci].expectedHSize);
+            }
+
+            /* LZ4F_getFrameInfo on exact-size heap buffer */
+            LZ4F_OK(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION));
+            srcSize = len;
+            r = LZ4F_getFrameInfo(dctx, &info, exact, &srcSize);
+            if (len == 0) {
+                ASSERT_LZ4F_ERROR(r, LZ4F_ERROR_srcPtr_wrong);
+                ASSERT_EQ(srcSize, 0);
+            } else if (len < cases[ci].expectedHSize) {
+                ASSERT_LZ4F_ERROR(r, LZ4F_ERROR_frameHeader_incomplete);
+                ASSERT_EQ(srcSize, 0);
+            } else {
+                ASSERT(!LZ4F_isError(r));
+                ASSERT_EQ(srcSize, cases[ci].expectedHSize);
+                ASSERT_EQ(info.contentSize, cases[ci].contentSize ? (unsigned long long)sizeof(sample) : 0ULL);
+                ASSERT_EQ(info.dictID, cases[ci].dictID ? 0x12345678U : 0U);
+            }
+
+            /* LZ4F_decompress on exact-size heap buffer */
+            LZ4F_resetDecompressionContext(dctx);
+            srcSize = len;
+            dstSize = sizeof(out);
+            r = LZ4F_decompress(dctx, out, &dstSize, exact, &srcSize, NULL);
+            ASSERT(!LZ4F_isError(r));
+            ASSERT_EQ(srcSize, len);
+            ASSERT_EQ(dstSize, 0);
+
+            LZ4F_OK(LZ4F_freeDecompressionContext(dctx));
+            free(exact);
+        }
+    }
+
+    /* Truncated skippable frame headers (1..8 bytes) on exact-size heap buffers */
+    {   static const BYTE skipHdr[8] = { 0x50, 0x2A, 0x4D, 0x18, 0x04, 0x00, 0x00, 0x00 };
+        size_t len;
+        for (len = 1; len <= 8; len++) {
+            BYTE* const exact = (BYTE*)malloc(len);
+            LZ4F_dctx* dctx = NULL;
+            size_t srcSize = len;
+            size_t dstSize = 0;
+            size_t r;
+            ASSERT(exact != NULL);
+            memcpy(exact, skipHdr, len);
+
+            r = LZ4F_headerSize(exact, len);
+            if (len < LZ4F_MIN_SIZE_TO_KNOW_HEADER_LENGTH) {
+                ASSERT_LZ4F_ERROR(r, LZ4F_ERROR_frameHeader_incomplete);
+            } else {
+                ASSERT_EQ(LZ4F_OK(r), 8);
+            }
+
+            LZ4F_OK(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION));
+            r = LZ4F_decompress(dctx, NULL, &dstSize, exact, &srcSize, NULL);
+            ASSERT(!LZ4F_isError(r));
+            ASSERT_EQ(srcSize, len);
+            LZ4F_OK(LZ4F_freeDecompressionContext(dctx));
+            free(exact);
+        }
+    }
+
+    /* Corrupted headers: both 7-byte slow gather path and 19-byte fast path */
+    {   static const BYTE badHeaders[6][7] = {
+            { 0x00, 0x00, 0x00, 0x00, 0x60, 0x40, 0x82 }, /* unknown magic */
+            { 0x04, 0x22, 0x4D, 0x18, 0x62, 0x40, 0x82 }, /* FLG reserved bit */
+            { 0x04, 0x22, 0x4D, 0x18, 0x20, 0x40, 0x82 }, /* wrong version */
+            { 0x04, 0x22, 0x4D, 0x18, 0x60, 0x80, 0x82 }, /* BD reserved bit 7 */
+            { 0x04, 0x22, 0x4D, 0x18, 0x60, 0x30, 0x82 }, /* invalid blockSizeID < 4 */
+            { 0x04, 0x22, 0x4D, 0x18, 0x60, 0x40, 0x00 }  /* bad header checksum */
+        };
+        static const LZ4F_errorCodes expectedErr[6] = {
+            LZ4F_ERROR_frameType_unknown,
+            LZ4F_ERROR_reservedFlag_set,
+            LZ4F_ERROR_headerVersion_wrong,
+            LZ4F_ERROR_reservedFlag_set,
+            LZ4F_ERROR_maxBlockSize_invalid,
+            LZ4F_ERROR_headerChecksum_invalid
+        };
+        size_t i, szIdx;
+        static const size_t sizes[2] = { 7, LZ4F_HEADER_SIZE_MAX };
+        for (szIdx = 0; szIdx < 2; szIdx++) {
+            for (i = 0; i < 6; i++) {
+                BYTE* const exact = (BYTE*)calloc(1, sizes[szIdx]);
+                LZ4F_dctx* dctx = NULL;
+                size_t srcSize = sizes[szIdx];
+                size_t dstSize = 0;
+                ASSERT(exact != NULL);
+                memcpy(exact, badHeaders[i], 7);
+                LZ4F_OK(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION));
+                ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx, NULL, &dstSize, exact, &srcSize, NULL), expectedErr[i]);
+                LZ4F_OK(LZ4F_freeDecompressionContext(dctx));
+                free(exact);
+            }
+        }
+    }
+}
+
+/* Multi-block linked-mode streaming (> 64 KB) covering both compressed and uncompressed
+ * (copyDirect) blocks, block/content checksums, skippable frames, 0-capacity dst,
+ * direct-decode path, and progressive decoding on exact-size heap buffers. */
+TEST(decompress_boundedCursor_multiBlockAndPaths)
+{
+    size_t const blkSize = 64 KB;
+    size_t const payloadSize = blkSize + 4096; /* > 64 KB forces >= 2 blocks in linked mode */
+    BYTE* const payload = (BYTE*)malloc(payloadSize);
+    BYTE* const frame = (BYTE*)malloc(payloadSize + 64 KB);
+    BYTE* const decoded = (BYTE*)malloc(payloadSize);
+    size_t frameSize = 0;
+    LZ4F_dctx* dctx = NULL;
+    size_t i;
+
+    ASSERT(payload != NULL && frame != NULL && decoded != NULL);
+    /* First 64 KB: compressible (hits dstage_getCBlock).
+     * Remaining 4096 B: pseudo-random incompressible (hits dstage_copyDirect). */
+    for (i = 0; i < blkSize; i++) payload[i] = (BYTE)((i / 16) ^ (i & 7));
+    {   unsigned rng = 0x9E3779B9U;
+        for (i = blkSize; i < payloadSize; i++) {
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            payload[i] = (BYTE)(rng >> 24);
+        }
+    }
+
+    /* Build skippable frame (13 bytes) + multi-block linked frame via streaming API */
+    frame[0] = 0x50; frame[1] = 0x2A; frame[2] = 0x4D; frame[3] = 0x18;
+    frame[4] = 0x05; frame[5] = 0x00; frame[6] = 0x00; frame[7] = 0x00;
+    frame[8] = 0xAA; frame[9] = 0xBB; frame[10] = 0xCC; frame[11] = 0xDD; frame[12] = 0xEE;
+    frameSize = 13;
+    {   LZ4F_cctx* cctx = NULL;
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.blockChecksumFlag = LZ4F_blockChecksumEnabled;
+        prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+        prefs.frameInfo.contentSize = payloadSize;
+        prefs.frameInfo.dictID = 0xCAFEBABEU;
+        LZ4F_OK(LZ4F_createCompressionContext(&cctx, LZ4F_VERSION));
+        frameSize += LZ4F_OK(LZ4F_compressBegin(cctx, frame + frameSize, payloadSize + 64 KB - frameSize, &prefs));
+        frameSize += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + frameSize, payloadSize + 64 KB - frameSize, payload, payloadSize, NULL));
+        frameSize += LZ4F_OK(LZ4F_compressEnd(cctx, frame + frameSize, payloadSize + 64 KB - frameSize, NULL));
+        LZ4F_OK(LZ4F_freeCompressionContext(cctx));
+    }
+
+    LZ4F_OK(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION));
+
+    /* Path A: small exact-size heap chunks (257 B in, 311 B out) + zero-capacity dst probe */
+    {   size_t pos = 0, outPos = 0;
+        while (pos < frameSize || outPos < payloadSize) {
+            size_t const inChunk = MIN(frameSize - pos, (size_t)257);
+            size_t const outChunk = MIN(payloadSize - outPos, (size_t)311);
+            BYTE* const inBuf = inChunk ? (BYTE*)malloc(inChunk) : NULL;
+            BYTE* const outBuf = outChunk ? (BYTE*)malloc(outChunk) : NULL;
+            size_t srcSize = inChunk;
+            size_t dstSize = outChunk;
+            size_t r;
+
+            if (inChunk) { ASSERT(inBuf != NULL); memcpy(inBuf, frame + pos, inChunk); }
+            if (outChunk) { ASSERT(outBuf != NULL); }
+
+            /* Probe 0-capacity dst midway through linked frame */
+            if (pos > 0 && pos < frameSize && outPos > 0) {
+                size_t zSrc = 0, zDst = 0;
+                r = LZ4F_decompress(dctx, NULL, &zDst, NULL, &zSrc, NULL);
+                ASSERT(!LZ4F_isError(r));
+                ASSERT_EQ(zSrc, 0);
+                ASSERT_EQ(zDst, 0);
+            }
+
+            r = LZ4F_decompress(dctx, outBuf, &dstSize, inBuf, &srcSize, NULL);
+            ASSERT(!LZ4F_isError(r));
+            ASSERT(srcSize <= inChunk);
+            ASSERT(dstSize <= outChunk);
+            if (dstSize > 0) {
+                memcpy(decoded + outPos, outBuf, dstSize);
+                outPos += dstSize;
+            }
+            pos += srcSize;
+            free(inBuf);
+            free(outBuf);
+            if (r == 0 && pos == frameSize) break;
+        }
+        ASSERT_EQ(outPos, payloadSize);
+        ASSERT_MEMEQ(decoded, payload, payloadSize);
+    }
+
+    /* Path B: full direct-decode path (dstCapacity >= directCap) on exact-size heap buffers */
+    {   BYTE* const exactIn = (BYTE*)malloc(frameSize - 13);
+        BYTE* const exactOut = (BYTE*)malloc(payloadSize);
+        size_t srcSize = frameSize - 13;
+        size_t dstSize = payloadSize;
+        size_t r;
+        ASSERT(exactIn != NULL && exactOut != NULL);
+        memcpy(exactIn, frame + 13, srcSize);
+        LZ4F_resetDecompressionContext(dctx);
+        r = LZ4F_decompress(dctx, exactOut, &dstSize, exactIn, &srcSize, NULL);
+        ASSERT_EQ(LZ4F_OK(r), 0);
+        ASSERT_EQ(srcSize, frameSize - 13);
+        ASSERT_EQ(dstSize, payloadSize);
+        ASSERT_MEMEQ(exactOut, payload, payloadSize);
+        free(exactIn);
+        free(exactOut);
+    }
+
+    /* Path C: progressive decoding on exact-size heap chunks */
+    {   LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t cSize = LZ4F_OK(LZ4F_compressFrame(frame, payloadSize + 64 KB, payload, blkSize, &prefs));
+        size_t pos = 0, outPos = 0;
+        LZ4F_resetDecompressionContext(dctx);
+        LZ4F_setProgressiveDecoding(dctx, 1);
+        while (pos < cSize) {
+            size_t const inChunk = MIN(cSize - pos, (size_t)64);
+            size_t const outChunk = MIN(blkSize - outPos, (size_t)1024);
+            BYTE* const inBuf = (BYTE*)malloc(inChunk);
+            BYTE* const outBuf = outChunk ? (BYTE*)malloc(outChunk) : NULL;
+            size_t srcSize = inChunk;
+            size_t dstSize = outChunk;
+            size_t r;
+            ASSERT(inBuf != NULL);
+            memcpy(inBuf, frame + pos, inChunk);
+            r = LZ4F_decompress(dctx, outBuf, &dstSize, inBuf, &srcSize, NULL);
+            ASSERT(!LZ4F_isError(r));
+            if (dstSize > 0) {
+                memcpy(decoded + outPos, outBuf, dstSize);
+                outPos += dstSize;
+            }
+            pos += srcSize;
+            free(inBuf);
+            free(outBuf);
+            if (r == 0) break;
+        }
+        LZ4F_setProgressiveDecoding(dctx, 0);
+        ASSERT_EQ(outPos, blkSize);
+        ASSERT_MEMEQ(decoded, payload, blkSize);
+    }
+
+    /* Path D: skippable frame with 0xFFFFFFFFU payload size must not wrap */
+    {   BYTE* const skipHdr = (BYTE*)malloc(8);
+        BYTE* const skipChunk = (BYTE*)malloc(16);
+        size_t srcSize = 8;
+        size_t dstSize = 0;
+        size_t r;
+        ASSERT(skipHdr != NULL && skipChunk != NULL);
+        skipHdr[0] = 0x5F; skipHdr[1] = 0x2A; skipHdr[2] = 0x4D; skipHdr[3] = 0x18;
+        skipHdr[4] = 0xFF; skipHdr[5] = 0xFF; skipHdr[6] = 0xFF; skipHdr[7] = 0xFF;
+        memset(skipChunk, 0x42, 16);
+        LZ4F_resetDecompressionContext(dctx);
+        r = LZ4F_decompress(dctx, NULL, &dstSize, skipHdr, &srcSize, NULL);
+        ASSERT(!LZ4F_isError(r));
+        ASSERT_EQ(srcSize, 8);
+        ASSERT(r > 0);
+        srcSize = 16;
+        dstSize = 0;
+        r = LZ4F_decompress(dctx, NULL, &dstSize, skipChunk, &srcSize, NULL);
+        ASSERT(!LZ4F_isError(r));
+        ASSERT_EQ(srcSize, 16);
+        ASSERT(r > 0);
+        free(skipHdr);
+        free(skipChunk);
+    }
+
+    LZ4F_OK(LZ4F_freeDecompressionContext(dctx));
+    free(payload);
+    free(frame);
+    free(decoded);
+}
