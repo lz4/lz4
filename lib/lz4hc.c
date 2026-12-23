@@ -1048,7 +1048,7 @@ LZ4HC_patternSegment(const LZ4HC_CCtx_internal* hc4, U32 candidateIdx, U32 patte
 
     back = LZ4HC_reverseCountPattern(matchPtr, extDict ? dictStart : prefixPtr, pattern);
     if (!extDict && matchPtr - back == prefixPtr && dictIdx < prefixIdx) {   /* continues into the external dictionary */
-        U32 const rotatedPattern = LZ4HC_rotatePattern((U32)(-(int)back), pattern);
+        U32 const rotatedPattern = LZ4HC_rotatePattern((U32)(0 - back), pattern);
         back += LZ4HC_reverseCountPattern(dictEnd, dictStart, rotatedPattern);
     }
     /* don't go below lowestMatchIndex */
@@ -1913,7 +1913,7 @@ LZ4_compressHC_continue_generic (LZ4_streamHC_t* LZ4_streamHCPtr,
     }
     /* Check overflow */
     if ((ctxPtr->prefixStart != NULL)
-      && ((size_t)(ctxPtr->end - ctxPtr->prefixStart) + ctxPtr->dictLimit > 2 GB)) {
+      && ((size_t)(ctxPtr->end - ctxPtr->prefixStart) + ctxPtr->dictLimit + (size_t)*srcSizePtr > 2 GB)) {
         size_t dictSize = (size_t)(ctxPtr->end - ctxPtr->prefixStart);
         if (dictSize > 64 KB) dictSize = 64 KB;
         LZ4_loadDictHC(LZ4_streamHCPtr, (const char*)(ctxPtr->end) - dictSize, (int)dictSize);

@@ -942,8 +942,8 @@ TEST(compress_HC_continue_beyond2GB)
     }
 }
 
-/* Crossing 2 GB with an empty prefix (end == prefixStart) resets via LZ4_loadDictHC(..., 0),
- * which leaves prefixStart == NULL and dictLimit == 0 : next compression must re-init dictLimit >= 64 KB */
+/* Crossing 2 GB (including incoming srcSize) must renormalize before compressing,
+ * including when the prefix is empty (end == prefixStart -> LZ4_loadDictHC(..., 0) leaves prefixStart == NULL) */
 TEST(compress_HC_continue_beyond2GB_emptyPrefix)
 {
     static const int levels[] = { LZ4HC_CLEVEL_MIN, LZ4HC_CLEVEL_DEFAULT, LZ4HC_CLEVEL_OPT_MIN };
@@ -978,10 +978,10 @@ TEST(compress_HC_continue_beyond2GB_emptyPrefix)
         ASSERT_EQ(LZ4_saveDictHC(lvlBase, sep, 0), 0);
         LZ4_setCompressionLevel(lvlBase, levels[l]);
         LZ4_favorDecompressionSpeed(lvlBase, levels[l] >= LZ4HC_CLEVEL_OPT_MIN);
-        /* Push endIndex past 2 GB (to 2 GB + 4 KB) at target level */
-        ASSERT(LZ4_compress_HC_continue(lvlBase, zbuf + 2, dst, 8 KB, dstCap) > 0);
+        /* Advance to 2 GB - 2 KB (still <= 2 GB) at target level, so next 8 KB block crosses 2 GB */
+        ASSERT(LZ4_compress_HC_continue(lvlBase, zbuf + 2, dst, 2 KB, dstCap) > 0);
 
-        for (mode = 0; mode < 3; mode++) {
+        for (mode = 0; mode < 4; mode++) {
             int cSize;
             memcpy(stream, lvlBase, sizeof(*stream));
             if (mode == 0) {
@@ -989,11 +989,16 @@ TEST(compress_HC_continue_beyond2GB_emptyPrefix)
             } else if (mode == 1) {
                 ASSERT_EQ(LZ4_compress_HC_continue(stream, sep, dst, 0, dstCap), 1);
                 ASSERT_EQ(dst[0], 0);
-            } else {
+            } else if (mode == 2) {
                 ASSERT_EQ(LZ4_saveDictHC(stream, NULL, 0), 0);
-            }
+            }   /* mode == 3 : non-empty 2 KB prefix crossing 2 GB on incoming srcSize */
             cSize = LZ4_compress_HC_continue(stream, src, dst, testSize, dstCap);
             ASSERT_MSG(cSize > 0, "level %i, mode %i : compression failed", levels[l], mode);
+            ASSERT_MSG(stream->internal_donotuse.dictLimit >= 64 KB
+                       && stream->internal_donotuse.dictLimit
+                          + (size_t)(stream->internal_donotuse.end - stream->internal_donotuse.prefixStart)
+                          <= (size_t)(2U << 30),
+                       "level %i, mode %i : index exceeded 2 GB", levels[l], mode);
             ASSERT_MSG(LZ4_decompress_safe(dst, decoded, cSize, testSize) == testSize
                        && !memcmp(decoded, src, testSize),
                        "level %i, mode %i : corrupted output", levels[l], mode);
