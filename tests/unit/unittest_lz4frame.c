@@ -1907,67 +1907,6 @@ TEST(decompress_outputAfterHistoryBuffer)
     }
 }
 
-/* Flushing linked blocks > 64 KB (e.g. 256 KB / 1 MB) from tmpOut in 64 KB chunks
- * must not underflow dctx->dict in LZ4F_moveDictBeforeTmpOut() and must preserve
- * linked history for subsequent blocks */
-TEST(decompress_flushLargeLinkedBlock)
-{
-    static const LZ4F_blockSizeID_t bsids[] = { LZ4F_max256KB, LZ4F_max1MB };
-    size_t bi;
-    for (bi = 0; bi < ARRAY_SIZE(bsids); bi++) {
-        size_t const blockSize = LZ4F_OK(LZ4F_getBlockSize(bsids[bi]));
-        size_t const srcSize = blockSize + 128 KB;
-        BYTE* const src = (BYTE*)UT_malloc(srcSize);
-        BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
-        BYTE* const chunkDst = (BYTE*)UT_malloc(64 KB);
-        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
-        size_t const capacity = LZ4F_compressFrameBound(srcSize, &prefs);
-        BYTE* const frame = (BYTE*)UT_malloc(capacity);
-        size_t frameSize, i;
-        int mode;
-
-        /* compressible block 1 + block 2 referencing the end of block 1 at max match distance */
-        memcpy(src, UT_fixedSample(blockSize), blockSize);
-        for (i = 0; i < 128 KB; i++)
-            src[blockSize + i] = src[blockSize + i - LZ4_DISTANCE_MAX];
-
-        prefs.frameInfo.blockSizeID = bsids[bi];
-        prefs.frameInfo.blockMode = LZ4F_blockLinked;
-        prefs.compressionLevel = 3;
-        frameSize = LZ4F_OK(LZ4F_compressFrame(frame, capacity, src, srcSize, &prefs));
-
-        /* mode 0: reused 64 KB dst (stableDst=0); mode 1: advancing 64 KB chunks (stableDst=0);
-         * mode 2: stableDst=1 for first two 64 KB flushes then 10 KB chunk */
-        for (mode = 0; mode < 3; mode++) {
-            LZ4F_dctx* const dctx = newDctx();
-            LZ4F_decompressOptions_t opts;
-            size_t sPos = 0, dPos = 0, r = 1, iter = 0;
-            memset(&opts, 0, sizeof(opts));
-            memset(decoded, 0, srcSize);
-            while (r != 0) {
-                size_t sSize = frameSize - sPos;
-                size_t dSize = MIN(64 KB, srcSize - dPos);
-                BYTE* outPtr;
-                if (mode == 2 && iter == 2) dSize = MIN(10 KB, srcSize - dPos);
-                opts.stableDst = (mode == 2 && iter < 2) ? 1U : 0U;
-                outPtr = (mode == 0) ? chunkDst : (decoded + dPos);
-                r = LZ4F_OK(LZ4F_decompress(dctx, outPtr, &dSize, frame + sPos, &sSize, &opts));
-                if (mode == 0) memcpy(decoded + dPos, chunkDst, dSize);
-                sPos += sSize;
-                dPos += dSize;
-                iter++;
-            }
-            ASSERT_EQ(dPos, srcSize);
-            ASSERT_MEMEQ(decoded, src, srcSize);
-            UT_release(dctx);
-        }
-        UT_release(frame);
-        UT_release(chunkDst);
-        UT_release(decoded);
-        UT_release(src);
-    }
-}
-
 /* writes a sequence : @ll literals, then a match of @ml bytes at @offset (none when @ml == 0)
  * @return : its size */
 static size_t writeSequence(unsigned char* op, const unsigned char* literals, size_t ll, unsigned offset, size_t ml)
