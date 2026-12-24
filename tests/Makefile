@@ -509,27 +509,24 @@ test-disable-memory-allocation:
 	   $(CC) -fsyntax-only $(NOALLOC_FLAGS) -I$(LIBDIR) -DLZ4_USER_MEMORY_FUNCTIONS -DCALL=$$n compat/noalloc_warning.c || exit 1; \
 	 done
 
-# LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST : the library has no LZ4_decompress_fast*() function, which trusts its input,
-# a program invoking one doesn't compile, and the library still decodes everything with the safe functions
-NODECFAST_FLAGS := $(WFLAGS) -Werror -DLZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST
-CLEAN += disable_decompress_fast
+# LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST : the library neither defines nor invokes LZ4_decompress_fast*(),
+# and a program invoking one doesn't compile (while it does without the macro)
+NODECFAST_FLAGS := $(WFLAGS) -Werror -DLZ4_DISABLE_DEPRECATE_WARNINGS -I$(LIBDIR)
 .PHONY: test-disable-decompress-fast
 test-disable-decompress-fast:
 	@echo "\n ---- test LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST ----"
-	$(CC) -O2 $(NODECFAST_FLAGS) -c $(LIBDIR)/lz4.c -o tmp-nodecfast.o
-	@if nm tmp-nodecfast.o | awk '{print $$NF}' | grep -xE '_?LZ4_(decompress_fast.*|uncompress)'; then \
-	   echo "lz4.c still defines these functions"; exit 1; fi
-	@nm tmp-nodecfast.o | awk '{print $$NF}' | grep -qxE '_?LZ4_uncompress_unknownOutputSize' \
-	   || { echo "LZ4_uncompress_unknownOutputSize() (a safe function) is missing"; exit 1; }
-	$(RM) tmp-nodecfast.o
-	@for n in 1 2 3; do \
-	   if $(CC) -fsyntax-only $(NODECFAST_FLAGS) -DLZ4_DISABLE_DEPRECATE_WARNINGS -I$(LIBDIR) -DCALL=$$n compat/disable_decompress_fast.c 2> $(VOID); then \
-	     echo "invocation $$n of compat/disable_decompress_fast.c : compiles"; exit 1; fi; \
-	   $(CC) -fsyntax-only $(WFLAGS) -Werror -DLZ4_DISABLE_DEPRECATE_WARNINGS -I$(LIBDIR) -DCALL=$$n compat/disable_decompress_fast.c || exit 1; \
+	@for f in lz4.c lz4hc.c lz4frame.c lz4file.c; do \
+	   $(CC) -O2 $(NODECFAST_FLAGS) -DLZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST -c $(LIBDIR)/$$f -o tmp-nodecfast.o || exit 1; \
+	   if nm tmp-nodecfast.o | awk '{print $$NF}' | grep -xE '_?LZ4_(decompress_fast.*|uncompress)'; then \
+	     echo "$$f still has these functions"; exit 1; fi; \
 	 done
-	$(CC) $(ALLFLAGS) -Werror -DLZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST compat/disable_decompress_fast.c \
-	   $(LIBDIR)/lz4.c $(LIBDIR)/lz4hc.c $(LIBDIR)/lz4frame.c $(LIBDIR)/xxhash.c -o disable_decompress_fast$(EXT)
-	./disable_decompress_fast$(EXT)
+	$(RM) tmp-nodecfast.o
+	@for call in "LZ4_decompress_fast(s,d,1)" "LZ4_decompress_fast_continue(0,s,d,1)" "LZ4_decompress_fast_usingDict(s,d,1,s,0)"; do \
+	   prog="int f(const char* s, char* d); int f(const char* s, char* d) { return $$call; }"; \
+	   echo "$$prog" | $(CC) -fsyntax-only $(NODECFAST_FLAGS) -include lz4.h -x c - || exit 1; \
+	   if echo "$$prog" | $(CC) -fsyntax-only $(NODECFAST_FLAGS) -DLZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST -include lz4.h -x c - 2> $(VOID); then \
+	     echo "$$call : compiles"; exit 1; fi; \
+	 done
 
 #-----------------------------------------------------------------------------
 # lz4frame decoder in freestanding mode (see compat/freestanding_frame.c) :

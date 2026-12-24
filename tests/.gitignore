@@ -20,7 +20,6 @@ abiTest
 freestanding
 freestanding-usermem
 freestanding_frame
-disable_decompress_fast
 
 # test artefacts
 tmp*
