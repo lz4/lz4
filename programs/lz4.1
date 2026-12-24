@@ -1,5 +1,5 @@
 .
-.TH "LZ4" "1" "November 2026" "lz4 1.11.1" "User Commands"
+.TH "LZ4" "1" "December 2026" "lz4 1.12.0" "User Commands"
 .
 .SH "NAME"
 \fBlz4\fR \- lz4, unlz4, lz4cat \- Compress or decompress \.lz4 files
@@ -79,6 +79,9 @@ lz4 \-c file2 >> foo\.lz4
 .P
 Then \fBlz4cat foo\.lz4\fR is equivalent to \fBcat file1 file2\fR\.
 .
+.P
+Legacy frames (\fB\-l\fR) are an exception : a legacy frame following a frame is not supported\.
+.
 .SH "OPTIONS"
 .
 .SS "Short commands concatenation"
@@ -99,7 +102,7 @@ Decompress\. \fB\-\-decompress\fR is also the default operation when the input f
 .
 .TP
 \fB\-t\fR \fB\-\-test\fR
-Test the integrity of compressed \fB\.lz4\fR files\. The decompressed data is discarded\. No files are created nor removed\.
+Test the integrity of compressed \fB\.lz4\fR files\. The decompressed data is discarded\. No files are created nor removed\. \fB\-t\fR automatically triggers \fB\-m\fR modifier : each file argument is tested\.
 .
 .TP
 \fB\-b#\fR
@@ -125,7 +128,7 @@ Set highest compression level\. Same as \-12\.
 .
 .TP
 \fB\-T#\fR, \fB\-\-threads=#\fR
-Use \fB#\fR worker threads for compression\. The main thread reads and writes files meanwhile\. When \fB0\fR, or none provided: automatically determined from nb of detected cores\. In both cases, within memory budget (see \fB\-\-memory\fR), with a warning when it reduces \fB#\fR, and no more threads than the jobs of each file (1 MB, or a single block when larger)\. At most 1024 threads (128 on 32\-bit systems)\. Ignored with a custom block size (see \fB\-B#\fR)\. Compressed output doesn't depend on \fB#\fR, nor on multithreading support\.
+Use \fB#\fR worker threads for compression\. The main thread reads and writes files meanwhile, and one more thread hashes content for the frame checksum (default, see \fB\-\-no\-frame\-crc\fR)\. When \fB0\fR, or none provided: automatically determined from nb of detected cores, leaving 1 + a quarter of them to the rest of the system\. In both cases, within memory budget (see \fB\-\-memory\fR), with a warning when it reduces \fB#\fR, and no more threads than the jobs of each file (512 KB, or a single block when larger)\. At most 1024 threads (128 on 32\-bit systems)\. Ignored with a custom block size (see \fB\-B#\fR)\. Compressed output doesn't depend on \fB#\fR, nor on multithreading support\.
 .
 .TP
 \fB\-\-single\-thread\fR
@@ -192,11 +195,11 @@ Generate block checksums (default:disabled)
 .
 .TP
 \fB\-\-[no\-]frame\-crc\fR
-Select frame checksum (default:enabled)
+Select frame checksum (default:enabled)\. On decompression, \fB\-\-no\-frame\-crc\fR skips the verification of frame checksums : block checksums are still verified
 .
 .TP
 \fB\-\-no\-crc\fR
-Disable both frame and block checksums
+Disable both frame and block checksums (on decompression : skips the verification of both)
 .
 .TP
 \fB\-\-[no\-]content\-size\fR
@@ -250,7 +253,7 @@ Preserve source files (default behavior)
 .
 .TP
 \fB\-\-rm\fR
-Delete source files on successful compression or decompression\. A source file modified, renamed or replaced during its compression is kept (see \fB\-\-[no\-]mmap\fR)\.
+Delete source files on successful compression or decompression\. Only regular files are deleted : a fifo or a device is kept, as is standard input\. A source file modified, renamed or replaced during its compression is kept (see \fB\-\-[no\-]mmap\fR)\.
 .
 .TP
 \fB\-\-\fR
