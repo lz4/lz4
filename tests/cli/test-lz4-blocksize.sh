@@ -79,3 +79,8 @@ done
 lz4 -f -T4 -BX --no-frame-crc -B2048 $FPREFIX-src1 $FPREFIX.lz4
 checkFrame -B2048 -b4 $FPREFIX.lz4
 lz4 -dc $FPREFIX.lz4 | cmp - $FPREFIX-src1
+
+# a frame header alone : checkFrame must not read beyond the bytes it loaded
+# (reading the un-clamped "next to load" hint touches uninitialized memory : MSan reports it)
+datagen -g0 | lz4 -c -B4 --no-frame-crc | head -c 7 > $FPREFIX-hdr.lz4
+! checkFrame -B65536 -b4 $FPREFIX-hdr.lz4  # must fail : unfinished stream

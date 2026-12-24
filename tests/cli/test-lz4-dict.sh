@@ -34,6 +34,8 @@ touch $FPREFIX-sample-0
 < $FPREFIX-sample-32k lz4 -D $FPREFIX-sample-0 | lz4 -dD $FPREFIX-sample-0 | diff - $FPREFIX-sample-32k
 < $FPREFIX-sample-0 lz4 -D $FPREFIX-sample-0 | lz4 -dD $FPREFIX-sample-0 | diff - $FPREFIX-sample-0
 lz4 -bi0 -D $FPREFIX $FPREFIX-sample-32k $FPREFIX-sample-32k
+# Benchmarking accepts the empty dictionary, like regular compression.
+lz4 -bi0 -D $FPREFIX-sample-0 $FPREFIX-sample-32k
 
 echo "---- test lz4 dictionary loading ----"
 datagen -g128KB > $FPREFIX-data-128KB
@@ -44,3 +46,17 @@ for l in 0 1 4 128 32767 32768 32769 65535 65536 65537 98303 98304 98305 131071 
     < $FPREFIX-$l      lz4 -D stdin $FPREFIX-data-128KB -c | lz4 -dD $FPREFIX-$l-tail | diff - $FPREFIX-data-128KB; \
     < $FPREFIX-$l-tail lz4 -D stdin $FPREFIX-data-128KB -c | lz4 -dD $FPREFIX-$l      | diff - $FPREFIX-data-128KB; \
 done
+
+# dictionary read errors (stdin opened for writing) : not an empty dictionary
+if [ "$(uname)" = Linux ]; then
+    lz4 -q -D $FPREFIX $FPREFIX-sample-32k $FPREFIX-sample-32k.lz4
+    for args in "$FPREFIX-sample-32k" "-d $FPREFIX-sample-32k.lz4"; do
+        rc=0
+        lz4 -D stdin -c $args 0>/dev/null > /dev/null 2> $FPREFIX-read-error || rc=$?
+        test "$rc" -gt 0
+        test "$rc" -lt 128
+        grep -q "Dictionary error" $FPREFIX-read-error
+    done
+fi
+# dictionary from stdin with stdin input must not fclose(stdin) twice
+< $FPREFIX lz4 -D stdin -c | lz4 -d -D $FPREFIX | diff - $FPREFIX-sample-0

@@ -11,7 +11,7 @@ trap remove EXIT
 
 set -x
 
-echo > $FPREFIX-empty
+: > $FPREFIX-empty
 echo hi > $FPREFIX-nonempty
 cat $FPREFIX-nonempty $FPREFIX-empty $FPREFIX-nonempty > $FPREFIX-src
 lz4 -zq $FPREFIX-empty -c > $FPREFIX-empty.lz4

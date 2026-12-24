@@ -1,3 +1,53 @@
+v1.12.0
+cli  : default blocks are linked, of 256 KB (`-B5 -BD`, was `-B7 -BI`) : earlier output, less memory
+cli  : automatic nb of compression threads leaves more cores to the system : 1 + 1/4 (was 1 + 1/8)
+cli  : `--no-frame-crc` no longer skips block checksums on decompression (`--no-crc` does)
+cli  : `lz4 -t` tests every file argument, not only the first, by @immanuwell
+cli  : symbolic link inputs are refused unless `-f` (like `gzip`) ; `-r` ignores symlinks and Windows junctions
+cli  : overwriting a regular file or symlink unlinks and recreates it instead of truncating in place
+cli  : `-r` opens files via directory descriptors ; output attributes applied via fd without setuid bits
+cli  : decompression opens the source before overwriting an existing destination, by @immanuwell
+cli  : `lz4 - file` no longer consumes piped `stdin` for the overwrite prompt, by @immanuwell
+cli  : `-r` on Windows now includes files without the archive attribute
+cli  : `lz4 -d` no longer seeks on pipes for skippable frames (fixes Solaris pipes), by @psumbera
+fix  : `LZ4F_decompress()` linked-block corruption when `dst` immediately follows internal buffer (jemalloc), reported by @othmanekn
+fix  : in-place decompression margin too small since v1.11.0 : recompile with enlarged `LZ4_DECOMPRESS_INPLACE_MARGIN()`, reported by @arshsmith1
+fix  : in-place compression uses `memmove` for overlapping last literals, by @Subhan1794
+fix  : `LZ4_saveDictHC()` could corrupt subsequent blocks when truncating a prefix with an attached dictionary
+fix  : `LZ4_compress_destSize()` rare edge case on truncated matches (since v1.11.0)
+fix  : `LZ4_attach_dictionary()` and `LZ4_attach_HC_dictionary()` now replace prior stream history as documented
+fix  : HC streaming (`LZ4_saveDictHC()`, `LZ4_compress_HC_continue()`) handles prefixes of 2 GB or more
+fix  : 32-bit address-space bounds checks in compression and decompression near 4 GB and on malformed input
+fix  : `lz4file` size/offset overflow checks and persistent write error reporting, by @bro4all
+fix  : `lz4 -l` starts worker threads on demand instead of one per core at once (since v1.10.0)
+fix  : multi-threaded `lz4 -d` writes output decoded before an error instead of discarding it (since v1.10.0), reported by @akashdeshmukh-git
+perf : faster dictionary decompression : up to 2x on small blocks, up to +45% on linked-block frames
+perf : faster linked-block streaming decompression (`LZ4F_decompress()`, `lz4file`, `lz4 -d`) : up to +24%
+perf : `lz4frame` lazy buffer allocation saves up to 8 MB/dctx and 4 MB/cctx ; up to 12x faster fresh dctx, 3x fresh cctx
+perf : faster streaming compression of 64 KB linked blocks (`LZ4F_compressUpdate()`, `LZ4F_write()`) : +12-21%
+perf : faster content checksums in gcc x86-64 builds without SSE4.1 (up to +133% compression and decompression)
+perf : faster `lz4 -d` and `lz4 -t` with content checksums via a dedicated hashing thread (up to +39% on silesia)
+perf : faster `lz4 -d` and `lz4 -t` on multiple, small, or concatenated frames (up to 5x)
+perf : lower `lz4 -d` latency on slow inputs : first block decoded as it arrives (40 ms -> 3 ms at 1 Gb/s)
+perf : faster multi-threaded compression with content checksums via a dedicated hashing thread (up to +40%)
+perf : multi-threaded 64/256 KB blocks use 512 KB jobs (was 1 MB) : half memory, up to 1.9x faster (linked output changes)
+perf : faster HC levels 3-12 (+2-13% x86-64, up to +28% on 4 KB zram pages by @mwilczy ; L9-10 output changes)
+perf : faster small-block HC compression (+7-79% on 0.5-4 KB blocks) and -124 KB RSS on fresh states
+api  : `LZ4F_setProgressiveDecoding()` (static) : `LZ4F_decompress()` outputs the first block as it arrives
+api  : `LZ4_decompress_incomplete()` (static) : decodes the beginning of a block before the rest arrives
+api  : `LZ4F_decompressOptions_t.skipChecksums` can skip block or content checksums separately (`LZ4F_skipChecksums_t`)
+api  : `LZ4F_getFrameInfo()` called with no input after a frame ends returns that frame's parameters
+api  : `LZ4F_decompress()` requires `LZ4F_resetDecompressionContext()` after an error (`LZ4F_ERROR_decompressionState_needsReset`)
+api  : `lz4frame` rejects invalid descriptor flags, partial `LZ4F_CustomMem`, and blocks exceeding `contentSize` early
+api  : `LZ4F_ErrorEnum` (replaces `LZ4F_errorCodes`, typedef kept) and `LZ4F_encodeError()` (static)
+api  : promoted to stable : `LZ4F_getBlockSize()`
+build: `LZ4_FREESTANDING` now supports the frame decoder (see `lib/README.md`), requested by @paulmenzel
+build: `LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION` returns `NULL` (with warning) and avoids `malloc()` in `lz4frame`/`lz4file`
+build: `LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST` compiles out deprecated `LZ4_decompress_fast*()` (static linking), by @Amsamms
+build: Windows ARM64 CI and release package, by @Harishmcw
+build: OS400 build regression fixed (since v1.11.0), reported by @jonrumsey
+build: cmake minimum version raised to 3.10 (was 3.5), MinGW-w64 fixes by @MehdiChinoune
+
 v1.11.1
 fix  : `LZ4_resetStreamHC()` could write out of bounds at levels >= 10, on a state containing garbage (since v1.11.0)
 perf : faster decompression on ppc64 (+12% to +24% on silesia), `LZ4_FAST_DEC_LOOP` enabled, by @runlevel5

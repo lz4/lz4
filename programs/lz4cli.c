@@ -2,7 +2,7 @@
   LZ4cli - LZ4 Command Line Interface
   Copyright (c) Yann Collet. All rights reserved.
 
-  GPL v2 License
+  GPL-2.0-or-later License
 
   This program is free software; you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
   GNU General Public License for more details.
 
   You should have received a copy of the GNU General Public License along
-  with this program; if not, write to the Free Software Foundation, Inc.,
-  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+  with this program; if not, see <https://www.gnu.org/licenses/>.
 
   You can contact the author at :
   - LZ4 source repository : https://github.com/lz4/lz4
@@ -27,7 +26,7 @@
   It is not part of LZ4 compression library, it is a user program of the LZ4 library.
   The license of LZ4 library is BSD.
   The license of xxHash library is BSD.
-  The license of this compression CLI program is GPLv2.
+  The license of this compression CLI program is GPL-2.0-or-later.
 */
 
 
@@ -123,7 +122,7 @@ static int multithreadSupport(void)
 #define DEFAULT_DECOMPRESSOR LZ4IO_decompressFilename
 int LZ4IO_compressFilename_Legacy(const char* input_filename, const char* output_filename, int compressionlevel, const LZ4IO_prefs_t* prefs);   /* hidden function */
 int LZ4IO_compressMultipleFilenames_Legacy(
-                            const char** inFileNamesTable, int ifntSize,
+                            const char** inFileNamesTable, const size_t* ifnRootLengths, int ifntSize,
                             const char* suffix,
                             int compressionLevel, const LZ4IO_prefs_t* prefs);
 
@@ -144,7 +143,7 @@ static int usage(FILE* f, const char* exeName)
     fprintf(f, " -T#    : use # worker threads for compression (default:%i==auto) \n", LZ4_NBWORKERS_DEFAULT);
 #endif
     fprintf(f, " -d     : decompression (default for %s extension)\n", LZ4_EXTENSION);
-    fprintf(f, " -f     : overwrite output without prompting \n");
+    fprintf(f, " -f     : overwrite output without prompting, follow input links \n");
     fprintf(f, " -k     : preserve source files(s)  (default) \n");
     fprintf(f, "--rm    : remove source file(s) after successful de/compression \n");
     fprintf(f, " -h/-H  : display help/long help and exit \n");
@@ -174,8 +173,8 @@ static int usage_advanced(const char* exeName)
 #if LZ4IO_MULTITHREAD
     DISPLAYOUT( "                     (custom sizes : single-threaded compression) \n");
 #endif
-    DISPLAYOUT( " -BI    : Block Independence (default) \n");
-    DISPLAYOUT( " -BD    : Block dependency (improves compression ratio) \n");
+    DISPLAYOUT( " -BI    : Block Independence \n");
+    DISPLAYOUT( " -BD    : Block dependency (default, improves compression ratio) \n");
     DISPLAYOUT( " -BX    : enable block checksum (default:disabled) \n");
     DISPLAYOUT( "--no-frame-crc : disable stream checksum (default:enabled) \n");
     DISPLAYOUT( "--content-size : compressed frame includes original size (default:not present)\n");
@@ -219,11 +218,13 @@ static int usage_longhelp(const char* exeName)
     DISPLAYOUT( "          '%s', or '-' for standard output (pipe mode)\n", stdoutmark);
     DISPLAYOUT( "          '%s' to discard output (test mode) \n", NULL_OUTPUT);
     DISPLAYOUT( "[output] can be left empty. In this case, it receives the following value :\n");
-    DISPLAYOUT( "          - if stdout is not the console, then [output] = stdout \n");
-    DISPLAYOUT( "          - if stdout is console : \n");
+    DISPLAYOUT( "          - with stdin input, output to stdout \n");
+    DISPLAYOUT( "          - with a named input : \n");
     DISPLAYOUT( "               + for compression, output to filename%s \n", LZ4_EXTENSION);
     DISPLAYOUT( "               + for decompression, output to filename without '%s'\n", LZ4_EXTENSION);
     DISPLAYOUT( "                    > if input filename has no '%s' extension : error \n", LZ4_EXTENSION);
+    DISPLAYOUT( "          - redirecting stdout does not change the output filename \n");
+    DISPLAYOUT( "          - use -c to send a named input's result to stdout \n");
     DISPLAYOUT( "\n");
     DISPLAYOUT( "Compression levels : \n");
     DISPLAYOUT( "---------------------\n");
@@ -507,10 +508,12 @@ int main(int argCount, const char** argv)
         multiple_inputs=0,
         all_arguments_are_files=0,
         operationResult=0,
+        listingError=0,         /* -r : a directory couldn't be listed entirely */
         contentSizeFlag=0,
         nbWorkersRequested=0,   /* -T#, or LZ4_NBWORKERS */
         singleThread=0,         /* --single-thread */
-        frameCrcRequested=0;    /* --frame-crc */
+        frameCrcRequested=0,    /* --frame-crc */
+        blockSizeRequested=0;   /* -B# */
     unsigned nbWorkers = init_nbWorkers(&nbWorkersRequested);
     U64 memoryBudget = init_memoryBudget();   /* 0 : default */
     operationMode_e mode = om_auto;
@@ -525,6 +528,7 @@ int main(int argCount, const char** argv)
     size_t blockSize = LZ4IO_setBlockSizeID(prefs, LZ4_BLOCKSIZEID_DEFAULT);
     const char* const exeName = lastNameFromPath(argv[0]);
     char* fileNamesBuf = NULL;
+    size_t* ifnRootLengths = NULL;   /* files found by -r : see UTIL_createFileList() */
 #ifdef UTIL_HAS_CREATEFILELIST
     unsigned fileNamesNb, recursive=0;
 #endif
@@ -550,7 +554,9 @@ int main(int argCount, const char** argv)
         multiple_inputs=1;
     }
     if (exeNameMatch(exeName, UNLZ4)) { mode = om_decompress; }
-    if (exeNameMatch(exeName, LZ4_LEGACY)) { g_lz4c_legacy_commands=1; }
+    if (exeNameMatch(exeName, LZ4_LEGACY) || exeNameMatch(exeName, "lz4c32")) {
+        g_lz4c_legacy_commands=1;
+    }
 
     /* command switches */
     for(argNb=1; argNb<argCount; argNb++) {
@@ -562,6 +568,8 @@ int main(int argCount, const char** argv)
         if (!all_arguments_are_files && argument[0]=='-') {
             /* '-' means stdin/stdout */
             if (argument[1]==0) {
+                inFileNames[ifnIdx++] = stdinmark;
+                if (multiple_inputs) continue;
                 if (!input_filename) input_filename=stdinmark;
                 else output_filename=stdoutmark;
                 continue;
@@ -578,9 +586,9 @@ int main(int argCount, const char** argv)
                       continue;
                   }
                 if (!strcmp(argument,  "--multiple")) { multiple_inputs = 1; continue; }
-                if (!strcmp(argument,  "--test")) { mode = om_test; continue; }
-                if (!strcmp(argument,  "--force")) { forceOverwrite=1; LZ4IO_setOverwrite(prefs, 1); continue; }
-                if (!strcmp(argument,  "--no-force")) { forceOverwrite=0; LZ4IO_setOverwrite(prefs, 0); continue; }
+                if (!strcmp(argument,  "--test")) { mode = om_test; multiple_inputs = 1; continue; }
+                if (!strcmp(argument,  "--force")) { forceOverwrite=1; LZ4IO_setOverwrite(prefs, 1); LZ4IO_setFollowLinks(prefs, 1); continue; }
+                if (!strcmp(argument,  "--no-force")) { forceOverwrite=0; LZ4IO_setOverwrite(prefs, 0); LZ4IO_setFollowLinks(prefs, 0); continue; }
                 if ((!strcmp(argument, "--stdout"))
                     || (!strcmp(argument, "--to-stdout"))) {
                     forceStdout=1;
@@ -588,9 +596,9 @@ int main(int argCount, const char** argv)
                     LZ4IO_setPassThrough(prefs, 1);
                     continue;
                 }
-                if (!strcmp(argument,  "--frame-crc")) { LZ4IO_setStreamChecksumMode(prefs, 1); BMK_skipChecksums(0); frameCrcRequested=1; continue; }
-                if (!strcmp(argument,  "--no-frame-crc")) { LZ4IO_setStreamChecksumMode(prefs, 0); BMK_skipChecksums(1); continue; }
-                if (!strcmp(argument,  "--no-crc")) { LZ4IO_setStreamChecksumMode(prefs, 0); LZ4IO_setBlockChecksumMode(prefs, 0); BMK_skipChecksums(1); continue; }
+                if (!strcmp(argument,  "--frame-crc")) { LZ4IO_setStreamChecksumMode(prefs, 1); LZ4IO_skipChecksums(prefs, LZ4F_verifyChecksums); BMK_skipChecksums(LZ4F_verifyChecksums); frameCrcRequested=1; continue; }
+                if (!strcmp(argument,  "--no-frame-crc")) { LZ4IO_setStreamChecksumMode(prefs, 0); LZ4IO_skipChecksums(prefs, LZ4F_skipContentChecksum); BMK_skipChecksums(LZ4F_skipContentChecksum); continue; }
+                if (!strcmp(argument,  "--no-crc")) { LZ4IO_setStreamChecksumMode(prefs, 0); LZ4IO_setBlockChecksumMode(prefs, 0); LZ4IO_skipChecksums(prefs, LZ4F_skipAllChecksums); BMK_skipChecksums(LZ4F_skipAllChecksums); continue; }
                 if (!strcmp(argument,  "--content-size")) { contentSizeFlag = 1; LZ4IO_setContentSize(prefs, 1); continue;}
                 if (!strcmp(argument,  "--no-content-size")) { LZ4IO_setContentSize(prefs, 0); continue; }
                 if (!strcmp(argument,  "--list")) { mode = om_list; multiple_inputs = 1; continue; }
@@ -724,10 +732,10 @@ int main(int argCount, const char** argv)
                   break;
 
                     /* Test integrity */
-                case 't': mode = om_test; break;
+                case 't': mode = om_test; multiple_inputs=1; break;
 
                     /* Overwrite */
-                case 'f': forceOverwrite=1; LZ4IO_setOverwrite(prefs, 1); break;
+                case 'f': forceOverwrite=1; LZ4IO_setOverwrite(prefs, 1); LZ4IO_setFollowLinks(prefs, 1); break;
 
                     /* Verbose mode */
                 case 'v': displayLevel++; break;
@@ -759,16 +767,11 @@ int main(int argCount, const char** argv)
                                 if (B < 4) badusage(exeName);
                                 if (B <= 7) {
                                     blockSize = LZ4IO_setBlockSizeID(prefs, B);
-                                    DISPLAYLEVEL(2, "using blocks of size %u KB \n", (U32)(blockSize>>10));
                                 } else {
                                     if (B < 32) badusage(exeName);
                                     blockSize = LZ4IO_setBlockSize(prefs, B);
-                                    if (blockSize >= 1024) {
-                                        DISPLAYLEVEL(2, "using blocks of size %u KB \n", (U32)(blockSize>>10));
-                                    } else {
-                                        DISPLAYLEVEL(2, "using blocks of size %u bytes \n", (U32)(blockSize));
-                                    }
                                 }
+                                blockSizeRequested = 1;
                                 break;
                             }
                         }
@@ -814,8 +817,9 @@ int main(int argCount, const char** argv)
             continue;
         }
 
-        /* Store in *inFileNames[] if -m is used. */
-        if (multiple_inputs) { inFileNames[ifnIdx++] = argument; continue; }
+        /* Keep operands for modes enabled after the first file name too. */
+        inFileNames[ifnIdx++] = argument;
+        if (multiple_inputs) continue;
 
         /* original cli logic : lz4 input output */
         /* First non-option arg is input_filename. */
@@ -854,19 +858,30 @@ int main(int argCount, const char** argv)
     if ((mode == om_compress) || (mode == om_bench)) {
         DISPLAYLEVEL(4, "Blocks size : %u KB\n", (U32)(blockSize>>10));
     }
+    if (blockSizeRequested && (mode != om_bench)) {   /* the benchmark header describes blocks */
+        if (blockSize >= 1 KB) {
+            DISPLAYLEVEL(2, "using blocks of size %u KB \n", (U32)(blockSize>>10));
+        } else {
+            DISPLAYLEVEL(2, "using blocks of size %u bytes \n", (U32)blockSize);
+    }   }
 
     if (multiple_inputs) {
         input_filename = inFileNames[0];
 #ifdef UTIL_HAS_CREATEFILELIST
-        if (recursive) {  /* at this stage, filenameTable is a list of paths, which can contain both files and directories */
-            const char** extendedFileList = UTIL_createFileList(inFileNames, ifnIdx, &fileNamesBuf, &fileNamesNb);
-            if (extendedFileList) {
-                unsigned u;
-                for (u=0; u<fileNamesNb; u++) DISPLAYLEVEL(4, "%u %s\n", u, extendedFileList[u]);
-                free((void*)inFileNames);
-                inFileNames = extendedFileList;
-                ifnIdx = fileNamesNb;
-        }   }
+        if (recursive && ifnIdx) {  /* at this stage, filenameTable is a list of paths, which can contain both files and directories */
+            const char** const extendedFileList = UTIL_createFileList(inFileNames, ifnIdx, &fileNamesBuf, &fileNamesNb, &ifnRootLengths, &listingError);
+            unsigned u;
+            if (extendedFileList == NULL) {
+                DISPLAYLEVEL(1, "Allocation error : not enough memory \n");
+                operationResult = 1;
+                goto _cleanup;
+            }
+            for (u=0; u<fileNamesNb; u++) DISPLAYLEVEL(4, "%u %s\n", u, extendedFileList[u]);
+            free((void*)inFileNames);
+            inFileNames = extendedFileList;
+            ifnIdx = fileNamesNb;
+            if (ifnIdx == 0) goto _cleanup;   /* no file found : nothing to do, as for an empty directory among other inputs */
+        }
 #endif
     }
 
@@ -884,6 +899,11 @@ int main(int argCount, const char** argv)
          * one worker thread (-T1) unless -T# (or LZ4_NBWORKERS), or --single-thread */
         LZ4F_preferences_t framePrefs;
         size_t const customBlockSize = LZ4IO_framePreferences(prefs, &framePrefs);
+        unsigned u;
+        for (u=0; u<ifnIdx; u++) {
+            if (!strcmp(inFileNames[u], stdinmark))
+                errorOut("error: benchmark mode requires named files, not standard input");
+        }
         if (!frameCrcRequested) framePrefs.frameInfo.contentChecksumFlag = LZ4F_noContentChecksum;
         framePrefs.nbWorkers = singleThread ? 0 : 1;
         if (nbWorkersRequested && !singleThread) {
@@ -899,10 +919,9 @@ int main(int argCount, const char** argv)
         goto _cleanup;
     }
 
-    if (mode == om_test) {
+    if (mode == om_test) {   /* decompression to nul */
         LZ4IO_setTestMode(prefs, 1);
         output_filename = nulmark;
-        mode = om_decompress;   /* defer to decompress */
     }
 
     /* No input provided => use stdin */
@@ -918,7 +937,7 @@ int main(int argCount, const char** argv)
     if (!strcmp(input_filename, stdinmark)) {
         /* if input==stdin and no output defined, stdout becomes default output */
         if (!output_filename) output_filename = stdoutmark;
-        if (contentSizeFlag){
+        if (contentSizeFlag && UTIL_getOpenFileSize(stdin) == 0) {
             DISPLAYLEVEL(2, "warning : --content-size cannot determine size when used with stdin\n");
         }
     }
@@ -930,10 +949,11 @@ int main(int argCount, const char** argv)
         }
         if (mode == om_compress) {   /* compression to file */
             size_t const l = strlen(input_filename);
-            dynNameSpace = (char*)calloc(1,l+5);
+            size_t const extl = strlen(LZ4_EXTENSION);
+            dynNameSpace = (char*)calloc(1, l + extl + 1);
             if (dynNameSpace==NULL) { perror(exeName); exit(1); }
-            strcpy(dynNameSpace, input_filename);
-            strcat(dynNameSpace, LZ4_EXTENSION);
+            memcpy(dynNameSpace, input_filename, l);
+            memcpy(dynNameSpace + l, LZ4_EXTENSION, extl + 1);
             output_filename = dynNameSpace;
             DISPLAYLEVEL(2, "Compressed filename will be : %s \n", output_filename);
         }
@@ -968,9 +988,9 @@ int main(int argCount, const char** argv)
         DISPLAYLEVEL(1, "refusing to write to console without -c \n");
         exit(1);
     }
-    /* Downgrade notification level in stdout and multiple file mode */
+    /* Downgrade notification level in stdout and multiple file mode (not in test mode : it reports each file) */
     if (!strcmp(output_filename,stdoutmark) && (displayLevel==2)) displayLevel=1;
-    if ((multiple_inputs) && (displayLevel==2)) displayLevel=1;
+    if ((multiple_inputs) && (mode != om_test) && (displayLevel==2)) displayLevel=1;
 
     /* Auto-determine compression or decompression, based on file extension */
     if (mode == om_auto) {
@@ -980,13 +1000,13 @@ int main(int argCount, const char** argv)
     /* IO Stream/File */
     LZ4IO_setNotificationLevel((int)displayLevel);
     if (ifnIdx == 0) multiple_inputs = 0;
-    if (mode == om_decompress) {
+    if ((mode == om_decompress) || (mode == om_test)) {
         if (multiple_inputs) {
             const char* dec_extension = LZ4_EXTENSION;
             if (!strcmp(output_filename, stdoutmark)) dec_extension = stdoutmark;
             if (!strcmp(output_filename, nulmark)) dec_extension = nulmark;
             assert(ifnIdx < INT_MAX);
-            operationResult = LZ4IO_decompressMultipleFilenames(inFileNames, (int)ifnIdx, dec_extension, prefs);
+            operationResult = LZ4IO_decompressMultipleFilenames(inFileNames, ifnRootLengths, (int)ifnIdx, dec_extension, prefs);
         } else {
             operationResult = DEFAULT_DECOMPRESSOR(input_filename, output_filename, prefs);
         }
@@ -1008,7 +1028,7 @@ int main(int argCount, const char** argv)
             DISPLAYLEVEL(3, "! Generating LZ4 Legacy format (deprecated) ! \n");
             if(multiple_inputs){
                 const char* const leg_extension = !strcmp(output_filename,stdoutmark) ? stdoutmark : LZ4_EXTENSION;
-                operationResult = LZ4IO_compressMultipleFilenames_Legacy(inFileNames, (int)ifnIdx, leg_extension, cLevel, prefs);
+                operationResult = LZ4IO_compressMultipleFilenames_Legacy(inFileNames, ifnRootLengths, (int)ifnIdx, leg_extension, cLevel, prefs);
             } else {
                 operationResult = LZ4IO_compressFilename_Legacy(input_filename, output_filename, cLevel, prefs);
             }
@@ -1016,7 +1036,7 @@ int main(int argCount, const char** argv)
             if (multiple_inputs) {
                 const char* const comp_extension = !strcmp(output_filename,stdoutmark) ? stdoutmark : LZ4_EXTENSION;
                 assert(ifnIdx <= INT_MAX);
-                operationResult = LZ4IO_compressMultipleFilenames(inFileNames, (int)ifnIdx, comp_extension, cLevel, prefs);
+                operationResult = LZ4IO_compressMultipleFilenames(inFileNames, ifnRootLengths, (int)ifnIdx, comp_extension, cLevel, prefs);
             } else {
                 operationResult = DEFAULT_COMPRESSOR(input_filename, output_filename, cLevel, prefs);
     }   }   }
@@ -1025,7 +1045,8 @@ _cleanup:
     if (main_pause) waitEnter();
     free(dynNameSpace);
     free(fileNamesBuf);
+    free(ifnRootLengths);
     LZ4IO_freePreferences(prefs);
     free((void*)inFileNames);
-    return operationResult;
+    return (operationResult || listingError) ? 1 : 0;
 }

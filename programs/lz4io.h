@@ -1,7 +1,7 @@
 /*
   LZ4io.h - LZ4 File/Stream Interface
   Copyright (c) Yann Collet. All rights reserved.
-  GPL v2 License
+  GPL-2.0-or-later License
 
   This program is free software; you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -14,8 +14,7 @@
   GNU General Public License for more details.
 
   You should have received a copy of the GNU General Public License along
-  with this program; if not, write to the Free Software Foundation, Inc.,
-  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+  with this program; if not, see <https://www.gnu.org/licenses/>.
 
   You can contact the author at :
   - LZ4 source repository : https://github.com/lz4/lz4
@@ -26,7 +25,7 @@
   It is not part of LZ4 compression library, it is a user code of the LZ4 library.
   - The license of LZ4 library is BSD.
   - The license of xxHash library is BSD.
-  - The license of this source file is GPLv2.
+  - The license of this source file is GPL-2.0-or-later.
 */
 
 #ifndef LZ4IO_H_237902873
@@ -67,16 +66,18 @@ void LZ4IO_freePreferences(LZ4IO_prefs_t* prefs);
 int LZ4IO_compressFilename(const char* input_filename, const char* output_filename, int compressionlevel, const LZ4IO_prefs_t* prefs);
 int LZ4IO_decompressFilename(const char* input_filename, const char* output_filename, const LZ4IO_prefs_t* prefs);
 
-/* if suffix == stdoutmark, writes to stdout */
-int LZ4IO_compressMultipleFilenames(const char** inFileNamesTable, int ifntSize, const char* suffix, int compressionlevel, const LZ4IO_prefs_t* prefs);
-int LZ4IO_decompressMultipleFilenames(const char** inFileNamesTable, int ifntSize, const char* suffix, const LZ4IO_prefs_t* prefs);
+/* if suffix == stdoutmark, writes to stdout
+ * ifnRootLengths : NULL, or for each file, the length of the name of the directory given with -r it was found in (see UTIL_createFileList()),
+ *                  0 for a file given directly : below this directory, links are not followed */
+int LZ4IO_compressMultipleFilenames(const char** inFileNamesTable, const size_t* ifnRootLengths, int ifntSize, const char* suffix, int compressionlevel, const LZ4IO_prefs_t* prefs);
+int LZ4IO_decompressMultipleFilenames(const char** inFileNamesTable, const size_t* ifnRootLengths, int ifntSize, const char* suffix, const LZ4IO_prefs_t* prefs);
 
 
 /* ************************************************** */
 /* ****************** Parameters ******************** */
 /* ************************************************** */
 
-/* nbWorkers : 0 == automatic : nb of cores ; >= 1 : explicit.
+/* nbWorkers : 0 == automatic : nb of cores, minus 1 + a quarter of them (see LZ4IO_defaultNbWorkers()) ; >= 1 : explicit.
  *  Frame format : within memory budget (see LZ4IO_setMemoryBudget()),
  *  and no more than the nb of jobs of each file (when its size is known).
  *  Capped as within liblz4 (LZ4F_getMaxNbWorkers()), for frame and legacy formats : 1 without its multi-threading support.
@@ -104,6 +105,10 @@ int LZ4IO_setPassThrough(LZ4IO_prefs_t* const prefs, int yes);
    return : overwrite mode (0/1) */
 int LZ4IO_setOverwrite(LZ4IO_prefs_t* const prefs, int yes);
 
+/* Default setting : followLinks = 0 : when writing a file, a source which is a symbolic link is refused ;
+   return : followLinks mode (0/1) */
+int LZ4IO_setFollowLinks(LZ4IO_prefs_t* const prefs, int yes);
+
 /* Default setting : testMode = 0;
    return : testMode (0/1) */
 int LZ4IO_setTestMode(LZ4IO_prefs_t* const prefs, int yes);
@@ -125,6 +130,10 @@ int LZ4IO_setBlockChecksumMode(LZ4IO_prefs_t* const prefs, int xxhash);
 
 /* Default setting : stream checksum enabled */
 int LZ4IO_setStreamChecksumMode(LZ4IO_prefs_t* const prefs, int xxhash);
+
+/* decompression : checksums not verified
+ * Default setting : LZ4F_verifyChecksums */
+void LZ4IO_skipChecksums(LZ4IO_prefs_t* const prefs, LZ4F_skipChecksums_t skip);
 
 /* Default setting : 0 (no notification) */
 int LZ4IO_setNotificationLevel(int level);

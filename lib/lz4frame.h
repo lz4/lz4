@@ -110,6 +110,16 @@ extern "C" {
 #  endif
 #endif
 
+/* LZ4F_NOALLOC_WARNING : precedes functions which allocate memory by themselves.
+ * Without allocator (LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION, see lz4.c), they always fail :
+ * invoking them generates a deprecation warning. Their _advanced() variants employ LZ4F_CustomMem. */
+#if (defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION) || (defined(LZ4_FREESTANDING) && (LZ4_FREESTANDING == 1))) \
+    && !defined(LZ4_USER_MEMORY_FUNCTIONS)
+#  define LZ4F_NOALLOC_WARNING LZ4F_DEPRECATED("always fails without allocator : use the _advanced() variant, with LZ4F_CustomMem")
+#else
+#  define LZ4F_NOALLOC_WARNING
+#endif
+
 
 /*-************************************
  *  Error management
@@ -185,7 +195,7 @@ typedef LZ4F_contentChecksum_t LZ4F_DEPRECATE(contentChecksum_t);
  *  makes it possible to set or read frame parameters.
  *  Structure must be first init to 0, using memset() or LZ4F_INIT_FRAMEINFO,
  *  setting all parameters to default.
- *  It's then possible to update selectively some parameters */
+ *  It's then possible to update selectively some parameters, using valid enum values. */
 typedef struct {
   LZ4F_blockSizeID_t     blockSizeID;         /* max64KB, max256KB, max1MB, max4MB; 0 == default (LZ4F_max64KB) */
   LZ4F_blockMode_t       blockMode;           /* LZ4F_blockLinked, LZ4F_blockIndependent; 0 == default (LZ4F_blockLinked) */
@@ -221,10 +231,11 @@ typedef struct {
  *  0 (default) : single-threaded, unchanged behavior.
  *  >= 1 : input is cut into jobs, compressed by nbWorkers worker threads (capped at 1024, 128 on 32-bit systems),
  *         while the calling thread fills and emits them (it compresses a flushed job itself when no other job is running).
+ *         With a content checksum, one more thread hashes content.
  *  - Output only depends on content, parameters and flush points :
  *    never on nbWorkers value (>= 1), scheduling, input slicing, nor stableSrc.
  *  - With independent blocks, output is identical to nbWorkers == 0.
- *  - Jobs are 1 MB (whole nb of blocks), or a single block when larger.
+ *  - Jobs are 512 KB (whole nb of blocks), or a single block when larger.
  *    With linked blocks, each job restarts with previous 64 KB as dictionary :
  *    output can differ (slightly) from nbWorkers == 0.
  *  - Streaming (LZ4F_compressUpdate()) : output lags behind input,
@@ -288,6 +299,7 @@ LZ4FLIB_API size_t LZ4F_compressFrame(void* dstBuffer, size_t dstCapacity,
 /*! LZ4F_compressFrameBound() :
  *  Returns the maximum possible compressed size with LZ4F_compressFrame() given srcSize and preferences.
  * `preferencesPtr` is optional. It can be replaced by NULL, in which case, the function will assume default preferences.
+ *  When provided, `preferencesPtr` must be initialized and contain valid enum values.
  *  Note : this result is only usable with LZ4F_compressFrame().
  *         It may also be relevant to LZ4F_compressUpdate() _only if_ no flush() operation is ever performed.
  */
@@ -298,6 +310,16 @@ LZ4FLIB_API size_t LZ4F_compressFrameBound(size_t srcSize, const LZ4F_preference
  * @return maximum allowed compression level (currently: 12)
  */
 LZ4FLIB_API int LZ4F_compressionLevel_max(void);   /* v1.8.0+ */
+
+/*! LZ4F_getBlockSize() : stable since v1.12.0 (experimental since v1.9.0)
+ * @return, in scalar format (size_t),
+ *          the maximum block size associated with @blockSizeID :
+ *          64 KB, 256 KB, 1 MB or 4 MB for LZ4F_max64KB to LZ4F_max4MB,
+ *          the library's default block size (currently 64 KB) for LZ4F_default,
+ *          or an error code (can be tested using LZ4F_isError()) if @blockSizeID is invalid.
+ *  Note : the parameter type is LZ4F_blockSizeID_t since v1.9.4 (formerly unsigned).
+ */
+LZ4FLIB_API size_t LZ4F_getBlockSize(LZ4F_blockSizeID_t blockSizeID);
 
 
 /*-***********************************
@@ -351,7 +373,7 @@ LZ4FLIB_API unsigned LZ4F_getVersion(void);
  *  Note1 : LZ4F_freeCompressionContext() is always successful. Its return value can be ignored.
  *  Note2 : LZ4F_freeCompressionContext() works fine with NULL input pointers (do nothing).
 **/
-LZ4FLIB_API LZ4F_errorCode_t LZ4F_createCompressionContext(LZ4F_cctx** cctxPtr, unsigned version);
+LZ4F_NOALLOC_WARNING LZ4FLIB_API LZ4F_errorCode_t LZ4F_createCompressionContext(LZ4F_cctx** cctxPtr, unsigned version);
 LZ4FLIB_API LZ4F_errorCode_t LZ4F_freeCompressionContext(LZ4F_cctx* cctx);
 
 
@@ -400,6 +422,7 @@ LZ4FLIB_API size_t LZ4F_compressBegin(LZ4F_cctx* cctx,
  *  one must check if there is enough remaining capacity before each invocation, using LZ4F_compressBound().
  * @return is always the same for a srcSize and prefsPtr.
  *  prefsPtr is optional : when NULL is provided, preferences will be set to cover worst case scenario.
+ *  When provided, prefsPtr must be initialized and contain valid enum values.
  *  tech details :
  * @return if automatic flushing is not enabled, counts (srcSize / blockSize + 1) blocks, stored uncompressed :
  *  internal buffer might already be filled by up to (blockSize-1) bytes, emitted as a separate partial block
@@ -474,12 +497,22 @@ LZ4FLIB_API size_t LZ4F_compressEnd(LZ4F_cctx* cctx,
 typedef struct LZ4F_dctx_s LZ4F_dctx;   /* incomplete type */
 typedef LZ4F_dctx* LZ4F_decompressionContext_t;   /* compatibility with previous API versions */
 
+/* values of LZ4F_decompressOptions_t.skipChecksums
+ * Note : libraries before v1.12.0 read any non-zero value as LZ4F_skipAllChecksums */
+typedef enum {
+    LZ4F_verifyChecksums = 0,      /* default : verify all checksums present in the frame */
+    LZ4F_skipAllChecksums = 1,     /* skip block checksums and content checksum */
+    LZ4F_skipContentChecksum = 2,  /* v1.12.0+ : skip only the content checksum, still verify block checksums */
+    LZ4F_skipBlockChecksums = 3    /* v1.12.0+ : skip only block checksums, still verify the content checksum */
+} LZ4F_skipChecksums_t;
+
 typedef struct {
-  unsigned stableDst;     /* pledges that last 64KB decompressed data is present right before @dstBuffer pointer.
-                           * This optimization skips internal storage operations.
+  unsigned stableDst;     /* pledges that the last 64 KB of decompressed data remain present and unmodified where they were decoded,
+                           * whether @dstBuffer follows them or not. This optimization skips internal storage operations.
                            * Once set, this pledge must remain valid up to the end of current frame. */
-  unsigned skipChecksums; /* disable checksum calculation and verification, even when one is present in frame, to save CPU time.
-                           * Setting this option to 1 once disables all checksums for the rest of the frame. */
+  unsigned skipChecksums; /* a value of LZ4F_skipChecksums_t : disables calculation and verification of checksums present in frame, to save CPU time.
+                           * Once set, a checksum remains skipped for the rest of the frame : successive values add up.
+                           * Any other value is an error (parameter_invalid). */
   unsigned reserved1;     /* must be set to zero for forward compatibility */
   unsigned reserved0;     /* idem */
 } LZ4F_decompressOptions_t;
@@ -497,7 +530,7 @@ typedef struct {
  *  Result of LZ4F_freeDecompressionContext() indicates current state of decompressionContext when being released.
  *  That is, it should be == 0 if decompression has been completed fully and correctly.
  */
-LZ4FLIB_API LZ4F_errorCode_t LZ4F_createDecompressionContext(LZ4F_dctx** dctxPtr, unsigned version);
+LZ4F_NOALLOC_WARNING LZ4FLIB_API LZ4F_errorCode_t LZ4F_createDecompressionContext(LZ4F_dctx** dctxPtr, unsigned version);
 LZ4FLIB_API LZ4F_errorCode_t LZ4F_freeDecompressionContext(LZ4F_dctx* dctx);
 
 
@@ -553,12 +586,19 @@ LZ4FLIB_API size_t LZ4F_headerSize(const void* src, size_t srcSize);
  *     and not yet read enough information to decode the header,
  *     LZ4F_getFrameInfo() will fail.
  *
+ *  3) After a frame has ended, with no input (*srcSizePtr == 0) (v1.12.0+) :
+ *     it provides the parameters of the frame that just ended, and returns 0.
+ *     This lasts until LZ4F_decompress() starts reading the next frame,
+ *     or until LZ4F_resetDecompressionContext().
+ *     With input, it decodes the header of the next frame, as in 1).
+ *
  *  The number of bytes consumed from srcBuffer will be updated in *srcSizePtr (necessarily <= original value).
  *  LZ4F_getFrameInfo() only consumes bytes when decoding has not yet started,
  *  and when decoding the header has been successful.
  *  Decompression must then resume from (srcBuffer + *srcSizePtr).
  *
  * @return : a hint about how many srcSize bytes LZ4F_decompress() expects for next call,
+ *           0 after the end of a frame (situation 3),
  *           or an error code which can be tested using LZ4F_isError().
  *  note 1 : in case of error, dctx is not modified. Decoding operation can resume from beginning safely.
  *  note 2 : frame parameters are *copied into* an already allocated LZ4F_frameInfo_t structure.
@@ -705,7 +745,7 @@ typedef struct LZ4F_CDict_s LZ4F_CDict;
  *  LZ4_createCDict() will create a digested dictionary, ready to start future compression operations without startup delay.
  *  LZ4_CDict can be created once and shared by multiple threads concurrently, since its usage is read-only.
  * @dictBuffer can be released after LZ4_CDict creation, since its content is copied within CDict. */
-LZ4FLIB_API LZ4F_CDict* LZ4F_createCDict(const void* dictBuffer, size_t dictSize);
+LZ4F_NOALLOC_WARNING LZ4FLIB_API LZ4F_CDict* LZ4F_createCDict(const void* dictBuffer, size_t dictSize);
 LZ4FLIB_API void        LZ4F_freeCDict(LZ4F_CDict* CDict);
 
 /*! LZ4_compressFrame_usingCDict() : stable since v1.10
@@ -801,29 +841,34 @@ extern "C" {
         ITEM(ERROR_parameter_null) \
         ITEM(ERROR_io_write) \
         ITEM(ERROR_io_read) \
+        ITEM(ERROR_decompressionState_needsReset) \
         ITEM(ERROR_maxCode)
 
 #define LZ4F_GENERATE_ENUM(ENUM) LZ4F_##ENUM,
 
 /* enum list is exposed, to handle specific errors */
 typedef enum { LZ4F_LIST_ERRORS(LZ4F_GENERATE_ENUM)
-              _LZ4F_dummy_error_enum_for_c89_never_used } LZ4F_errorCodes;
+              _LZ4F_dummy_error_enum_for_c89_never_used } LZ4F_ErrorEnum;   /* v1.12.0+ */
 
-/* former name, kept for compatibility */
+/* former names, kept for compatibility */
+typedef LZ4F_ErrorEnum LZ4F_errorCodes;   /* < v1.12.0, prefer LZ4F_ErrorEnum */
 #define LZ4F_ERROR_dstMaxSize_tooSmall LZ4F_ERROR_dstCapacity_tooSmall
 
-LZ4FLIB_STATIC_API LZ4F_errorCodes LZ4F_getErrorCode(size_t functionResult);
+/*! LZ4F_getErrorCode() :
+ *  Extract the LZ4F_ErrorEnum value from a function result.
+ * @return : LZ4F_OK_NoError if @functionResult is not an error,
+ *           otherwise the corresponding LZ4F_ErrorEnum value. */
+LZ4FLIB_STATIC_API LZ4F_ErrorEnum LZ4F_getErrorCode(size_t functionResult);
+
+/*! LZ4F_encodeError() : v1.12.0+
+ *  Encode an LZ4F_ErrorEnum value into an LZ4F_errorCode_t return value.
+ * @return : 0 for LZ4F_OK_NoError, otherwise an error code testable with LZ4F_isError().
+ *           Out-of-range values (>= LZ4F_ERROR_maxCode or negative) map to LZ4F_ERROR_GENERIC. */
+LZ4FLIB_STATIC_API LZ4F_errorCode_t LZ4F_encodeError(LZ4F_ErrorEnum code);
 
 /**********************************
  *  Advanced compression operations
  *********************************/
-
-/*! LZ4F_getBlockSize() :
- * @return, in scalar format (size_t),
- *          the maximum block size associated with @blockSizeID,
- *          or an error code (can be tested using LZ4F_isError()) if @blockSizeID is invalid.
-**/
-LZ4FLIB_STATIC_API size_t LZ4F_getBlockSize(LZ4F_blockSizeID_t blockSizeID);
 
 /*! LZ4F_getMaxNbWorkers() : v1.11.0+ (experimental, see LZ4F_preferences_t.nbWorkers)
  * @return : the maximum nb of worker threads a compression context can employ :
@@ -831,6 +876,15 @@ LZ4FLIB_STATIC_API size_t LZ4F_getBlockSize(LZ4F_blockSizeID_t blockSizeID);
  *           otherwise the cap applied to LZ4F_preferences_t.nbWorkers (1024, or 128 on 32-bit systems).
 **/
 LZ4FLIB_STATIC_API unsigned LZ4F_getMaxNbWorkers(void);
+
+/*! LZ4F_MT_JOBSIZE : v1.12.0+ (experimental, see LZ4F_preferences_t.nbWorkers)
+ *  Multi-threaded compression cuts input into jobs of a whole nb of blocks, up to LZ4F_MT_JOBSIZE,
+ *  or a single block when larger. With linked blocks, job boundaries are part of the output.
+ *  Defining another value when compiling the library is meant for tests only : it changes output of linked blocks.
+**/
+#ifndef LZ4F_MT_JOBSIZE
+#  define LZ4F_MT_JOBSIZE (512 << 10)
+#endif
 
 /*! LZ4F_uncompressedUpdate() : deprecated (v1.11.0)
  *  Same as LZ4F_compressUpdate() with LZ4F_compressOptions_t.uncompressed == 1 : prefer this option.
@@ -871,6 +925,16 @@ LZ4F_resumeFrame(LZ4F_dctx* dctx, const LZ4F_frameInfo_t* frameInfo,
                  unsigned long long decodedPos,
                  const void* dict, size_t dictSize);
 
+/*! LZ4F_setProgressiveDecoding() : v1.12.0+ (experimental)
+ *  @enable != 0 : LZ4F_decompress() outputs the first block of each frame as it arrives,
+ *  instead of once received entirely : lower latency when input arrives slowly by segments (pipe, network).
+ *  Next blocks, and blocks with a checksum (verified before output), are output once received entirely.
+ *  Cost : about 5% more instructions to decode the first block, when it arrives by segments ;
+ *         128 KB more memory with independent blocks.
+ *  Default : disabled. The setting remains for next frames ; it takes effect at the start of a frame.
+ */
+LZ4FLIB_STATIC_API void LZ4F_setProgressiveDecoding(LZ4F_dctx* dctx, unsigned enable);
+
 /**********************************
  *  Custom memory allocation
  *********************************/
@@ -879,6 +943,8 @@ LZ4F_resumeFrame(LZ4F_dctx* dctx, const LZ4F_frameInfo_t* frameInfo,
  *  These prototypes make it possible to pass custom allocation/free functions.
  *  LZ4F_customMem is provided at state creation time, using LZ4F_create*_advanced() listed below.
  *  All allocation/free operations will be completed using these custom variants instead of regular <stdlib.h> ones.
+ *  customAlloc and customFree must be both defined (customCalloc is optional), or none (default allocator) :
+ *  other combinations are rejected (v1.12.0+), LZ4F_create*_advanced() then return NULL.
  */
 typedef void* (*LZ4F_AllocFunction) (void* opaqueState, size_t size);
 typedef void* (*LZ4F_CallocFunction) (void* opaqueState, size_t size);

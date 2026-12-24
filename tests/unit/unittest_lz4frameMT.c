@@ -2,7 +2,7 @@
     unittest_lz4frameMT - unit tests of lz4frame multi-threaded compression
     Copyright (C) Yann Collet 2026
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 homepage : http://www.lz4.org
@@ -63,7 +62,7 @@ TEST(getMaxNbWorkers)
 TEST(compressBound_jobs)
 {
     static const unsigned nbWorkersList[] = { 1, 8 };
-    size_t const jobSize = 1 MB;   /* 64 KB blocks */
+    size_t const jobSize = LZ4F_MT_JOBSIZE;   /* 64 KB blocks */
     size_t wi;
     for (wi = 0; wi < ARRAY_SIZE(nbWorkersList); wi++) {
         LZ4F_preferences_t p = LZ4F_INIT_PREFERENCES;
@@ -90,7 +89,7 @@ TEST(autoFlush_emitsAllInput)
 {
     static const unsigned nbWorkersList[] = { 0, 2 };
     size_t const srcSize = 3 MB + 77;
-    size_t const sliceSize = 300 KB + 5;   /* jobs (1 MB) are not completed by a single invocation */
+    size_t const sliceSize = 300 KB + 5;   /* jobs (512 KB) are not completed by a single invocation */
     const char* const src = (const char*)UT_sample(srcSize);
     char* const decoded = (char*)UT_malloc(srcSize);
     size_t const dstCapacity = 2 * LZ4F_compressFrameBound(srcSize, NULL);
@@ -697,7 +696,7 @@ TEST(flush_partial)
 TEST(compressUpdate_deferredEmission)
 {
     static const unsigned nbWorkersList[] = { 1, 3 };
-    size_t const jobSize = 1 MB;   /* a single job (64 KB blocks), submitted once full */
+    size_t const jobSize = LZ4F_MT_JOBSIZE;   /* a single job (64 KB blocks), submitted once full */
     size_t const smallCapacity = 1 KB;
     size_t const dstCapacity = 2 * LZ4F_compressFrameBound(jobSize, NULL);
     const char* const src = (const char*)UT_sample(jobSize);

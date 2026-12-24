@@ -20,12 +20,12 @@ set -x
 datagen -g300KB > $FPREFIX-src
 datagen -g100KB -P0 > $FPREFIX-noise
 datagen -g5M > $FPREFIX-big
-C=$FPREFIX-c.lz4;  lz4 -q -B4 -BD --content-size $FPREFIX-src $C   # linked 64 KB blocks, content size
-X=$FPREFIX-x.lz4;  lz4 -q -B4 -BX --no-frame-crc $FPREFIX-src $X   # block checksums, no content checksum
-F=$FPREFIX-f.lz4;  lz4 -q -B5 $FPREFIX-src $F                      # 256 KB blocks
-N=$FPREFIX-n.lz4;  lz4 -q -B4 $FPREFIX-noise $N                    # incompressible : 64 KB stored block
-B=$FPREFIX-b.lz4;  lz4 -q --content-size $FPREFIX-big $B           # 4 MB blocks
-L=$FPREFIX-l.lz4;  lz4 -q -l $FPREFIX-src $L                       # legacy frame
+C=$FPREFIX-c.lz4;  lz4 -q -B4 -BD --content-size $FPREFIX-src $C       # linked 64 KB blocks, content size
+X=$FPREFIX-x.lz4;  lz4 -q -B4 -BI -BX --no-frame-crc $FPREFIX-src $X   # block checksums, no content checksum
+F=$FPREFIX-f.lz4;  lz4 -q -B5 -BI $FPREFIX-src $F                      # 256 KB blocks
+N=$FPREFIX-n.lz4;  lz4 -q -B4 -BI $FPREFIX-noise $N                    # incompressible : 64 KB stored block
+B=$FPREFIX-b.lz4;  lz4 -q -B7 -BI --content-size $FPREFIX-big $B       # 4 MB blocks
+L=$FPREFIX-l.lz4;  lz4 -q -l $FPREFIX-src $L                           # legacy frame
 S=$FPREFIX-s.lz4;  printf '\137\052\115\030\004\000\000\000skip' > $S   # skippable frame (magic 0x184D2A5F)
 ERR=$FPREFIX-err
 
@@ -93,6 +93,12 @@ lists "$T
 1 LZ4Frame B4I $(human $(size $FPREFIX-1024.lz4)) 1.00K $(ratio $(size $FPREFIX-1024.lz4) 1024) $FPREFIX-1024.lz4" \
     $FPREFIX-1023.lz4 $FPREFIX-1024.lz4
 
+# contentSize sum overflow (two frames each declaring 2^63 bytes, wrapping to 0) : reports - instead of wrapping
+F2P63='\004\042\115\030\150\100\000\000\000\000\000\000\000\200\073\000\000\000\000'
+printf "$F2P63$F2P63" > $FPREFIX-ovf.lz4
+lists "$T
+2 LZ4Frame B4I 38.00 - - $FPREFIX-ovf.lz4" $FPREFIX-ovf.lz4
+
 # -v : each file, its frames, and an empty line
 H="Frame Type Block Checksum Compressed Uncompressed Ratio"
 lists "$FPREFIX-all.lz4(1/2)
@@ -146,3 +152,10 @@ test "$(grep -c undecodable $ERR)" = 0
 fails "lz4 -v --list $FPREFIX-bad.lz4" "undecodable data at position [0-9]* *$"
 { cat $C; printf 'ga'; } > $FPREFIX-bad.lz4
 fails "lz4 --list $FPREFIX-bad.lz4" "Magic Number unreadable"
+
+# Buffered list output errors must not be reported as success.
+# Restrict this device-specific assertion to Linux, where it is verified.
+if [ "$(uname)" = Linux ] && [ -c /dev/full ]; then
+    fails "lz4 --list $FPREFIX-f.lz4 > /dev/full" "Write error"
+    fails "lz4 -v --list $FPREFIX-f.lz4 > /dev/full" "Write error"
+fi

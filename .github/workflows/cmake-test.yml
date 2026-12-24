@@ -3,7 +3,7 @@ name: CMake Build Tests
 
 on:
   push:
-    branches: ['dev', 'release', '*cmake*']
+    branches: ['dev', 'release', '*cmake*', 'ci/**']
   pull_request:
     branches: ['dev', 'release']
 
@@ -32,6 +32,9 @@ jobs:
           - os: windows-latest
             build_type: Release
             generator: '-A x64'  # no -G: CMake selects the newest Visual Studio installed
+          - os: windows-11-arm
+            build_type: Release
+            generator: '-A ARM64'
           - os: macos-latest
             build_type: Release
             generator: ""
@@ -39,15 +42,6 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-    - name: Set up MSVC (Windows)
-      if: runner.os == 'Windows'
-      uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
-
-    - name: Set up CMake
-      uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2.2.0
-      with:
-        cmake-version: latest
 
     - name: Configure and Build
       shell: bash
@@ -81,10 +75,11 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Set up CMake
+    - name: Set up CMake 3.10
+      if: matrix.test_type == 'cmake_versions'
       uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2.2.0
       with:
-        cmake-version: ${{ matrix.test_type == 'cmake_versions' && '3.10.0' || 'latest' }}
+        cmake-version: '3.10.0'
 
     - name: CMake Version Compatibility Test
       if: matrix.test_type == 'cmake_versions'
@@ -97,7 +92,7 @@ jobs:
       if: matrix.test_type == 'static_lib'
       run: |
         # Build and install static library
-        CFLAGS="-Werror -O1" cmake -S build/cmake -B build -DBUILD_STATIC_LIBS=ON -DCMAKE_INSTALL_PREFIX=$PWD/install
+        CFLAGS="-Werror -O1" cmake -S build/cmake -B build -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DCMAKE_INSTALL_PREFIX=$PWD/install
         cmake --build build --target install
         
         # Test find_package with static library

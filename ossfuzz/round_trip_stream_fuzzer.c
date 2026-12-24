@@ -287,16 +287,15 @@ round_trip_t roundTrips[] = {
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     uint32_t seed = FUZZ_seed(&data, &size);
-    state_t state = state_create((char const*)data, size, seed);
     const int n = sizeof(roundTrips) / sizeof(round_trip_t);
-    int i;
+    int const i = (int)FUZZ_rand32(&seed, 0, n - 1);
+    state_t state = state_create((char const*)data, size, seed);
 
-    for (i = 0; i < n; ++i) {
-        DEBUGLOG(2, "Round trip %d", i);
-        state_reset(&state, seed);
-        roundTrips[i](&state);
-        state_checkRoundTrip(&state);
-    }
+    /* Run one round-trip mode per input to avoid chaining 4 HC optimal passes on large inputs. */
+    DEBUGLOG(2, "Round trip %d", i);
+    state_reset(&state, seed);
+    roundTrips[i](&state);
+    state_checkRoundTrip(&state);
 
     state_free(state);
 

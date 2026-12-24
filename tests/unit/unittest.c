@@ -2,7 +2,7 @@
     unittest - minimal unit test framework, in the spirit of googletest
     Copyright (C) Yann Collet 2026
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,19 +15,23 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 homepage : http://www.lz4.org
     - LZ4 source repository : https://github.com/lz4/lz4
 */
 
+#ifndef _GNU_SOURCE
+#  define _GNU_SOURCE 1   /* optional platform-specific memory allocation */
+#endif
+
 #include "unittest.h"
 #include "datagen.h"  /* RDG_genBuffer */
 #include "xxhash.h"   /* XXH32 */
 #include <setjmp.h>   /* setjmp, longjmp */
 #include <stdarg.h>   /* va_list */
+#include <stdint.h>   /* uintptr_t */
 #include <stdio.h>    /* printf, snprintf */
 #include <stdlib.h>   /* malloc, free, strtoul */
 #include <string.h>   /* strcmp, strncmp, strstr, strcspn, memcmp */
@@ -69,23 +73,30 @@ static void UT_fullName(char* dst, size_t dstSize, const UT_test* test)
 *  Context of the current test
 **************************************/
 #define UT_RESOURCES_MAX 64
-static struct { void (*release)(void*); void* ptr; } g_resources[UT_RESOURCES_MAX];
+static struct { void (*release)(void*); void* context; void* ptr; } g_resources[UT_RESOURCES_MAX];
 static size_t g_nbResources = 0;
 static unsigned g_seed = 1;
 static const char* g_testName = "";   /* current test, for failure messages */
 static unsigned g_randState;
 static jmp_buf g_testEnd;
 
-void* UT_defer(void (*release)(void*), void* ptr)
+/* A resource may need cleanup information separate from its public pointer. */
+static void* UT_deferContext(void (*release)(void*), void* context, void* ptr)
 {
     if (g_nbResources == UT_RESOURCES_MAX) {
-        release(ptr);
+        release(context);
         UT_fail(__FILE__, __LINE__, "too many resources in a single test (max %i)", UT_RESOURCES_MAX);
     }
     g_resources[g_nbResources].release = release;
+    g_resources[g_nbResources].context = context;
     g_resources[g_nbResources].ptr = ptr;
     g_nbResources++;
     return ptr;
+}
+
+void* UT_defer(void (*release)(void*), void* ptr)
+{
+    return UT_deferContext(release, ptr, ptr);
 }
 
 void UT_release(void* ptr)
@@ -93,7 +104,7 @@ void UT_release(void* ptr)
     size_t n = g_nbResources;
     while (n > 0 && g_resources[n-1].ptr != ptr) n--;
     if (n == 0) UT_fail(__FILE__, __LINE__, "UT_release() : unknown resource");
-    g_resources[n-1].release(ptr);
+    g_resources[n-1].release(g_resources[n-1].context);
     for ( ; n < g_nbResources; n++) g_resources[n-1] = g_resources[n];
     g_nbResources--;
 }
@@ -103,6 +114,82 @@ void* UT_malloc(size_t size)
     void* const ptr = UT_defer(free, malloc(size ? size : 1));
     if (ptr == NULL) UT_fail(__FILE__, __LINE__, "UT_malloc(%lu) : allocation failed", (unsigned long)size);
     return ptr;
+}
+
+
+/*-************************************
+*  Optional platform-specific allocations
+**************************************/
+#if defined(__linux__)
+#  include <sys/mman.h>   /* mmap, mprotect, munmap */
+#  include <unistd.h>     /* sysconf, _SC_PAGESIZE */
+#  ifndef MAP_FIXED_NOREPLACE
+#    define MAP_FIXED_NOREPLACE 0x100000   /* Linux 4.17+ ; older kernels may ignore it */
+#  endif
+
+typedef struct {
+    void* address;
+    size_t size;
+} UT_mapping;
+
+static void UT_unmap(void* context)
+{
+    UT_mapping* const mapping = (UT_mapping*)context;
+    (void)munmap(mapping->address, mapping->size);
+    free(mapping);
+}
+
+/* Separate from the word-size check so the allocator can also be exercised
+ * by a 64-bit test program. Never replace an existing mapping. */
+static void* UT_allocHigh32(size_t size)
+{
+    uintptr_t const addressLimit = (uintptr_t)0xFFFFFFFFU;
+    long const pageResult = sysconf(_SC_PAGESIZE);
+    size_t pageSize, roundedSize, mappingSize;
+    uintptr_t end, lastEnd;
+    if (pageResult <= 0 || (unsigned long)pageResult > 64 KB || size == 0) return NULL;
+    pageSize = (size_t)pageResult;
+    if (size > (size_t)addressLimit - 2 * pageSize) return NULL;
+    roundedSize = (size + pageSize - 1) / pageSize * pageSize;
+    mappingSize = roundedSize + pageSize;
+    end = (addressLimit - (32 KB - 1)) / pageSize * pageSize;
+    lastEnd = (addressLimit - pageSize) / pageSize * pageSize;
+    for ( ; end <= lastEnd; end += pageSize) {
+        uintptr_t address;
+        void* p;
+        UT_mapping* mapping;
+        if (roundedSize >= end) continue;
+        address = end - roundedSize;
+        p = mmap((void*)address, mappingSize, PROT_NONE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p == MAP_FAILED) continue;
+        if ((uintptr_t)p != address || mprotect(p, roundedSize, PROT_READ | PROT_WRITE) != 0) {
+            (void)munmap(p, mappingSize);
+            continue;
+        }
+        mapping = (UT_mapping*)malloc(sizeof(*mapping));
+        if (mapping == NULL) {
+            (void)munmap(p, mappingSize);
+            return NULL;
+        }
+        mapping->address = p;
+        mapping->size = mappingSize;
+        return UT_deferContext(UT_unmap, mapping, (char*)p + roundedSize - size);
+    }
+    return NULL;
+}
+#else
+static void* UT_allocHigh32(size_t size)
+{
+    (void)size;
+    return NULL;
+}
+#endif
+
+void* UT_allocNearAddressSpaceEnd(size_t size)
+{
+    if (sizeof(void*) != 4) return NULL;
+    return UT_allocHigh32(size);
 }
 
 unsigned UT_rand(void)
@@ -155,6 +242,17 @@ void* UT_fixedNoise(size_t size)
     for (n = 0; n < size; n++) {
         state = state * 1103515245u + 12345u;
         buffer[n] = (unsigned char)(state >> 16);
+    }
+    return buffer;
+}
+
+void* UT_noMatch(size_t size)
+{
+    unsigned char* const buffer = (unsigned char*)UT_malloc(size);
+    size_t n;
+    for (n = 0; n < size; n++) {   /* 4-byte words counting up, each byte tagged with its position in the word */
+        unsigned const pos = (unsigned)(n % 4);
+        buffer[n] = (unsigned char)((pos << 6) | ((n / 4 >> (6 * pos)) & 0x3F));
     }
     return buffer;
 }
@@ -223,7 +321,7 @@ static int UT_run(const char* name, void (*fn)(void))
     failed = UT_invoke(fn);
     while (g_nbResources) {
         g_nbResources--;
-        g_resources[g_nbResources].release(g_resources[g_nbResources].ptr);
+        g_resources[g_nbResources].release(g_resources[g_nbResources].context);
     }
     printf("[ %s ] %s (%lu ms) \n", failed ? " FAILED " : "      OK", name, UT_elapsedMs(start));
     return failed;

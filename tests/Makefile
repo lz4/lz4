@@ -2,7 +2,7 @@
 # LZ4 programs - Makefile
 # Copyright (C) Yann Collet 2011-2020
 #
-# GPL v2 License
+# GPL-2.0-or-later License
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License along
-# with this program; if not, write to the Free Software Foundation, Inc.,
-# 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+# with this program; if not, see <https://www.gnu.org/licenses/>.
 #
 # You can contact the author at :
 #  - LZ4 homepage : http://www.lz4.org
@@ -203,10 +202,7 @@ PATH:=../programs:$(shell pwd):$(PATH)
 list:
 	$(GREP) '^[^#[:space:]].*:' Makefile | sed 's/:.*//' | sort | uniq
 
-ifneq ($(TARGETSEARCH),NO)
-ALL_TARGETS := $(shell make list TARGETSEARCH=NO)
-endif
-TEST_TARGETS := $(filter test%,$(ALL_TARGETS))
+TEST_TARGETS := $(sort $(filter test%,$(shell sed -n 's/^\(test[^:]*\):.*/\1/p' Makefile)))
 .PHONY: $(TEST_TARGETS) # all targets starting by `test` are now .PHONY
 
 test_targets:
@@ -382,6 +378,7 @@ endif
 
 test-fullbench: fullbench
 	./fullbench --no-prompt $(NB_LOOPS) $(TEST_FILES)
+	./fullbench --no-prompt -i1 -n1 $(TEST_FILES)   # fixed effort : one pass per function
 
 test-fullbench32: MCM_CFLAGS += -m32
 test-fullbench32: test-fullbench
@@ -472,19 +469,91 @@ ifeq ($(FREESTANDING_TARGET), yes)
   FREESTANDING_CFLAGS := -ffreestanding -nostdlib
 endif
 
-CLEAN += freestanding
+CLEAN += freestanding freestanding-usermem
 freestanding: compat/freestanding.c
 	$(CC) $(FREESTANDING_CFLAGS) $^ -o $@$(EXT)
 
-test-freestanding: freestanding
+# with an allocator from the environment
+freestanding-usermem: compat/freestanding.c
+	$(CC) $(FREESTANDING_CFLAGS) -DLZ4_USER_MEMORY_FUNCTIONS $^ -o $@$(EXT)
+
+test-freestanding: freestanding freestanding-usermem
 	@echo "\n ---- test freestanding ----"
 ifeq ($(FREESTANDING_CFLAGS),)
 	@echo "\n (skip)"
 else
 	./freestanding$(EXT)
+	./freestanding-usermem$(EXT)
 	-strace ./freestanding$(EXT)
 	-ltrace ./freestanding$(EXT)
 endif
+
+# LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION : the library never allocates by itself,
+# and invoking a function which would allocate warns, unless LZ4_USER_MEMORY_FUNCTIONS provides an allocator
+NOALLOC_FLAGS := $(WFLAGS) -Werror -DLZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION
+NOALLOC_SRCS  := $(LIBDIR)/lz4.c $(LIBDIR)/lz4hc.c $(LIBDIR)/lz4frame.c $(LIBDIR)/lz4file.c
+.PHONY: test-disable-memory-allocation
+test-disable-memory-allocation:
+	@echo "\n ---- test LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION ----"
+	@for f in $(NOALLOC_SRCS); do \
+	   $(CC) -O2 $(NOALLOC_FLAGS) -c $$f -o tmp-noalloc.o || exit 1; \
+	   if nm -u tmp-noalloc.o | awk '{print $$NF}' | grep -xE '_?(malloc|calloc|realloc|free)'; then \
+	     echo "$$f allocates"; exit 1; fi; \
+	 done
+	$(RM) tmp-noalloc.o
+	$(CC) -fsyntax-only $(NOALLOC_FLAGS) -I$(LIBDIR) -DLZ4F_HEAPMODE=1 $(LIBDIR)/lz4frame.c
+	$(CC) -fsyntax-only $(NOALLOC_FLAGS) -I$(LIBDIR) -DCALL=0 compat/noalloc_warning.c
+	@for n in 1 2 3 4 5 6 7 8; do \
+	   if $(CC) -fsyntax-only $(NOALLOC_FLAGS) -I$(LIBDIR) -DCALL=$$n compat/noalloc_warning.c 2> $(VOID); then \
+	     echo "invocation $$n of compat/noalloc_warning.c : no warning"; exit 1; fi; \
+	   $(CC) -fsyntax-only $(NOALLOC_FLAGS) -I$(LIBDIR) -DLZ4_USER_MEMORY_FUNCTIONS -DCALL=$$n compat/noalloc_warning.c || exit 1; \
+	 done
+
+# LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST : the library neither defines nor invokes LZ4_decompress_fast*(),
+# and a program invoking one doesn't compile (while it does without the macro)
+NODECFAST_FLAGS := $(WFLAGS) -Werror -DLZ4_DISABLE_DEPRECATE_WARNINGS -I$(LIBDIR)
+.PHONY: test-disable-decompress-fast
+test-disable-decompress-fast:
+	@echo "\n ---- test LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST ----"
+	@for f in lz4.c lz4hc.c lz4frame.c lz4file.c; do \
+	   $(CC) -O2 $(NODECFAST_FLAGS) -DLZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST -c $(LIBDIR)/$$f -o tmp-nodecfast.o || exit 1; \
+	   if nm tmp-nodecfast.o | awk '{print $$NF}' | grep -xE '_?LZ4_(decompress_fast.*|uncompress)'; then \
+	     echo "$$f still has these functions"; exit 1; fi; \
+	 done
+	$(RM) tmp-nodecfast.o
+	@for call in "LZ4_decompress_fast(s,d,1)" "LZ4_decompress_fast_continue(0,s,d,1)" "LZ4_decompress_fast_usingDict(s,d,1,s,0)"; do \
+	   prog="int f(const char* s, char* d); int f(const char* s, char* d) { return $$call; }"; \
+	   echo "$$prog" | $(CC) -fsyntax-only $(NODECFAST_FLAGS) -include lz4.h -x c - || exit 1; \
+	   if echo "$$prog" | $(CC) -fsyntax-only $(NODECFAST_FLAGS) -DLZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST -include lz4.h -x c - 2> $(VOID); then \
+	     echo "$$call : compiles"; exit 1; fi; \
+	 done
+
+#-----------------------------------------------------------------------------
+# lz4frame decoder in freestanding mode (see compat/freestanding_frame.c) :
+# its own flags, not CFLAGS, so that sanitizers or stack protection add no symbol to check
+#-----------------------------------------------------------------------------
+FREESTANDING_FRAME_CFLAGS := -ffreestanding -nostdinc -isystem compat/freestanding_include -DXXH_NAMESPACE=LZ4_ -DDECODER \
+                             -O2 -fno-stack-protector $(WFLAGS) -Wmissing-prototypes -Wframe-larger-than=1024 -Werror
+# undefined symbols of the decoder : memcpy(), memmove() and memset(), which compilers may invoke anyway, XXH32,
+# and _GLOBAL_OFFSET_TABLE_, from the linker, for position independent code (default of some distributions)
+FREESTANDING_FRAME_SYMBOLS := memcpy|memmove|memset|LZ4_XXH32(_reset|_update|_digest)?
+
+CLEAN += freestanding_frame freestanding_frame_decoder.o
+freestanding_frame_decoder.o: compat/freestanding_frame.c $(wildcard compat/freestanding_include/*.h) \
+                              $(LIBDIR)/lz4.c $(LIBDIR)/lz4hc.c $(LIBDIR)/lz4frame.c
+	$(CC) $(FREESTANDING_FRAME_CFLAGS) -c $< -o $@
+
+freestanding_frame: compat/freestanding_frame.c freestanding_frame_decoder.o \
+                    $(LIBDIR)/lz4.c $(LIBDIR)/lz4hc.c $(LIBDIR)/lz4frame.c $(LIBDIR)/xxhash.c
+	$(CC) $(ALLFLAGS) $^ -o $@$(EXT)
+
+.PHONY: test-freestanding-frame
+test-freestanding-frame: freestanding_frame
+	@echo "\n ---- test lz4frame decoder in a freestanding build ----"
+	@unexpected=$$(nm -u freestanding_frame_decoder.o | awk '{print $$NF}' \
+	               | grep -vxE '_?($(FREESTANDING_FRAME_SYMBOLS)|_GLOBAL_OFFSET_TABLE_)'); \
+	 if [ -n "$$unexpected" ]; then echo "unexpected undefined symbols :" $$unexpected; exit 1; fi
+	./freestanding_frame$(EXT)
 
 
 endif

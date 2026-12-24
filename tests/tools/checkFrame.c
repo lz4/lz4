@@ -2,7 +2,7 @@
     checkFrame - verify frame headers
     Copyright (C) Yann Collet 2014-2020
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 homepage : http://www.lz4.org
@@ -166,8 +165,8 @@ int frameCheck(cRess_t ress, FILE* const srcFile, unsigned bsid, size_t blockSiz
                     EXM_THROW(23, "Block size ID %u != expected %u",
                                 frameInfo.blockSizeID, bsid);
                 pos += remaining;
-                /* nextToLoad should be block header size */
-                remaining = nextToLoad;
+                /* nextToLoad is only a hint : provide what was actually read */
+                remaining = MIN(nextToLoad, readSize - pos);
                 decodedBytes = ress.dstBufferSize;
                 nextToLoad = LZ4F_decompress(ress.ctx, ress.dstBuffer, &decodedBytes, (char*)(ress.srcBuffer)+pos, &remaining, NULL);
                 if (LZ4F_isError(nextToLoad)) EXM_THROW(24, "Decompression error : %s", LZ4F_getErrorName(nextToLoad));

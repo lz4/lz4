@@ -2,7 +2,7 @@
     frameTest - test tool for lz4frame
     Copyright (C) Yann Collet 2014-2020
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 homepage : http://www.lz4.org
@@ -187,13 +186,11 @@ static void locateBuffDiff(const void* buff1, const void* buff2, size_t size, o_
 #undef CHECK
 #define CHECK(cond, ...) { if (cond) { EXIT_MSG(__VA_ARGS__); } }
 
-static LZ4F_errorCode_t LZ4F_returnErrorCode(LZ4F_errorCodes code)
-{
-    return (LZ4F_errorCode_t)-(ptrdiff_t)code;
-}
+#define RETURN_ERROR(e) return LZ4F_encodeError(LZ4F_ERROR_ ## e)
 
-#define RETURN_ERROR(e) return LZ4F_returnErrorCode(LZ4F_ERROR_ ## e)
 
+static const LZ4F_skipChecksums_t k_skipChecksums[4] = { LZ4F_verifyChecksums, LZ4F_skipAllChecksums,
+                                                        LZ4F_skipContentChecksum, LZ4F_skipBlockChecksums };
 
 /* @o_scenario: output behavior: contiguous, non-contiguous, or overwrite
  * @crcOrig: xxh64 of original data using extCrcSeed
@@ -222,7 +219,7 @@ size_t test_lz4f_decompression_wBuffers(
     size_t moreToFlush = 0;
     XXH64_state_t xxh64;
     XXH64_reset(&xxh64, extCrcSeed);
-    o_scenario = o_contiguous;
+    LZ4F_setProgressiveDecoding(dCtx, (unsigned)RAND_BITS(1));
     assert(ip < iend);
     while (ip < iend) {
         unsigned const nbBitsI = (FUZ_rand(randState) % (maxBits-1)) + 1;
@@ -239,7 +236,7 @@ size_t test_lz4f_decompression_wBuffers(
         memset(&dOptions, 0, sizeof(dOptions));
         dOptions.stableDst = RAND_BITS(1);
         if (o_scenario == o_overwrite) dOptions.stableDst = 0;  /* overwrite mode */
-        dOptions.skipChecksums = RAND_BITS(1);
+        dOptions.skipChecksums = k_skipChecksums[RAND_BITS(2)];
         if (sentinelTest) op[oSizeMax] = mark;
 
         DISPLAYLEVEL(7, "dstCapacity=%u,  presentedInput=%u \n", (unsigned)oSize, (unsigned)iSize);

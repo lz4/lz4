@@ -2,7 +2,7 @@
     bench.c - Demo program to benchmark open-source compression algorithms
     Copyright (c) Yann Collet. All rights reserved.
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 homepage : http://www.lz4.org
@@ -131,7 +130,7 @@ static size_t g_customBlockSize = 0;
 int g_additionalParam = 0;
 int g_benchSeparately = 0;
 int g_decodeOnly = 0;
-unsigned g_skipChecksums = 0;
+LZ4F_skipChecksums_t g_skipChecksums = LZ4F_verifyChecksums;
 
 void BMK_setNotificationLevel(unsigned level) { g_displayLevel=level; }
 
@@ -154,7 +153,7 @@ void BMK_setBenchSeparately(int separate) { g_benchSeparately = (separate!=0); }
 
 void BMK_setDecodeOnlyMode(int set) { g_decodeOnly = (set!=0); }
 
-void BMK_skipChecksums(int skip) { g_skipChecksums = (skip!=0); }
+void BMK_skipChecksums(LZ4F_skipChecksums_t skip) { g_skipChecksums = skip; }
 
 
 /* *************************************
@@ -569,15 +568,17 @@ static int BMK_benchCLevel(void* srcBuffer, size_t benchedSize,
 
 /*! BMK_loadFiles() :
     Loads `buffer` with content of files listed within `fileNamesTable`.
-    At most, fills `buffer` entirely */
-static void BMK_loadFiles(void* buffer, size_t bufferSize,
-                          size_t* fileSizes,
-                          const char** fileNamesTable, unsigned nbFiles)
+    At most, fills `buffer` entirely : the last file is then truncated, and the following ones are not loaded.
+ @return : nb of files loaded, with their size in @fileSizes (only these entries are written) */
+static unsigned BMK_loadFiles(void* buffer, size_t bufferSize,
+                              size_t* fileSizes,
+                              const char** fileNamesTable, unsigned nbFiles)
 {
     size_t pos = 0, totalSize = 0;
-    unsigned n;
-    for (n=0; n<nbFiles; n++) {
+    unsigned n, nbLoaded = nbFiles;
+    for (n=0; n<nbLoaded; n++) {
         FILE* f;
+        int lastFile = 0;
         U64 fileSize = UTIL_getFileSize(fileNamesTable[n]);
         if (UTIL_isDirectory(fileNamesTable[n])) {
             DISPLAYLEVEL(2, "Ignoring %s directory...       \n", fileNamesTable[n]);
@@ -589,7 +590,7 @@ static void BMK_loadFiles(void* buffer, size_t bufferSize,
         DISPLAYUPDATE(2, "Loading %s...       \r", fileNamesTable[n]);
         if (fileSize > bufferSize-pos) { /* buffer too small - stop after this file */
             fileSize = bufferSize-pos;
-            nbFiles=n;
+            lastFile = 1;
         }
         { size_t const readSize = fread(((char*)buffer)+pos, 1, (size_t)fileSize, f);
           if (readSize != (size_t)fileSize) END_PROCESS(11, "could not read %s", fileNamesTable[n]);
@@ -597,9 +598,11 @@ static void BMK_loadFiles(void* buffer, size_t bufferSize,
         fileSizes[n] = (size_t)fileSize;
         totalSize += (size_t)fileSize;
         fclose(f);
+        if (lastFile) nbLoaded = n + 1;   /* ends the loop */
     }
 
     if (totalSize == 0) END_PROCESS(12, "no data to bench");
+    return nbLoaded;
 }
 
 static int BMK_benchFileTable(const char** fileNamesTable, unsigned nbFiles,
@@ -630,7 +633,7 @@ static int BMK_benchFileTable(const char** fileNamesTable, unsigned nbFiles,
     if (!srcBuffer) END_PROCESS(12, "not enough memory");
 
     /* Load input buffer */
-    BMK_loadFiles(srcBuffer, benchedSize, fileSizes, fileNamesTable, nbFiles);
+    nbFiles = BMK_loadFiles(srcBuffer, benchedSize, fileSizes, fileNamesTable, nbFiles);
 
     /* Bench */
     snprintf (mfName, sizeof(mfName), " %u files", nbFiles);
@@ -694,6 +697,21 @@ BMK_benchFilesSeparately(const char** fileNamesTable, unsigned nbFiles,
 }
 
 
+/* default display, once : what is measured, ex: "using 256 KB linked blocks, 1 worker thread" */
+static void BMK_displayMeasured(void)
+{
+    size_t const blockSize = g_customBlockSize ? g_customBlockSize : LZ4F_getBlockSize(g_framePrefs.frameInfo.blockSizeID);
+    if (g_displayLevel < 2) return;
+    DISPLAY("using ");
+    if (blockSize >= 1 KB) { DISPLAY("%u KB", (U32)(blockSize>>10)); } else { DISPLAY("%u bytes", (U32)blockSize); }
+    DISPLAY(" %s blocks, ", (g_framePrefs.frameInfo.blockMode == LZ4F_blockLinked) ? "linked" : "independent");
+    if (g_framePrefs.nbWorkers) {
+        DISPLAY("%u worker thread%s\n", g_framePrefs.nbWorkers, (g_framePrefs.nbWorkers > 1) ? "s" : "");
+    } else {
+        DISPLAY("single-thread\n");
+    }
+}
+
 int BMK_benchFiles(const char** fileNamesTable, unsigned nbFiles,
                    int cLevel, int cLevelLast,
                    const char* dictFileName)
@@ -705,7 +723,9 @@ int BMK_benchFiles(const char** fileNamesTable, unsigned nbFiles,
     if (cLevel > LZ4HC_CLEVEL_MAX) cLevel = LZ4HC_CLEVEL_MAX;
     if (g_decodeOnly) {
         DISPLAYLEVEL(2, "Benchmark Decompression of LZ4 Frame ");
-        if (g_skipChecksums) {
+        if (g_skipChecksums == LZ4F_skipContentChecksum) {
+            DISPLAYLEVEL(2, "_without_ content checksum even when present \n");
+        } else if (g_skipChecksums != LZ4F_verifyChecksums) {
             DISPLAYLEVEL(2, "_without_ checksum even when present \n");
         } else {
             DISPLAYLEVEL(2, "+ Checksum when present \n");
@@ -716,11 +736,12 @@ int BMK_benchFiles(const char** fileNamesTable, unsigned nbFiles,
     if (cLevelLast < cLevel) cLevelLast = cLevel;
     if (cLevelLast > cLevel)
         DISPLAYLEVEL(2, "Benchmarking levels from %d to %d\n", cLevel, cLevelLast);
+    if (!g_decodeOnly) BMK_displayMeasured();
 
     if (dictFileName) {
         FILE* dictFile = NULL;
         U64 const dictFileSize = UTIL_getFileSize(dictFileName);
-        if (!dictFileSize)
+        if (!UTIL_isRegFile(dictFileName))
             END_PROCESS(25, "Dictionary error : could not stat dictionary file");
         if (g_decodeOnly)
             END_PROCESS(26, "Error : LZ4 Frame decoder mode not compatible with dictionary yet");
@@ -737,7 +758,7 @@ int BMK_benchFiles(const char** fileNamesTable, unsigned nbFiles,
             dictSize = (size_t)dictFileSize;
         }
 
-        dictBuf = (char*)malloc(dictSize);
+        dictBuf = (char*)malloc(dictSize + !dictSize);
         if (!dictBuf) END_PROCESS(25, "Allocation error : not enough memory");
 
         if (fread(dictBuf, 1, dictSize, dictFile) != dictSize)
@@ -756,5 +777,9 @@ int BMK_benchFiles(const char** fileNamesTable, unsigned nbFiles,
     }
 
     free(dictBuf);
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        DISPLAYLEVEL(1, "Error writing benchmark output\n");
+        benchError = 1;
+    }
     return benchError;
 }

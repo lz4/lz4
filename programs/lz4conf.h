@@ -1,7 +1,7 @@
 /*
   LZ4conf.h - compile-time parameters
   Copyright (c) Yann Collet. All rights reserved.
-  GPL v2 License
+  GPL-2.0-or-later License
 
   This program is free software; you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -14,8 +14,7 @@
   GNU General Public License for more details.
 
   You should have received a copy of the GNU General Public License along
-  with this program; if not, write to the Free Software Foundation, Inc.,
-  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+  with this program; if not, see <https://www.gnu.org/licenses/>.
 
   You can contact the author at :
   - LZ4 source repository : https://github.com/lz4/lz4
@@ -57,10 +56,10 @@
 #endif
 
 /* Determines default lz4 block size when none provided.
- * Default value is 7, which represents 4 MB.
+ * Default value is 5, which represents 256 KB.
  * Can be overridden at runtime using -B# command */
 #ifndef LZ4_BLOCKSIZEID_DEFAULT
-# define LZ4_BLOCKSIZEID_DEFAULT 7
+# define LZ4_BLOCKSIZEID_DEFAULT 5
 #endif
 
 

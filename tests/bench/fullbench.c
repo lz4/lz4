@@ -2,7 +2,7 @@
     bench.c - Demo program to benchmark open-source compression algorithm
     Copyright (C) Yann Collet 2012-2020
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 source repository : https://github.com/lz4/lz4
@@ -45,6 +44,7 @@
 #ifndef LZ4_DISABLE_DEPRECATE_WARNINGS
 #  define LZ4_DISABLE_DEPRECATE_WARNINGS   /* LZ4_decompress_fast */
 #endif
+#define LZ4_STATIC_LINKING_ONLY   /* LZ4_decompress_incomplete */
 #include "lz4.h"
 #include "lz4hc.h"
 #include "lz4frame.h"
@@ -114,6 +114,7 @@ static int g_compressionAlgo = ALL_COMPRESSORS;
 static int g_decompressionTest = 1;
 static int g_decompressionAlgo = ALL_DECOMPRESSORS;
 static int g_noPrompt = 0;
+static int g_nbPasses = 0;   /* > 0 : fixed effort, exactly g_nbPasses passes per iteration ; 0 : as many as fit in TIMELOOP */
 
 static void BMK_setBlocksize(int bsize)
 {
@@ -139,6 +140,13 @@ static void BMK_setPause(void)
 static clock_t BMK_GetClockSpan( clock_t clockStart )
 {
     return clock() - clockStart;   /* works even if overflow; max span ~30 mn */
+}
+
+/* BMK_morePasses() : whether an iteration runs one more pass over the input */
+static int BMK_morePasses(int nbLoops, clock_t clockStart, clock_t loopDuration)
+{
+    if (g_nbPasses) return nbLoops < g_nbPasses;
+    return BMK_GetClockSpan(clockStart) < loopDuration;
 }
 
 
@@ -384,6 +392,16 @@ static int local_LZ4_decompress_safe_partial_forceExtDict(const char* in, char* 
 }
 #endif
 
+#ifndef LZ4_DLL_IMPORT
+static int local_LZ4_decompress_incomplete(const char* in, char* out, int inSize, int outSize)
+{
+    int srcSize = inSize;
+    int const result = LZ4_decompress_incomplete(in, out, &srcSize, outSize, NULL, 0);   /* all but the block's end */
+    if (result < 0) return result;
+    return result + LZ4_decompress_safe_usingDict(in + srcSize, out + result, inSize - srcSize, outSize - result, out, result);
+}
+#endif
+
 static int local_LZ4_decompress_safe_partial(const char* in, char* out, int inSize, int outSize)
 {
     int result = LZ4_decompress_safe_partial(in, out, inSize, outSize - 5, outSize);
@@ -482,7 +500,7 @@ static int local_LZ4F_decompress_noHint(const char* src, char* dst, int srcSize,
     size_t maxOutSize = (size_t)dstSize;
 
     size_t inPos = 0;
-    size_t inSize = 64 KB;
+    size_t inSize = (totalInSize < 64 KB) ? totalInSize : 64 KB;
     size_t outPos = 0;
     size_t outRemaining = maxOutSize - outPos;
 
@@ -560,7 +578,9 @@ static const DecompressionDesc decDescArray[] = {
 #ifndef LZ4_DLL_IMPORT
     { "LZ4_decompress_safe_partial_forceExtDict", local_LZ4_decompress_safe_partial_forceExtDict, 0, 0 },
     { "LZ4_decompress_safe_forceExtDict", local_LZ4_decompress_safe_forceExtDict, 1, 0 },
+    { "LZ4_decompress_incomplete", local_LZ4_decompress_incomplete, 1, 0 },
 #endif
+    /* frame tests last : they replace the blocks by a frame */
     { "LZ4F_decompress", local_LZ4F_decompress, 1, 1 },
     { "LZ4F_decompress_followHint", local_LZ4F_decompress_followHint, 1, 1 },
     { "LZ4F_decompress_noHint", local_LZ4F_decompress_noHint, 1, 1 },
@@ -719,7 +739,7 @@ int fullSpeedBench(const char** fileNamesTable, int nbFiles)
                 clockTime = clock();
                 while(clock() == clockTime);
                 clockTime = clock();
-                while(BMK_GetClockSpan(clockTime) < loopDuration) {
+                while(BMK_morePasses(nb_loops, clockTime, loopDuration)) {
                     if (initFunction!=NULL) initFunction();
                     for (chunkNb=0; chunkNb<nbChunks; chunkNb++) {
                         chunkP[chunkNb].compressedSize = compressionFunction(chunkP[chunkNb].origBuffer, chunkP[chunkNb].compressedBuffer, chunkP[chunkNb].origSize);
@@ -816,7 +836,7 @@ int fullSpeedBench(const char** fileNamesTable, int nbFiles)
                 clockTime = clock();
                 while(clock() == clockTime);
                 clockTime = clock();
-                while(BMK_GetClockSpan(clockTime) < loopDuration) {
+                while(BMK_morePasses(nb_loops, clockTime, loopDuration)) {
                     for (chunkNb=0; chunkNb<nbChunks; chunkNb++) {
                         int const decodedSize = decompressionFunction(chunkP[chunkNb].compressedBuffer, chunkP[chunkNb].origBuffer,
                                                                       chunkP[chunkNb].compressedSize, chunkP[chunkNb].origSize);
@@ -892,6 +912,7 @@ static int usage_advanced(void)
     DISPLAY( " -c#    : test only compression function # [1-%i]\n", (int)NB_COMPRESSION_ALGORITHMS);
     DISPLAY( " -d#    : test only decompression function # [1-%i]\n", (int)NB_DECOMPRESSION_ALGORITHMS);
     DISPLAY( " -i#    : iteration loops [1-9](default : %i)\n", NBLOOPS);
+    DISPLAY( " -n#    : fixed effort : # passes over the input per iteration, instead of %.1f s (for counters, such as perf stat)\n", (double)TIMELOOP / CLOCKS_PER_SEC);
     DISPLAY( " -B#    : Block size [4-7](default : 7)\n");
     return list();
 }
@@ -984,6 +1005,16 @@ _exit_blockProperties:
                         BMK_setNbIterations(iters);
                         argument++;
                     }
+                    break;
+
+                    // Fixed effort : number of passes per iteration
+                case 'n':
+                    g_nbPasses = 0;
+                    while ((argument[1] >= '0') && (argument[1] <= '9')) {
+                        g_nbPasses = g_nbPasses * 10 + (argument[1] - '0');
+                        argument++;
+                    }
+                    if (g_nbPasses) DISPLAY("- %i passes per iteration -\n", g_nbPasses);
                     break;
 
                     // Pause at the end (hidden option)

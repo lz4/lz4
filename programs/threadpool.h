@@ -1,7 +1,7 @@
 /*
   threadpool.h - part of lz4 project
   Copyright (c) Yann Collet. All rights reserved.
-  GPL v2 License
+  GPL-2.0-or-later License
 
   This program is free software; you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -14,8 +14,7 @@
   GNU General Public License for more details.
 
   You should have received a copy of the GNU General Public License along
-  with this program; if not, write to the Free Software Foundation, Inc.,
-  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+  with this program; if not, see <https://www.gnu.org/licenses/>.
 
   You can contact the author at :
   - LZ4 source repository : https://github.com/lz4/lz4
@@ -32,7 +31,8 @@ extern "C" {
 typedef struct TPool_s TPool;
 
 /*! TPool_create() :
- *  Create a thread pool with at most @nbThreads.
+ *  Create a thread pool with at most @nbThreads,
+ *  started on demand : when queued jobs outnumber idle threads.
  * @nbThreads must be at least 1.
  * @queueSize is the maximum number of pending jobs before blocking.
  * @return : TPool* pointer on success, else NULL.

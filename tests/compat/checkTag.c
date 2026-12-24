@@ -2,7 +2,7 @@
     checkTag.c - Version validation tool for LZ4
     Copyright (C) Yann Collet 2018-2020
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 homepage : http://www.lz4.org
@@ -53,6 +52,8 @@ static int validate(const char* const tag)
     if (tagLength <= verLength) return 0;
 
     if (strncmp(LZ4_VERSION_STRING, tag+1, verLength)) return 0;
+    /* A following digit belongs to the patch version, not the tag suffix. */
+    if (tag[verLength+1] >= '0' && tag[verLength+1] <= '9') return 0;
 
     return 1;
 }

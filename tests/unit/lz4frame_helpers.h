@@ -2,7 +2,7 @@
     lz4frame_helpers - helpers of lz4frame unit tests
     Copyright (C) Yann Collet 2026
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 homepage : http://www.lz4.org
@@ -32,7 +31,7 @@
 #include <stddef.h>   /* size_t */
 #include <stdio.h>    /* FILE */
 #ifndef LZ4F_STATIC_LINKING_ONLY
-#  define LZ4F_STATIC_LINKING_ONLY   /* LZ4F_errorCodes */
+#  define LZ4F_STATIC_LINKING_ONLY   /* LZ4F_ErrorEnum */
 #endif
 #include "lz4frame.h"
 
@@ -43,7 +42,7 @@ size_t checkLZ4F(size_t r, const char* expr, const char* file, int line);
 
 /* ASSERT_LZ4F_ERROR() : fails the test unless @r is the error code @code */
 #define ASSERT_LZ4F_ERROR(r, code) checkLZ4FError((r), code, #r, #code, __FILE__, __LINE__)
-void checkLZ4FError(size_t r, LZ4F_errorCodes code,
+void checkLZ4FError(size_t r, LZ4F_ErrorEnum code,
                     const char* expr, const char* codeName, const char* file, int line);
 
 /* release functions, for UT_defer() */

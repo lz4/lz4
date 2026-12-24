@@ -28,6 +28,8 @@ mkdir $FPREFIX-bin   # lz4c : legacy commands, selected by the name of the teste
 LZ4=$(command -v lz4)
 cp "$LZ4" "$FPREFIX-bin/lz4c${LZ4##*/lz4}"
 LZ4C=$FPREFIX-bin/lz4c
+cp "$LZ4" "$FPREFIX-bin/lz4c32${LZ4##*/lz4}"
+LZ4C32=$FPREFIX-bin/lz4c32
 MT=0; if lz4 -V 2>&1 | grep -q "multithread"; then MT=1; fi   # otherwise, threads and memory budget are ignored
 OUT=$FPREFIX.lz4
 ERR=$FPREFIX-err
@@ -59,18 +61,19 @@ silent()   { sh -c "$1" 2> $ERR; if grep -v "runtime error:\|SUMMARY: UndefinedB
 
 
 # frame header
-header "" 64
-header "--no-frame-crc" 60
-header "--no-frame-crc --frame-crc" 64
-header "-BX" 74
-header "-BX --no-crc" 60
-header "-B4 -BD" 44   # linked blocks : needs several blocks
+header "" 44   # linked blocks (default) : needs several blocks
+header "-BI" 64
+header "--no-frame-crc" 40
+header "--no-frame-crc --frame-crc" 44
+header "-BX" 54
+header "-BX --no-crc" 40
+header "-B4 -BD" 44
 header "-B4DX" 54
 header "-B4 -BD -BI" 64
-header "--content-size" 6c
-header "--content-size --no-content-size" 64
+header "--content-size" 4c
+header "--content-size --no-content-size" 44
 blockSizeID "" 40 $SRC   # small input : 64 KB blocks
-blockSizeID "" 70
+blockSizeID "" 50
 for B in 4 5 6 7; do blockSizeID -B$B ${B}0; done
 blockSizeID "-B4v" 40    # block properties end at another command
 rejected "-B0" "-B3" "-B8" "-B9"   # block size IDs : 4 to 7 ; custom block sizes : 32 bytes or more
@@ -101,8 +104,11 @@ if [ $MT = 1 ]; then
     done
     budget $FPREFIX-b49 "lz4 --memory=49M"
     budget $FPREFIX-b "lz4 --memory=51380224";  cmp $FPREFIX-b $FPREFIX-b49
+    warns "budget (1 MB) too small" "lz4 -f --memory=1M $SRC $OUT"   # even for a single thread
+    silent "lz4 -q -f --memory=1M $SRC $OUT"
 fi
 warnsNot "budget" "lz4 -f $SRC $OUT"   # the default budget is not reported
+warnsNot "budget" "lz4 -f -T2 $SRC $OUT"   # nor requested threads within it
 
 # environment variables : invalid values are ignored, with a warning ; the command line wins
 for v in LZ4_MEMORY=0 LZ4_MEMORY=10Q LZ4_NBWORKERS=9x LZ4_CLEVEL=9x; do warns "Ignore" "$v lz4 -f $SRC $OUT"; done
@@ -116,7 +122,12 @@ same $SRC "lz4 -1" "LZ4_CLEVEL=9 lz4 -1"
 if [ $MT = 1 ]; then
     warns "reduced" "lz4 -f -T4294967295 $SRC $OUT"
     warns "reduced" "lz4 -b1 -i0 -T4294967295 $SRC"
+    silent "lz4 -q -f -T4294967295 $SRC $OUT"
     warnsNot "multithreading" "lz4 -f -T2 $SRC $OUT"
+    # -v : threads employed
+    warns "Using up to" "lz4 -v -f $SRC $OUT"
+    warns "custom block size" "lz4 -v -f -B32768 $SRC $OUT"
+    warnsNot "Using up to" "lz4 -f $SRC $OUT"
 else
     warns "multithreading" "lz4 -f -T2 $SRC $OUT"   # not supported
 fi
@@ -125,12 +136,18 @@ warnsNot "reduced" "lz4 -b1 -i0 -T1 $SRC"
 same $BIG "lz4 -BD -T1" "lz4 -BD" "lz4 -BD --threads 2"
 lz4 -q -f -BD --single-thread $BIG $OUT
 lz4 -dc $OUT | cmp - $BIG
+warns "Single-threaded" "lz4 -v -f --single-thread $SRC $OUT"
+warnsNot "Single-threaded" "lz4 -f --single-thread $SRC $OUT"
 
 # compression levels : --best, and lz4c's legacy commands
 same $BIG "lz4 -0" "$LZ4C -c0"
 same $BIG "lz4 -9" "$LZ4C -c1"
 same $BIG "lz4 -12" "$LZ4C -c2" "$LZ4C -hc" "lz4 --best"
 accepted "-12 --favor-decSpeed"
+# lz4c32 selects the same legacy commands as lz4c, independently of architecture.
+same $SRC "lz4 -9" "$LZ4C32 -c1"
+same $SRC "lz4 -12" "$LZ4C32 -c2" "$LZ4C32 -hc"
+same $SRC "lz4 -0" "$LZ4C32 -c0"
 
 # existing output : overwritten only with -f, --force, lz4c's -y, or an interactive 'y'
 cp $SRC $FPREFIX-out
@@ -173,6 +190,14 @@ cp $SRC $FPREFIX-m2
 lz4 -q -f --multiple $FPREFIX-m1 $FPREFIX-m2
 cmp $FPREFIX-m1.lz4 $REF
 cmp $FPREFIX-m2.lz4 $REF
+# A mode selected after an operand must not silently drop that operand.
+rm $FPREFIX-m1.lz4 $FPREFIX-m2.lz4
+lz4 -q -f $FPREFIX-m1 --multiple $FPREFIX-m2
+cmp $FPREFIX-m1.lz4 $REF
+cmp $FPREFIX-m2.lz4 $REF
+lz4 $BAD -t < /dev/null && exit 1
+lz4 $FPREFIX-m1.lz4 --list > $FPREFIX-list
+grep -q $FPREFIX-m1.lz4 $FPREFIX-list
 lz4 --list $FPREFIX-m1.lz4 $FPREFIX-m2.lz4 > $FPREFIX-list
 grep -q $FPREFIX-m1.lz4 $FPREFIX-list
 grep -q $FPREFIX-m2.lz4 $FPREFIX-list
@@ -194,6 +219,26 @@ silent "cat $SRC | lz4 > $OUT"
 silent "lz4 -f -m $SRC $HDR"
 warns  "Compressed" "lz4 -v -f -m $SRC $HDR"
 warns  "content-size" "cat $SRC | lz4 --content-size > $OUT"   # size unknown
+case "$(uname)" in MINGW*|MSYS*|CYGWIN*) ;; *)
+    # Redirected regular stdin has a known size, unlike a pipe.
+    warnsNot "content-size" "lz4 --content-size < $SRC > $OUT"
+    test "$(od -An -tx1 -j4 -N1 $OUT | tr -d ' \n')" = 6c
+    lz4 -dc $OUT | cmp - $SRC
+    ;;
+esac
+warns  "Legacy" "lz4 -v -l -f $SRC $OUT"   # deprecated format
+warnsNot "Legacy" "lz4 -l -f $SRC $OUT"
+# sizes OPTIONS INPUT : the summary displays the sizes of INPUT and of its compressed output
+sizes() {
+    lz4 -f $1 $2 $OUT 2> $ERR
+    grep -q "Compressed $(($(wc -c < $2))) bytes into $(($(wc -c < $OUT))) bytes" $ERR
+}
+sizes "" $SRC   # a single block
+sizes "" $BIG   # several blocks
+head -c 4194305 $BIG > $FPREFIX-odd   # 4 MB and 1 byte
+sizes "" $FPREFIX-odd
+lz4 -dc $OUT | cmp - $FPREFIX-odd
+sizes "-l" $SRC   # legacy format
 lz4 -V > /dev/null   # version and help succeed
 lz4 -h > /dev/null
 
@@ -206,3 +251,15 @@ results 2 -b1 -S $SRC $HDR
 results 1 -b1 $SRC $HDR
 warns "Decompression" "lz4 -b -d -i0 $REF"
 warns "Decompression" "lz4 -b --decompress -i0 $REF"
+
+# Explicit stdin is an input operand in multiple-input mode, including a late mode.
+cat $SRC $HDR > $FPREFIX-stdin-first
+cat $HDR $SRC > $FPREFIX-stdin-last
+lz4 -m -c - $HDR < $SRC | lz4 -dc | cmp - $FPREFIX-stdin-first
+lz4 -m -c $HDR - < $SRC | lz4 -dc | cmp - $FPREFIX-stdin-last
+lz4 -c - --multiple $HDR < $SRC | lz4 -dc | cmp - $FPREFIX-stdin-first
+lz4 -c $HDR - --multiple < $SRC | lz4 -dc | cmp - $FPREFIX-stdin-last
+# Benchmarks require named files; an explicit stdin must not silently select other data.
+fails "lz4 -b -i0 - < $SRC"
+fails "lz4 -b -i0 $HDR - < $SRC"
+fails "lz4 - -b -i0 < $SRC"

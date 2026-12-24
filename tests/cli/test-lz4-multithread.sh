@@ -16,7 +16,7 @@ datagen -g13M > $FPREFIX-src   # several jobs, last one incomplete
 
 # standard block sizes : frames are cut into jobs (custom block sizes : see test-lz4-blocksize.sh)
 # same output whatever the nb of threads, memory-mapped input or not, file or stdin, memory budget
-for opts in "-1" "-1 -BD" "-9 -BD -BX" "-3 -B4 -BD" "-1 -B5" "--fast=3 -BD --no-frame-crc"
+for opts in "-1" "-1 -B7 -BI" "-9 -B7 -BD -BX" "-3 -B4 -BD" "-1 -B5 -BI" "--fast=3 -BD --no-frame-crc"
 do
     lz4 -f -T1 $opts $FPREFIX-src $FPREFIX-T1.lz4
     lz4 -f -T4 $opts $FPREFIX-src $FPREFIX.lz4
@@ -32,16 +32,18 @@ do
     lz4 -dc $FPREFIX-T1.lz4 | cmp - $FPREFIX-src
 done
 
-# files fitting into a single job (with independent blocks : compressed without worker threads),
+# files fitting into a single job (compressed without worker threads),
 # and files of different sizes (-m : the same nb of threads for all) : same output
-head -c 1300000 $FPREFIX-src > $FPREFIX-s1   # 2 jobs with 64 KB blocks
+head -c 1300000 $FPREFIX-src > $FPREFIX-s1   # 3 jobs with 64 KB blocks
 head -c 300000 $FPREFIX-src > $FPREFIX-s2    # 1 job
-for opts in "-1 -B4" "-1 -B4 -BD" "-9 -B4 -BD" "-1 -B5"
+for opts in "-1" "-1 -B4 -BI" "-1 -B4 -BD" "-9 -B4 -BD" "-1 -B5 -BI"
 do
     for f in $FPREFIX-s1 $FPREFIX-s2 $FPREFIX-src
     do
         lz4 -f -T1 --no-mmap $opts $f $f-ref.lz4
         lz4 -f $opts $f $f.lz4
+        cmp $f-ref.lz4 $f.lz4
+        cat $f | lz4 $opts > $f.lz4   # size unknown : worker threads
         cmp $f-ref.lz4 $f.lz4
     done
     lz4 -f -m $opts $FPREFIX-s1 $FPREFIX-s2 $FPREFIX-src
@@ -51,6 +53,22 @@ do
     done
 done
 
+# legacy format : blocks of 8 MB, compressed by several threads, written in order :
+# same output whatever the nb of threads, file or stdin, last block full or not ; the summary displays both sizes
+datagen -g16M -s2 > $FPREFIX-l16   # 2 full blocks
+for f in $FPREFIX-src $FPREFIX-l16
+do
+    lz4 -f -l -T1 $f $f-T1.lz4
+    lz4 -f -l -T4 $f $f.lz4 2> $FPREFIX.err
+    cmp $f-T1.lz4 $f.lz4
+    grep "Compressed $(($(wc -c < $f))) bytes into $(($(wc -c < $f.lz4))) bytes" $FPREFIX.err
+    lz4 -f -l -T0 $f $f.lz4
+    cmp $f-T1.lz4 $f.lz4
+    lz4 -l -T3 < $f > $f.lz4
+    cmp $f-T1.lz4 $f.lz4
+    lz4 -dc $f-T1.lz4 | cmp - $f
+done
+
 # memory budget : --memory=# and LZ4_MEMORY limit the nb of threads, not the output
 lz4 -f --memory=abc $FPREFIX-src $FPREFIX.lz4 && exit 1  # must fail
 lz4 -f --memory=0 $FPREFIX-src $FPREFIX.lz4 && exit 1    # must fail
@@ -58,6 +76,12 @@ lz4 -f --memory=18446744073709551616 $FPREFIX-src $FPREFIX.lz4 && exit 1  # must
 lz4 -f --memory=17179869184G $FPREFIX-src $FPREFIX.lz4 && exit 1          # must fail (overflow)
 lz4 -f -1 $FPREFIX-src $FPREFIX-ref.lz4
 MT=0; if lz4 -V 2>&1 | grep -q "multithread"; then MT=1; fi   # otherwise, -T# and memory budget are ignored
+# automatic nb of threads : nb of cores (Linux : online CPUs), minus 1 + a quarter of them, left to the rest of the system
+if [ $MT = 1 ] && [ "$(uname -s)" = Linux ]; then
+    NBCORES=$(getconf _NPROCESSORS_ONLN)
+    NBAUTO=$((NBCORES - 1 - NBCORES / 4)); if [ $NBAUTO -lt 1 ]; then NBAUTO=1; fi
+    env -u LZ4_NBWORKERS lz4 -v -f $FPREFIX-src $FPREFIX.lz4 2>&1 | grep -E "Using up to $NBAUTO threads|threads instead of $NBAUTO "   # or reduced by the memory budget
+fi
 # a requested nb of threads (-T#) reduced by the budget : warning (silenced by -q) ; automatic : only with -v
 lz4 -f -T64 --memory=50M $FPREFIX-src $FPREFIX.lz4 2> $FPREFIX.err
 cmp $FPREFIX-ref.lz4 $FPREFIX.lz4
@@ -70,8 +94,9 @@ LZ4_MEMORY=50MB lz4 -f -T64 $FPREFIX-src $FPREFIX.lz4 2> $FPREFIX.err
 if [ $MT = 1 ]; then grep "Warning : memory budget (50 MB)" $FPREFIX.err; fi
 LZ4_MEMORY=2GiB lz4 -f -T64 --memory 50M $FPREFIX-src $FPREFIX.lz4 2> $FPREFIX.err   # command line wins
 if [ $MT = 1 ]; then grep "Warning : memory budget (50 MB)" $FPREFIX.err; fi
-lz4 -f -T99999 $FPREFIX-src $FPREFIX.lz4 2> $FPREFIX.err   # within liblz4 maximum and default budget
-cmp $FPREFIX-ref.lz4 $FPREFIX.lz4
+lz4 -f -1 -B7 $FPREFIX-src $FPREFIX-ref7.lz4
+lz4 -f -B7 -T99999 $FPREFIX-src $FPREFIX.lz4 2> $FPREFIX.err   # within liblz4 maximum ; with 4 MB blocks : beyond the default budget
+cmp $FPREFIX-ref7.lz4 $FPREFIX.lz4
 if [ $MT = 1 ]; then grep "Warning : requested 99999 threads too large" $FPREFIX.err; grep "Warning : memory budget (" $FPREFIX.err; fi
 LZ4_MEMORY=abc lz4 -f $FPREFIX-src $FPREFIX.lz4 2>&1 | grep "LZ4_MEMORY=abc"   # ignored, with a warning
 cmp $FPREFIX-ref.lz4 $FPREFIX.lz4
@@ -81,7 +106,7 @@ if [ $MT = 1 ]; then grep "too small" $FPREFIX.err; fi
 
 # --single-thread : liblz4's single-threaded mode, same output whatever the input (memory-mapped, read, stdin) ;
 # can differ from -T1 with linked blocks ; -T# after it restores multi-threaded compression
-for opts in "-1" "-1 -BD" "-9 -B5 -BD"
+for opts in "-1 -B7 -BI" "-1 -B7 -BD" "-9 -B5 -BD"
 do
     lz4 -f --single-thread $opts $FPREFIX-src $FPREFIX-st.lz4
     lz4 -f --single-thread --no-mmap $opts $FPREFIX-src $FPREFIX.lz4
@@ -93,8 +118,9 @@ do
     lz4 -f --single-thread -T1 $opts $FPREFIX-src $FPREFIX.lz4
     cmp $FPREFIX-T1.lz4 $FPREFIX.lz4
 done
-lz4 -f --single-thread -1 $FPREFIX-src $FPREFIX.lz4   # independent blocks : same output as multi-threaded
-cmp $FPREFIX-ref.lz4 $FPREFIX.lz4
+lz4 -f -1 -BI $FPREFIX-src $FPREFIX-refI.lz4
+lz4 -f --single-thread -1 -BI $FPREFIX-src $FPREFIX.lz4   # independent blocks : same output as multi-threaded
+cmp $FPREFIX-refI.lz4 $FPREFIX.lz4
 
 
 # errors met while jobs are running : reported once all jobs are done, not from a job
@@ -114,8 +140,9 @@ isErrorCode $rc   # truncated legacy frame
 if [ "$(uname)" = Linux ]; then   # write errors
     rc=0; lz4 -d -f $FPREFIX.lz4 /dev/full || rc=$?
     isErrorCode $rc
-    rc=0; lz4 -f -l $FPREFIX-src /dev/full || rc=$?
+    rc=0; lz4 -f -l $FPREFIX-src /dev/full 2> $FPREFIX.err || rc=$?
     isErrorCode $rc
+    test "$(grep -c "Error" $FPREFIX.err)" = 1   # reported once : next blocks are not written
     # write errors may only be reported when buffered output is flushed :
     # --rm must not remove the source when the output could not be written
     echo "small content" > $FPREFIX-small
@@ -139,7 +166,7 @@ fi
 
 # Source modified during its compression (see --[no-]mmap) :
 # output goes into a fifo, read only once the source is modified :
-# lz4 is then blocked writing its first output, after reading its first 4 MB chunk.
+# lz4 is then blocked writing its first output, after reading its first chunk.
 # -T1 : 3 job slots, so lz4 is blocked before reaching the end of the source.
 case "$(uname)" in MINGW*|MSYS*|CYGWIN*) exit 0 ;; esac
 command -v mkfifo > /dev/null || exit 0

@@ -2,7 +2,7 @@
     unittest - minimal unit test framework, in the spirit of googletest
     Copyright (C) Yann Collet 2026
 
-    GPL v2 License
+    GPL-2.0-or-later License
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    with this program; if not, see <https://www.gnu.org/licenses/>.
 
     You can contact the author at :
     - LZ4 homepage : http://www.lz4.org
@@ -150,6 +149,14 @@ void UT_register(UT_test* test);
  *  Never returns NULL : an allocation failure fails the test. */
 void* UT_malloc(size_t size);
 
+/* UT_allocNearAddressSpaceEnd() :
+ * optional buffer of @size bytes near the end of the 32-bit address space,
+ * immediately followed by an inaccessible page.
+ * Released at the end of the test, or earlier with UT_release().
+ * Returns NULL for size 0, on unsupported platforms/word sizes, or when
+ * the requested address range is unavailable. */
+void* UT_allocNearAddressSpaceEnd(size_t size);
+
 /* UT_defer() :
  * registers @release(@ptr), to be invoked at the end of the test (even if @ptr == NULL).
  * @release must not use assertions.
@@ -157,7 +164,8 @@ void* UT_malloc(size_t size);
 void* UT_defer(void (*release)(void*), void* ptr);
 
 /* UT_release() :
- * releases @ptr, obtained from UT_malloc() or registered with UT_defer(), before the end of the test.
+ * releases @ptr, obtained from UT_malloc(), UT_allocNearAddressSpaceEnd(),
+ * or registered with UT_defer(), before the end of the test.
  * Useful within loops : a test can't hold more than 64 resources at once. */
 void UT_release(void* ptr);
 
@@ -182,6 +190,11 @@ void* UT_noise(size_t size);
  * which must not depend on the seed. */
 void* UT_fixedSample(size_t size);
 void* UT_fixedNoise(size_t size);
+
+/* UT_noMatch() :
+ * @return : @size bytes (up to 64 MB) where no sequence of 4 bytes repeats : no match, at any level.
+ * Released at the end of the test. */
+void* UT_noMatch(size_t size);
 
 
 /*-************************************

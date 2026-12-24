@@ -36,16 +36,12 @@ Differences are :
   * `lz4` shows real-time notification statistics
      during compression or decompression of a single file
      (use `-q` to silence them)
-  * When no destination is specified, result is sent on implicit output,
-    which depends on `stdout` status.
-    When `stdout` _is Not the console_, it becomes the implicit output.
-    Otherwise, if `stdout` is the console, the implicit output is `filename.lz4`.
-  * It is considered bad practice to rely on implicit output in scripts.
-    because the script's environment may change.
-    Always use explicit output in scripts.
-    `-c` ensures that output will be `stdout`.
-    Conversely, providing a destination name, or using `-m`
-    ensures that the output will be either the specified name, or `filename.lz4` respectively.
+  * With a named input and no destination, compression writes `filename.lz4`.
+    Decompression removes the `.lz4` suffix to select its output filename.
+    Redirecting standard output does not change this behavior.
+    When reading standard input, output defaults to standard output.
+  * Use `-c` to send a named input's result to standard output,
+    or provide an explicit destination filename.
 
 Default behaviors can be modified by opt-in commands, detailed below.
 
@@ -65,10 +61,12 @@ It is possible to concatenate `.lz4` files as is.
 `lz4` will decompress such files as if they were a single `.lz4` file.
 For example:
 
-    lz4 file1  > foo.lz4
-    lz4 file2 >> foo.lz4
+    lz4 -c file1  > foo.lz4
+    lz4 -c file2 >> foo.lz4
 
 Then `lz4cat foo.lz4` is equivalent to `cat file1 file2`.
+
+Legacy frames (`-l`) are an exception : a legacy frame following a frame is not supported.
 
 OPTIONS
 -------
@@ -109,6 +107,7 @@ only the latest one will be applied.
   Test the integrity of compressed `.lz4` files.
   The decompressed data is discarded.
   No files are created nor removed.
+  `-t` automatically triggers `-m` modifier : each file argument is tested.
 
 * `-b#`:
   Benchmark mode, using `#` compression level.
@@ -142,10 +141,12 @@ only the latest one will be applied.
 
 * `-T#`, `--threads=#`:
   Use `#` worker threads for compression.
-  The main thread reads and writes files meanwhile.
-  When `0`, or none provided: automatically determined from nb of detected cores.
+  The main thread reads and writes files meanwhile,
+  and one more thread hashes content for the frame checksum (default, see `--no-frame-crc`).
+  When `0`, or none provided: automatically determined from nb of detected cores,
+  leaving 1 + a quarter of them to the rest of the system.
   In both cases, within memory budget (see `--memory`), with a warning when it reduces `#`,
-  and no more threads than the jobs of each file (1 MB, or a single block when larger).
+  and no more threads than the jobs of each file (512 KB, or a single block when larger).
   At most 1024 threads (128 on 32-bit systems).
   Ignored with a custom block size (see `-B#`).
   Compressed output doesn't depend on `#`, nor on multithreading support.
@@ -158,7 +159,7 @@ only the latest one will be applied.
 * `--memory=#`:
   Memory budget of multi-threaded compression, in bytes, with optional suffixes `K`, `M`, `G` (powers of 1024)
   (default: 4 GB, 1 GB on 32-bit systems). It limits the number of worker threads.
-  Each worker employs ~20 MB with 4 MB blocks (default), ~5 MB with smaller blocks.
+  Each worker employs ~20 MB with 4 MB blocks, ~5 MB with smaller blocks (default : 256 KB).
 
 * `--favor-decSpeed`:
   Generate compressed data optimized for decompression speed.
@@ -176,6 +177,9 @@ only the latest one will be applied.
   This option has several effects:
 
   If the target file already exists, overwrite it without prompting.
+
+  When writing a file, read a source which is a symbolic link,
+  instead of refusing it, as `gzip` does.
 
   When used with `--decompress` and `lz4` cannot recognize the type of
   the source file, copy the source file as is to standard output.
@@ -196,34 +200,36 @@ only the latest one will be applied.
 * `-r` :
   operate recursively on directories.
   This mode also sets `-m` (multiple input files).
-  Symbolic links to directories found within them are not followed.
+  Symbolic links found within them are not followed, as `gzip` does without `-f`,
+  and even with `-f`.
 
 * `-B#`:
-  Block size \[4-7\](default : 7)<br/>
+  Block size \[4-7\](default : 5)<br/>
   `-B4`= 64KB ; `-B5`= 256KB ; `-B6`= 1MB ; `-B7`= 4MB<br/>
   `-B#` with `#` >= 32 : block size in bytes.
   Sizes other than 64KB, 256KB, 1MB and 4MB are compressed single-threaded (`-T#` is ignored).
 
 * `-BI`:
-  Produce independent blocks (default)
+  Produce independent blocks
 
 * `-BD`:
-  Blocks depend on predecessors (improves compression ratio, more noticeable on small blocks)
+  Blocks depend on predecessors (default) (improves compression ratio, more noticeable on small blocks)
 
 * `-BX`:
   Generate block checksums (default:disabled)
 
 * `--[no-]frame-crc`:
-  Select frame checksum (default:enabled)
+  Select frame checksum (default:enabled).
+  On decompression, `--no-frame-crc` skips the verification of frame checksums : block checksums are still verified
 
 * `--no-crc`:
-  Disable both frame and block checksums
+  Disable both frame and block checksums (on decompression : skips the verification of both)
 
 * `--[no-]content-size`:
   Header includes original size (default:not present)<br/>
   Note : this option can only be activated when the original size can be
-  determined, hence for a file. It won't work with unknown source size,
-  such as stdin or pipe.
+  determined, including standard input redirected from a regular file.
+  It won't work with unknown source size, such as a pipe.
 
 * `--[no-]sparse`:
   Sparse mode support (default:enabled on file, disabled on stdout)
@@ -244,7 +250,8 @@ only the latest one will be applied.
 
 * `-l`:
   Use Legacy format (typically for Linux Kernel compression)<br/>
-  Note : `-l` is not compatible with `-m` (`--multiple`) nor `-r`
+  With `-m` (`--multiple`) or `-r`, each input is compressed into its own legacy-format file.
+  With `-c`, the legacy streams are concatenated on standard output.
 
 ### Other options
 
@@ -267,6 +274,7 @@ only the latest one will be applied.
 
 * `--rm` :
   Delete source files on successful compression or decompression.
+  Only regular files are deleted : a fifo or a device is kept, as is standard input.
   A source file modified, renamed or replaced during its compression is kept (see `--[no-]mmap`).
 
 * `--` :

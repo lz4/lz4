@@ -2,7 +2,7 @@
 # LZ4 examples - Makefile
 # Copyright (C) Yann Collet 2011-2020
 #
-# GPL v2 License
+# GPL-2.0-or-later License
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -15,8 +15,7 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License along
-# with this program; if not, write to the Free Software Foundation, Inc.,
-# 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+# with this program; if not, see <https://www.gnu.org/licenses/>.
 #
 # You can contact the author at :
 #  - LZ4 source repository : https://github.com/lz4/lz4
@@ -87,6 +86,9 @@ test : all $(LZ4)
 	./streamingHC_ringBuffer$(EXT) $(TESTFILE)
 	@echo "\n=== Compress line by line ==="
 	./blockStreaming_lineByLine$(EXT) $(TESTFILE)
+	printf 'prefix\000suffix\n' > tmp-line-verification
+	rc=0; ./blockStreaming_lineByLine$(EXT) tmp-line-verification || rc=$$?; test $$rc -eq 1
+	$(RM) tmp-line-verification tmp-line-verification.lz4s tmp-line-verification.lz4s.dec
 	@echo "\n=== Dictionary Random Access ==="
 	./dictionaryRandomAccess$(EXT) $(TESTFILE) $(TESTFILE) 1100 1400
 	./dictionaryRandomAccess$(EXT) $(TESTFILE_SMALL) $(TESTFILE_SMALL) 0 32
