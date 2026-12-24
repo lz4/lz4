@@ -1498,6 +1498,32 @@ TEST(compress_dstNearAddressSpaceEnd)
     ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
 }
 
+/* dst near the top of a 32-bit address space with an external dictionary < 64 KB :
+ * safe-loop offset validation must not wrap (match + dictSize) past 4 GB and reject valid matches. */
+TEST(decompress_extDict_dstNearAddressSpaceEnd)
+{
+    enum { dictSize = 48 KB, dstSize = 4 KB };
+    /* 1 literal 'A', 4-byte extDict match (offset 10 -> inDict 9), 5 trailing literals */
+    static const unsigned char extMatch[10] = { 0x10, 'A', 0x0A, 0x00, 0x50, '1', '2', '3', '4', '5' };
+    /* 4 literals "ABCD", 4-byte in-block match (offset 4), 5 trailing literals */
+    static const unsigned char inBlockMatch[13] = { 0x40, 'A', 'B', 'C', 'D', 0x04, 0x00, 0x50, '1', '2', '3', '4', '5' };
+    /* 1 literal 'A', 4-byte match at offset 65535 (inDict 65534 > dictSize) */
+    static const unsigned char oobMatch[10] = { 0x10, 'A', 0xFF, 0xFF, 0x50, '1', '2', '3', '4', '5' };
+    char* const dst = (char*)UT_allocNearAddressSpaceEnd(dstSize);
+    char* dict;
+    if (dst == NULL) return;   /* 64-bit or unsupported platform */
+
+    dict = (char*)UT_malloc(dictSize);
+    memset(dict, 'D', dictSize);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)extMatch, dst, (int)sizeof(extMatch), 32, dict, dictSize), 10);
+    ASSERT_MEMEQ(dst, "ADDDD12345", 10);
+    ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)extMatch, dst, (int)sizeof(extMatch), 32, 32, dict, dictSize), 10);
+    ASSERT_MEMEQ(dst, "ADDDD12345", 10);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)inBlockMatch, dst, (int)sizeof(inBlockMatch), 32, dict, dictSize), 13);
+    ASSERT_MEMEQ(dst, "ABCDABCD12345", 13);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)oobMatch, dst, (int)sizeof(oobMatch), 32, dict, dictSize), -3);
+}
+
 /* dst near the top of the address space, input longer than the room left, data which still fits :
  * compression succeeds, and a stream continues from such a block */
 TEST(compress_dstNearAddressSpaceEnd_fits)

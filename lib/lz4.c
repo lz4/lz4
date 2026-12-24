@@ -2782,18 +2782,21 @@ LZ4_decompress_generic(
         safe_match_copy_body:
 #endif
             /* literals copied, match fully decoded (ml includes MINMATCH), offset not validated yet */
-            if ((checkOffset) && (unlikely(match + dictSize < lowPrefix))) goto _offset_error;   /* Error : offset outside buffers */
             assert(op <= oend);
-
-            /* match starting within external dictionary */
-            if ((dict==usingExtDict) && (match < lowPrefix)) {
-                if (unlikely(ml + LASTLITERALS > (size_t)(oend - op))) {
-                    if (partialDecoding) ml = MIN(ml, (size_t)(oend-op));
-                    else goto _dst_too_small;
+            if (dict == usingExtDict) {
+                if (match < lowPrefix) {
+                    size_t const inDict = (size_t)(lowPrefix - match);
+                    if (checkOffset && unlikely(inDict > dictSize)) goto _offset_error;
+                    if (unlikely(ml + LASTLITERALS > (size_t)(oend - op))) {
+                        if (partialDecoding) ml = MIN(ml, (size_t)(oend-op));
+                        else goto _dst_too_small;
+                    }
+                    assert(dictEnd != NULL);
+                    op = LZ4_copyExtDictMatch(op, inDict, ml, lowPrefix, dictEnd);
+                    continue;
                 }
-                assert(dictEnd != NULL);
-                op = LZ4_copyExtDictMatch(op, (size_t)(lowPrefix - match), ml, lowPrefix, dictEnd);
-                continue;
+            } else if (checkOffset && unlikely(match < lowPrefix)) {
+                goto _offset_error;   /* Error : offset outside buffers */
             }
             assert(match >= lowPrefix);
 
@@ -2878,7 +2881,7 @@ int LZ4_decompress_safe_withPrefix64k(const char* source, char* dest, int compre
 {
     return LZ4_decompress_generic(source, dest, compressedSize, maxOutputSize,
                                   decode_full_block, withPrefix64k,
-                                  (BYTE*)dest - 64 KB, NULL, 0,
+                                  (BYTE*)dest - LZ4_DISTANCE_ABSOLUTE_MAX, NULL, 0,
                                   complete_input, NULL);
 }
 
@@ -2888,7 +2891,7 @@ static int LZ4_decompress_safe_partial_withPrefix64k(const char* source, char* d
     dstCapacity = MIN(targetOutputSize, dstCapacity);
     return LZ4_decompress_generic(source, dest, compressedSize, dstCapacity,
                                   partial_decode, withPrefix64k,
-                                  (BYTE*)dest - 64 KB, NULL, 0,
+                                  (BYTE*)dest - LZ4_DISTANCE_ABSOLUTE_MAX, NULL, 0,
                                   complete_input, NULL);
 }
 
@@ -2897,7 +2900,7 @@ int LZ4_decompress_fast_withPrefix64k(const char* source, char* dest, int origin
 {
     return LZ4_decompress_unsafe_generic(
                 (const BYTE*)source, (BYTE*)dest, originalSize,
-                64 KB, NULL, 0);
+                LZ4_DISTANCE_ABSOLUTE_MAX, NULL, 0);
 }
 
 LZ4_FORCE_O2
