@@ -2522,14 +2522,15 @@ LZ4_decompress_generic(
 
                 /* copy literals, unless too close to the end for a wild copy :
                  * nothing is written yet, so the safe loop can restart this sequence.
-                 * Compare against remaining sizes so an out-of-range ll cannot form an OOB pointer. */
+                 * read_variable_length() bounds addl <= SIZE_MAX/2 on 32-bit (and << SIZE_MAX on 64-bit),
+                 * so ll + 64 cannot overflow size_t. */
                 LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
               #if LZ4_WILDCOPY64
-                if ((ll > (size_t)(oend - op) - 64) || ((size_t)(iend - ip) < 64) || (ll > (size_t)(iend - ip) - 64)) { ip = tokenPos; break; }
+                if ((ll + 64 > (size_t)(oend - op)) || (ll + 64 > (size_t)(iend - ip))) { ip = tokenPos; break; }
                 cpy = op + ll;
                 LZ4_wildCopy64(op, ip, cpy);
               #else
-                if ((ll > (size_t)(oend - op) - 32) || ((size_t)(iend - ip) < 32) || (ll > (size_t)(iend - ip) - 32)) { ip = tokenPos; break; }
+                if ((ll + 32 > (size_t)(oend - op)) || (ll + 32 > (size_t)(iend - ip))) { ip = tokenPos; break; }
                 cpy = op + ll;
                 LZ4_wildCopy32(op, ip, cpy);
               #endif
