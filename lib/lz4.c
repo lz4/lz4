@@ -2362,22 +2362,21 @@ LZ4_copyMatchExact(BYTE* op, const BYTE* match, size_t length)
 }
 
 /* LZ4_copyExtDictMatch() :
- * copy a match starting within the external dictionary (match < lowPrefix),
- * possibly stretching into the current block.
+ * copy a match starting `inDict` bytes before `dictEnd` (within the external dictionary),
+ * possibly stretching into the current block at `lowPrefix`.
  * @return : output position after the match */
 LZ4_FORCE_INLINE BYTE*
-LZ4_copyExtDictMatch(BYTE* op, const BYTE* match, size_t length,
+LZ4_copyExtDictMatch(BYTE* op, size_t inDict, size_t length,
                      const BYTE* lowPrefix, const BYTE* dictEnd)
 {
-    if (length <= (size_t)(lowPrefix-match)) {
+    if (length <= inDict) {
         /* match fits entirely within external dictionary : just copy */
-        LZ4_memmove(op, dictEnd - (lowPrefix-match), length);
+        LZ4_memmove(op, dictEnd - inDict, length);
         return op + length;
     } else {
         /* match stretches into both external dictionary and current block */
-        size_t const copySize = (size_t)(lowPrefix - match);
-        LZ4_memcpy(op, dictEnd - copySize, copySize);
-        return LZ4_copyMatchExact(op + copySize, lowPrefix, length - copySize);
+        LZ4_memcpy(op, dictEnd - inDict, inDict);
+        return LZ4_copyMatchExact(op + inDict, lowPrefix, length - inDict);
     }
 }
 
@@ -2489,11 +2488,6 @@ LZ4_decompress_generic(
                 ((dict == usingExtDict) && (incompleteInput == complete_input)
                  && ((size_t)(oend - lowPrefix) > (64 KB) + FASTLOOP_SAFE_DISTANCE))
                 ? (lowPrefix + (64 KB)) : (oend - FASTLOOP_SAFE_DISTANCE);
-          #if LZ4_WILDCOPY64
-            const uptrval fastIendWild = ((iend - ip) >= 64) ? (uptrval)(iend - 64) : 0;
-          #else
-            const uptrval fastIendWild = ((iend - ip) >= 32) ? (uptrval)(iend - 32) : 0;
-          #endif
             /* Lower bound on valid match addresses in usingExtDict : 0 when dictSize >= 64 KB */
             const uptrval dictFloor = ((dict == usingExtDict) && (dictSize < (64 KB)))
                 ? ((uptrval)lowPrefix - dictSize) : 0;
@@ -2525,19 +2519,17 @@ LZ4_decompress_generic(
                     goto _output_error;
                 }
                 ll += addl;
-                if (unlikely((uptrval)(op)+ll<(uptrval)(op))) { goto _output_error; } /* overflow detection */
-                if (unlikely((uptrval)(ip)+ll<(uptrval)(ip))) { goto _output_error; } /* overflow detection */
 
                 /* copy literals, unless too close to the end for a wild copy :
                  * nothing is written yet, so the safe loop can restart this sequence.
-                 * Compare via uptrval so an out-of-range ll does not form an OOB pointer. */
+                 * Compare against remaining sizes so an out-of-range ll cannot form an OOB pointer. */
                 LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
               #if LZ4_WILDCOPY64
-                if (((uptrval)op + ll > (uptrval)(oend - 64)) || ((uptrval)ip + ll > fastIendWild)) { ip = tokenPos; break; }
+                if ((ll > (size_t)(oend - op) - 64) || ((size_t)(iend - ip) < 64) || (ll > (size_t)(iend - ip) - 64)) { ip = tokenPos; break; }
                 cpy = op + ll;
                 LZ4_wildCopy64(op, ip, cpy);
               #else
-                if (((uptrval)op + ll > (uptrval)(oend - 32)) || ((uptrval)ip + ll > fastIendWild)) { ip = tokenPos; break; }
+                if ((ll > (size_t)(oend - op) - 32) || ((size_t)(iend - ip) < 32) || (ll > (size_t)(iend - ip) - 32)) { ip = tokenPos; break; }
                 cpy = op + ll;
                 LZ4_wildCopy32(op, ip, cpy);
               #endif
@@ -2569,13 +2561,18 @@ LZ4_decompress_generic(
                 ml += addl;
                 DEBUGLOG(7, "  long match length == %u", (unsigned)ml + MINMATCH);
                 if (unlikely(ml > (size_t)(-1) - (MINMATCH + MATCH_SAFEGUARD_DISTANCE))) { goto _output_error; }
-                if (unlikely((uptrval)(op)+ml+MINMATCH<(uptrval)op)) { goto _output_error; } /* overflow detection */
-            }
-            ml += MINMATCH;
-
-            if (unlikely((uptrval)op + ml >= (uptrval)fastOend)) {
-                DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
-                goto safe_match_copy;
+                ml += MINMATCH;
+                if ((op >= fastOend) || (ml >= (size_t)(fastOend - op))) {
+                    DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
+                    goto safe_match_copy;
+                }
+            } else {
+                ml += MINMATCH;
+                /* ml <= 18 and oend - op >= 32, so op + ml stays within [dst, oend] */
+                if (unlikely(op + ml >= fastOend)) {
+                    DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
+                    goto safe_match_copy;
+                }
             }
 
             /* match length from token only (<= 18), no overlap : copy 18 bytes */
@@ -2621,7 +2618,7 @@ LZ4_decompress_generic(
                     op += ml;
                     continue;
                 }
-                op = LZ4_copyExtDictMatch(op, match, ml, lowPrefix, dictEnd);
+                op = LZ4_copyExtDictMatch(op, inDict, ml, lowPrefix, dictEnd);
                 continue;
             }
 
@@ -2713,9 +2710,7 @@ LZ4_decompress_generic(
                   && (offset >= 8)
                   && (dict==withPrefix64k || match >= lowPrefix) ) {
                     /* Copy the match. */
-                    LZ4_memcpy(op + 0, match + 0, 8);
-                    LZ4_memcpy(op + 8, match + 8, 8);
-                    LZ4_memcpy(op +16, match +16, 2);
+                    LZ4_copy18(op, match);
                     op += ml + MINMATCH;
                     /* Both stages worked, load the next token. */
                     continue;
@@ -2730,8 +2725,6 @@ LZ4_decompress_generic(
                     if (addl == rvl_error) { goto _output_error; }
                     ll += addl;
                     if (unlikely(ll > (size_t)(-1) - MFLIMIT)) { goto _output_error; }
-                    if (unlikely((uptrval)(op)+ll<(uptrval)(op))) { goto _output_error; } /* overflow detection */
-                    if (unlikely((uptrval)(ip)+ll<(uptrval)(ip))) { goto _output_error; } /* overflow detection */
                 }
 
                 /* copy literals */
@@ -2781,7 +2774,6 @@ LZ4_decompress_generic(
                 if (addl == rvl_error) { goto _output_error; }
                 ml += addl;
                 if (unlikely(ml > (size_t)(-1) - (MINMATCH + MATCH_SAFEGUARD_DISTANCE))) goto _output_error;
-                if (unlikely((uptrval)(op)+ml+MINMATCH<(uptrval)op)) goto _output_error;   /* overflow detection */
             }
             ml += MINMATCH;
 
@@ -2799,7 +2791,7 @@ LZ4_decompress_generic(
                     else goto _dst_too_small;
                 }
                 assert(dictEnd != NULL);
-                op = LZ4_copyExtDictMatch(op, match, ml, lowPrefix, dictEnd);
+                op = LZ4_copyExtDictMatch(op, (size_t)(lowPrefix - match), ml, lowPrefix, dictEnd);
                 continue;
             }
             assert(match >= lowPrefix);

@@ -1409,8 +1409,10 @@ TEST(compress_extDictNearAddressSpaceEnd)
     }
 }
 
-/* The length extension fits, but adding MINMATCH changes the end address.
- * Exercise both decoding loops, with and without an external dictionary. */
+/* The length extension fits, but adding MINMATCH would wrap op + ml past the
+ * 32-bit address space. Remaining-size checks reject full-block decoding as
+ * dst-too-small (-2) and let partial decoding fill capacity, in both loops
+ * and with or without an external dictionary. */
 TEST(decompress_safe_matchLengthEnd)
 {
     int const capacities[] = { 32, 256 };
@@ -1451,13 +1453,13 @@ TEST(decompress_safe_matchLengthEnd)
             int consumed = cSize;
             memset(dst, 0xA5, (size_t)capacity + sizeof(sentinel));
             block[9] = 8;
-            ASSERT_EQ(LZ4_decompress_safe((const char*)block, dst, cSize, capacity), -1);
-            ASSERT_EQ(LZ4_decompress_safe_partial((const char*)block, dst, cSize, capacity, capacity), -1);
+            ASSERT_EQ(LZ4_decompress_safe((const char*)block, dst, cSize, capacity), -2);
+            ASSERT_EQ(LZ4_decompress_safe_partial((const char*)block, dst, cSize, capacity, capacity), capacity);
             block[9] = 32;   /* the match starts in the external dictionary */
-            ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block, dst, cSize, capacity, dict, sizeof(dict)), -1);
-            ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)block, dst, cSize, capacity, capacity, dict, sizeof(dict)), -1);
+            ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block, dst, cSize, capacity, dict, sizeof(dict)), -2);
+            ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)block, dst, cSize, capacity, capacity, dict, sizeof(dict)), capacity);
             ASSERT(LZ4_setStreamDecode(&stream, dict, sizeof(dict)));
-            ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block, dst, cSize, capacity), -1);
+            ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block, dst, cSize, capacity), -2);
             ASSERT_EQ(LZ4_decompress_incomplete((const char*)block, dst, &consumed, capacity, dict, sizeof(dict)), 0);
             ASSERT_EQ(consumed, 0);
             ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
