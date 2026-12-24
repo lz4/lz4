@@ -47,8 +47,15 @@ int LZ4_compress_limitedOutput_withState (void* state, const char* source, char*
 int LZ4_compress_continue (LZ4_stream_t* LZ4_streamPtr, const char* source, char* dest, int inputSize);
 int LZ4_compress_limitedOutput_continue (LZ4_stream_t* LZ4_streamPtr, const char* source, char* dest, int inputSize, int maxOutputSize);
 int LZ4_resetStreamState(void* state, char* inputBuffer);
-/* Internal test entry point. */
+int LZ4_decompress_safe_withPrefix64k (const char* src, char* dst, int compressedSize, int maxDstSize);
+/* Internal test entry points. */
 int LZ4_compress_forceExtDict (LZ4_stream_t* stream, const char* source, char* dest, int srcSize);
+int LZ4_decompress_safe_forceExtDict(const char* source, char* dest,
+                                     int compressedSize, int maxOutputSize,
+                                     const void* dictStart, size_t dictSize);
+int LZ4_decompress_safe_partial_forceExtDict(const char* source, char* dest,
+                                             int compressedSize, int targetOutputSize, int dstCapacity,
+                                             const void* dictStart, size_t dictSize);
 #if defined (__cplusplus)
 }
 #endif
@@ -191,6 +198,221 @@ TEST(decompress_safe_smallBuffers)
                 ASSERT(LZ4_decompress_safe_partial(src, dst, srcSize, dstCapacity, dstCapacity) <= dstCapacity);
                 UT_release(src); UT_release(dst);
     }   }   }
+}
+
+/* Match offset validation and 64 KB-1 prefix dispatch must not form out-of-bounds
+ * pointers before lowPrefix or wrap match + dictSize.
+ * Exact-size allocations catch this under -fsanitize=address,pointer-compare,pointer-subtract
+ * with ASAN_OPTIONS=detect_invalid_pointer_pairs=2.
+ * Short blocks (9..11 bytes, cap=32) exercise safe_decode ;
+ * longer blocks (>= 20 bytes with 15 trailing literals, cap=256) satisfy srcSize >= 18
+ * and dstCapacity >= 64 so every mode enters the fast decode loop. */
+TEST(decompress_safe_offsetPointerBounds)
+{
+    static const int dictSizes[] = { 0, 16, 17, 18, 40, 64, 1024, 64 KB - 1 };
+    static const unsigned char emptyBlock[1] = { 0 };
+
+    /* Safe-loop blocks (srcSize < 18, used with cap = 32) */
+    /* 0 literals, 4-byte match at offset 65535 (reaches buf[0]), 5 literals "12345" -> 9 bytes */
+    static const unsigned char zeroLitMaxOffSafe[9] = {
+        0x00, 0xFF, 0xFF, 0x50, '1', '2', '3', '4', '5'
+    };
+    /* 1 literal 'A', 4-byte match at offset 65535, 5 trailing literals "12345" -> 10 bytes */
+    static const unsigned char maxOffSafe[10] = {
+        0x10, 'A', 0xFF, 0xFF, 0x50, '1', '2', '3', '4', '5'
+    };
+    /* 1 literal 'A', 4-byte match at offset 5, 5 trailing literals "12345" -> 10 bytes */
+    static const unsigned char smallOffSafe[10] = {
+        0x10, 'A', 0x05, 0x00, 0x50, '1', '2', '3', '4', '5'
+    };
+    /* 1 literal 'A', 18-byte match at offset 20 (inDict == 19), 5 literals -> 24 bytes */
+    static const unsigned char fast18Safe[10] = {
+        0x1E, 'A', 0x14, 0x00, 0x50, '1', '2', '3', '4', '5'
+    };
+    /* 1 literal 'A', 20-byte match at offset 10 (straddles extDict -> prefix), 5 literals -> 26 bytes */
+    static const unsigned char straddleSafe[11] = {
+        0x1F, 'A', 0x0A, 0x00, 0x01, 0x50, '1', '2', '3', '4', '5'
+    };
+
+    /* Fast-loop blocks (srcSize >= 20, used with cap = 256) :
+     * 15 trailing literals (0xF0, 0x00, '1'..'f' = 17 bytes) keep ip <= iend - 17 on earlier sequences. */
+    static const unsigned char zeroLitMaxOffFast[20] = {
+        0x00, 0xFF, 0xFF,
+        0xF0, 0x00, '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    static const unsigned char maxOffFast[21] = {
+        0x10, 'A', 0xFF, 0xFF,
+        0xF0, 0x00, '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    static const unsigned char smallOffFast[21] = {
+        0x10, 'A', 0x05, 0x00,
+        0xF0, 0x00, '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    static const unsigned char fast18Fast[21] = {
+        0x1E, 'A', 0x14, 0x00,
+        0xF0, 0x00, '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    static const unsigned char straddleFast[22] = {
+        0x1F, 'A', 0x0A, 0x00, 0x01,
+        0xF0, 0x00, '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    /* 1 literal 'A', 24-byte match at offset 41 (inDict == 40 == ml + 16 : hits fast-loop wildCopy16) -> 40 bytes */
+    static const unsigned char wild16Fast[22] = {
+        0x1F, 'A', 0x29, 0x00, 0x05,
+        0xF0, 0x00, '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    /* 14 literals + 4-byte in-block match (18B), then 18-byte in-block match (offset 18), then 15 literals -> 51 bytes */
+    static const unsigned char extInBlock18Fast[37] = {
+        0xE0, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 0x0E, 0x00,
+        0x0E, 0x12, 0x00,
+        0xF0, 0x00, '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    int mode;
+    size_t di;
+
+    /* NULL dest with 0 or negative capacity must not subtract from NULL (UBSan NULL - 0 / NULL - 64KB) */
+    ASSERT_EQ(LZ4_decompress_safe_withPrefix64k((const char*)emptyBlock, NULL, 1, 0), 0);
+    {   int inSize = 1;
+        ASSERT_EQ(LZ4_decompress_incomplete((const char*)emptyBlock, NULL, &inSize, -1, NULL, 0), -1);
+        ASSERT_EQ(inSize, 1);
+    }
+
+    /* mode 0 : safe loop (cap = 32, short blocks) ; mode 1 : fast decode loop (cap = 256, >= 20-byte blocks) */
+    for (mode = 0; mode < 2; mode++) {
+        int const cap = mode ? 256 : 32;
+        const unsigned char* const bZeroLitMax = mode ? zeroLitMaxOffFast : zeroLitMaxOffSafe;
+        size_t const sZeroLitMax = mode ? sizeof(zeroLitMaxOffFast) : sizeof(zeroLitMaxOffSafe);
+        int const outZeroLitMax = mode ? 19 : 9;
+        const char* const expZeroLitMax = mode ? "PQRS123456789abcdef" : "PQRS12345";
+
+        const unsigned char* const bMaxOff = mode ? maxOffFast : maxOffSafe;
+        size_t const sMaxOff = mode ? sizeof(maxOffFast) : sizeof(maxOffSafe);
+        int const outMaxOff = mode ? 20 : 10;
+        const char* const expMaxOffPrefix = mode ? "AQRSZ123456789abcdef" : "AQRSZ12345";
+
+        const unsigned char* const bSmallOff = mode ? smallOffFast : smallOffSafe;
+        size_t const sSmallOff = mode ? sizeof(smallOffFast) : sizeof(smallOffSafe);
+        int const outSmallOff = mode ? 20 : 10;
+        const char* const expSmallOff = mode ? "ADDDD123456789abcdef" : "ADDDD12345";
+
+        const unsigned char* const bFast18 = mode ? fast18Fast : fast18Safe;
+        size_t const sFast18 = mode ? sizeof(fast18Fast) : sizeof(fast18Safe);
+        int const outFast18 = mode ? 34 : 24;
+        const char* const expFast18 = mode ? "ADDDDDDDDDDDDDDDDDD123456789abcdef" : "ADDDDDDDDDDDDDDDDDD12345";
+
+        const unsigned char* const bStraddle = mode ? straddleFast : straddleSafe;
+        size_t const sStraddle = mode ? sizeof(straddleFast) : sizeof(straddleSafe);
+        int const outStraddle = mode ? 36 : 26;
+        const char* const expStraddle = mode ? "ADDDDDDDDDADDDDDDDDDA123456789abcdef" : "ADDDDDDDDDADDDDDDDDDA12345";
+
+        /* Exact 64 KB - 1 contiguous prefix : withPrefix64k must stay within [buf, buf + 64KB - 1) */
+        {   int const prefixSize = 64 KB - 1;
+            char* const buf = (char*)UT_malloc((size_t)(prefixSize + cap));
+            char* const dst = buf + prefixSize;
+            char* const src0 = (char*)UT_malloc(sZeroLitMax);
+            char* const src = (char*)UT_malloc(sMaxOff);
+            LZ4_streamDecode_t sd;
+            memset(buf, 'Z', (size_t)prefixSize);
+            buf[0] = 'P'; buf[1] = 'Q'; buf[2] = 'R'; buf[3] = 'S';
+            memcpy(src0, bZeroLitMax, sZeroLitMax);
+            memcpy(src, bMaxOff, sMaxOff);
+            ASSERT_EQ(LZ4_decompress_safe_usingDict(src0, dst, (int)sZeroLitMax, cap, buf, prefixSize), outZeroLitMax);
+            ASSERT_MEMEQ(dst, expZeroLitMax, (size_t)outZeroLitMax);
+            ASSERT_EQ(LZ4_decompress_safe_partial_usingDict(src0, dst, (int)sZeroLitMax, cap, cap, buf, prefixSize), outZeroLitMax);
+            ASSERT_MEMEQ(dst, expZeroLitMax, (size_t)outZeroLitMax);
+            ASSERT_EQ(LZ4_decompress_safe_usingDict(src, dst, (int)sMaxOff, cap, buf, prefixSize), outMaxOff);
+            ASSERT_MEMEQ(dst, expMaxOffPrefix, (size_t)outMaxOff);
+            LZ4_setStreamDecode(&sd, buf, prefixSize);
+            ASSERT_EQ(LZ4_decompress_safe_continue(&sd, src0, dst, (int)sZeroLitMax, cap), outZeroLitMax);
+            ASSERT_MEMEQ(dst, expZeroLitMax, (size_t)outZeroLitMax);
+            UT_release(src);
+            UT_release(src0);
+            UT_release(buf);
+        }
+
+        /* noDict invalid offsets in both safe loop and fast loop (offset < 8 and offset >= 8) */
+        {   char* const dst = (char*)UT_malloc((size_t)cap);
+            char* const sMax = (char*)UT_malloc(sMaxOff);
+            char* const sSmall = (char*)UT_malloc(sSmallOff);
+            char* const s18 = (char*)UT_malloc(sFast18);
+            int inSize;
+            memcpy(sMax, bMaxOff, sMaxOff);
+            memcpy(sSmall, bSmallOff, sSmallOff);
+            memcpy(s18, bFast18, sFast18);
+            ASSERT_EQ(LZ4_decompress_safe(sMax, dst, (int)sMaxOff, cap), -3);
+            ASSERT_EQ(LZ4_decompress_safe(sSmall, dst, (int)sSmallOff, cap), -3);
+            ASSERT_EQ(LZ4_decompress_safe(s18, dst, (int)sFast18, cap), -3);
+            ASSERT_EQ(LZ4_decompress_safe_partial(sMax, dst, (int)sMaxOff, cap, cap), -3);
+            ASSERT_EQ(LZ4_decompress_safe_partial(sSmall, dst, (int)sSmallOff, cap, cap), -3);
+            ASSERT_EQ(LZ4_decompress_safe_partial(s18, dst, (int)sFast18, cap, cap), -3);
+            inSize = (int)sMaxOff;
+            ASSERT_EQ(LZ4_decompress_incomplete(sMax, dst, &inSize, cap, NULL, 0), 0);
+            ASSERT_EQ(inSize, 0);
+            UT_release(s18);
+            UT_release(sSmall);
+            UT_release(sMax);
+            UT_release(dst);
+        }
+
+        /* usingExtDict valid and out-of-range offsets across safe loop and fast loop */
+        for (di = 0; di < ARRAY_SIZE(dictSizes); di++) {
+            int const dSize = dictSizes[di];
+            char* const dict = dSize ? (char*)UT_malloc((size_t)dSize) : NULL;
+            char* const dst = (char*)UT_malloc((size_t)cap);
+            int inSize;
+            if (dict) memset(dict, 'D', (size_t)dSize);
+
+            /* smallOff (inDict == 4) : valid when dSize >= 4, -3 when dSize == 0 */
+            {   int const expect = (dSize >= 4) ? outSmallOff : -3;
+                ASSERT_EQ(LZ4_decompress_safe_forceExtDict((const char*)bSmallOff, dst, (int)sSmallOff, cap, dict, (size_t)dSize), expect);
+                ASSERT_EQ(LZ4_decompress_safe_partial_forceExtDict((const char*)bSmallOff, dst, (int)sSmallOff, cap, cap, dict, (size_t)dSize), expect);
+                if (expect == outSmallOff) ASSERT_MEMEQ(dst, expSmallOff, (size_t)outSmallOff);
+                ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)bSmallOff, dst, (int)sSmallOff, cap, dict, dSize), expect);
+            }
+
+            /* fast18 (inDict == 19) : valid when dSize >= 19, -3 otherwise */
+            {   int const expect = (dSize >= 19) ? outFast18 : -3;
+                ASSERT_EQ(LZ4_decompress_safe_forceExtDict((const char*)bFast18, dst, (int)sFast18, cap, dict, (size_t)dSize), expect);
+                if (expect == outFast18) ASSERT_MEMEQ(dst, expFast18, (size_t)outFast18);
+                inSize = (int)sFast18;
+                if (expect == outFast18) {
+                    ASSERT_EQ(LZ4_decompress_incomplete((const char*)bFast18, dst, &inSize, cap, dict, dSize), 19);
+                } else {
+                    ASSERT_EQ(LZ4_decompress_incomplete((const char*)bFast18, dst, &inSize, cap, dict, dSize), 0);
+                }
+            }
+
+            /* straddle (inDict == 9, stretches across extDict -> prefix) */
+            {   int const expect = (dSize >= 9) ? outStraddle : -3;
+                ASSERT_EQ(LZ4_decompress_safe_forceExtDict((const char*)bStraddle, dst, (int)sStraddle, cap, dict, (size_t)dSize), expect);
+                if (expect == outStraddle) {
+                    ASSERT_MEMEQ(dst, expStraddle, (size_t)outStraddle);
+                    ASSERT_EQ(LZ4_decompress_fast_usingDict((const char*)bStraddle, dst, outStraddle, dict, dSize), (int)sStraddle);
+                    ASSERT_MEMEQ(dst, expStraddle, (size_t)outStraddle);
+                } else {
+                    ASSERT_EQ(LZ4_decompress_fast_usingDict((const char*)bStraddle, dst, outStraddle, dict, dSize), -1);
+                }
+            }
+
+            /* maxOff (inDict == 65534) : valid only when dSize >= 65534 */
+            {   int const expect = (dSize >= 65534) ? outMaxOff : -3;
+                ASSERT_EQ(LZ4_decompress_safe_forceExtDict((const char*)bMaxOff, dst, (int)sMaxOff, cap, dict, (size_t)dSize), expect);
+            }
+
+            /* Fast-loop-specific usingExtDict paths : wildCopy16 (ml + 16 <= inDict) and in-block 18-byte match */
+            if (mode == 1) {
+                {   int const expect = (dSize >= 40) ? 40 : -3;
+                    ASSERT_EQ(LZ4_decompress_safe_forceExtDict((const char*)wild16Fast, dst, (int)sizeof(wild16Fast), cap, dict, (size_t)dSize), expect);
+                    if (expect == 40) ASSERT_MEMEQ(dst, "ADDDDDDDDDDDDDDDDDDDDDDDD123456789abcdef", 40);
+                }
+                ASSERT_EQ(LZ4_decompress_safe_forceExtDict((const char*)extInBlock18Fast, dst, (int)sizeof(extInBlock18Fast), cap, dict, (size_t)dSize), 51);
+                ASSERT_MEMEQ(dst, "abcdefghijklmnabcdabcdefghijklmnabcd123456789abcdef", 51);
+            }
+
+            UT_release(dst);
+            if (dict) UT_release(dict);
+        }
+    }
 }
 
 /* error codes : -1 malformed input, -2 decoded data larger than dstCapacity,
@@ -2172,5 +2394,54 @@ TEST(decompress_extDict_handoff64k)
         ASSERT_EQ(LZ4_decompress_safe_continue(&sd, c3, outB + b2, s3, b3), b3);
         ASSERT_MEMEQ(outA, dict, (size_t)b1);
         ASSERT_MEMEQ(outB, src, (size_t)(b2 + b3));
+    }
+}
+
+/* dst near the top of a 32-bit address space with an external dictionary < 64 KB :
+ * safe-loop offset validation must not wrap (match + dictSize) past 4 GB and reject valid matches. */
+TEST(decompress_extDict_dstNearAddressSpaceEnd)
+{
+    enum { dictSize = 32 KB, dstSize = 4 KB };
+    char* const dst = (char*)UT_allocNearAddressSpaceEnd(dstSize);
+    char* dict;
+    char* src;
+    char* cBuf;
+    LZ4_stream_t* stream;
+    int cSize;
+    static const int blockSizes[] = { 32, 2 KB };   /* safe loop (< 64) and fast loop + safe tail */
+    size_t i;
+    if (dst == NULL) return;   /* 64-bit or unsupported platform */
+
+    dict = (char*)UT_malloc(dictSize);
+    src = (char*)UT_malloc(dstSize);
+    cBuf = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND(dstSize));
+    stream = newStream();
+    memcpy(dict, UT_fixedSample(dictSize), dictSize);
+
+    for (i = 0; i < ARRAY_SIZE(blockSizes); i++) {
+        int const bSize = blockSizes[i];
+        memcpy(src, UT_fixedSample((size_t)bSize), (size_t)bSize);
+        /* Force both an external-dictionary match and an in-block prefix match */
+        memcpy(src, dict + dictSize - 16, 16);
+        if (bSize > 64) memcpy(src + 32, src, 32);
+        LZ4_loadDict(stream, dict, dictSize);
+        cSize = LZ4_compress_fast_continue(stream, src, cBuf, bSize, LZ4_COMPRESSBOUND(dstSize), 1);
+        ASSERT(cSize > 0);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict(cBuf, dst, cSize, bSize, dict, dictSize), bSize);
+        ASSERT_MEMEQ(dst, src, (size_t)bSize);
+        ASSERT_EQ(LZ4_decompress_safe_partial_usingDict(cBuf, dst, cSize, bSize, bSize, dict, dictSize), bSize);
+        ASSERT_MEMEQ(dst, src, (size_t)bSize);
+    }
+
+    /* Out-of-range offset beyond dictSize must still be rejected with -3 (safe loop and fast loop) */
+    {   static const unsigned char oobSafe[10] = {
+            0x10, 'A', 0xFF, 0xFF, 0x50, '1', '2', '3', '4', '5'
+        };
+        static const unsigned char oobFast[21] = {
+            0x10, 'A', 0xFF, 0xFF,
+            0xF0, 0x00, '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+        };
+        ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)oobSafe, dst, (int)sizeof(oobSafe), 32, dict, dictSize), -3);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)oobFast, dst, (int)sizeof(oobFast), dstSize, dict, dictSize), -3);
     }
 }

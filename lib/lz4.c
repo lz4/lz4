@@ -2210,7 +2210,7 @@ LZ4_decompress_unsafe_generic(
     const BYTE* ip = istart;
     BYTE* op = (BYTE*)ostart;
     BYTE* oend;
-    const BYTE* const prefixStart = ostart - prefixSize;
+    const BYTE* const prefixStart = prefixSize ? (ostart - prefixSize) : ostart;
 
     DEBUGLOG(5, "LZ4_decompress_unsafe_generic");
     if (dictStart == NULL) assert(dictSize == 0);
@@ -2252,32 +2252,34 @@ LZ4_decompress_unsafe_generic(
 
             if ((size_t)(oend-op) < ml) return -1; /* output buffer overflow */
 
-            {   const BYTE* match = op - offset;
-
-                /* out of range */
-                if (offset > (size_t)(op - prefixStart) + dictSize) {
-                    DEBUGLOG(6, "offset out of range");
-                    return -1;
-                }
+            {   size_t const prefixAvail = (size_t)(op - prefixStart);
+                const BYTE* match;
 
                 /* check special case : extDict */
-                if (offset > (size_t)(op - prefixStart)) {
+                if (offset > prefixAvail) {
                     /* extDict scenario */
-                    const BYTE* const dictEnd = dictStart + dictSize;
-                    const BYTE* extMatch = dictEnd - (offset - (size_t)(op-prefixStart));
-                    size_t const extml = (size_t)(dictEnd - extMatch);
-                    if (extml > ml) {
-                        /* match entirely within extDict */
-                        LZ4_memmove(op, extMatch, ml);
-                        op += ml;
-                        ml = 0;
-                    } else {
-                        /* match split between extDict & prefix */
-                        LZ4_memmove(op, extMatch, extml);
-                        op += extml;
-                        ml -= extml;
+                    size_t const inDict = offset - prefixAvail;
+                    if (inDict > dictSize) {
+                        DEBUGLOG(6, "offset out of range");
+                        return -1;
+                    }
+                    {   const BYTE* const dictEnd = dictStart + dictSize;
+                        const BYTE* const extMatch = dictEnd - inDict;
+                        if (inDict > ml) {
+                            /* match entirely within extDict */
+                            LZ4_memmove(op, extMatch, ml);
+                            op += ml;
+                            ml = 0;
+                        } else {
+                            /* match split between extDict & prefix */
+                            LZ4_memmove(op, extMatch, inDict);
+                            op += inDict;
+                            ml -= inDict;
+                        }
                     }
                     match = prefixStart;
+                } else {
+                    match = op - offset;
                 }
 
                 /* match copy - slow variant, supporting overlap copy */
@@ -2369,6 +2371,7 @@ LZ4_FORCE_INLINE BYTE*
 LZ4_copyExtDictMatch(BYTE* op, size_t inDict, size_t length,
                      const BYTE* lowPrefix, const BYTE* dictEnd)
 {
+    assert(inDict > 0);
     if (length <= inDict) {
         /* match fits entirely within external dictionary : just copy */
         LZ4_memmove(op, dictEnd - inDict, length);
@@ -2445,7 +2448,10 @@ LZ4_decompress_generic(
         const BYTE* iendRvlMatch;
 
         /* shared by both loops : the fast loop can hand over a decoded match (safe_match_copy) */
-        const BYTE* match;
+        const BYTE* match = NULL;
+#if LZ4_FAST_DEC_LOOP
+        uptrval matchAddr = 0;
+#endif
         size_t offset;
         size_t ml;   /* match length */
 
@@ -2454,6 +2460,7 @@ LZ4_decompress_generic(
         BYTE* seqOp = NULL;
 
         assert(lowPrefix <= op);
+        assert((dict != noDict) || (dictSize == 0));
 
     /* LZ4_FAST_DEC_LOOP:
      * designed for modern OoO performance cpus,
@@ -2468,14 +2475,16 @@ LZ4_decompress_generic(
             DEBUGLOG(6, "move to safe decode loop");
             goto safe_decode;
         }
-        /* Ring buffer restarting at its beginning : the oldest referenced history (max distance behind op)
+        /* Low addresses (< 64 KB) : (uptrval)op - offset could wrap below 0 in the fast loop
+         * (for both noDict and usingExtDict) ; the safe loop compares offset against (op - lowPrefix).
+         * Ring buffer restarting at its beginning : the oldest referenced history (max distance behind op)
          * lies in the external dictionary, ahead of op, always at the same distance.
          * Rings sized with the former LZ4_DECODER_RING_BUFFER_SIZE() (margin 14, up to v1.10.0)
          * still work, but leave as little as 16 bytes :
          * the fast loop's wide copies could overwrite it, the safe loop's can't. */
-        if ( (dict==usingExtDict)
-          && ( ((uptrval)lowPrefix < (64 KB))
-            || ((uptrval)dictEnd - (uptrval)lowPrefix - LZ4_DISTANCE_ABSOLUTE_MAX < FASTLOOP_SAFE_DISTANCE) ) ) {
+        if ( unlikely((dict != withPrefix64k) && ((uptrval)lowPrefix < (64 KB)))
+          || unlikely((dict == usingExtDict)
+              && ((uptrval)dictEnd - (uptrval)lowPrefix - LZ4_DISTANCE_ABSOLUTE_MAX < FASTLOOP_SAFE_DISTANCE)) ) {
             DEBUGLOG(6, "history just ahead or low address : move to safe decode loop");
             goto safe_decode;
         }
@@ -2492,6 +2501,7 @@ LZ4_decompress_generic(
             const uptrval dictFloor = ((dict == usingExtDict) && (dictSize < (64 KB)))
                 ? ((uptrval)lowPrefix - dictSize) : 0;
             (void)dictFloor;
+            assert((dict == withPrefix64k) || ((uptrval)lowPrefix >= (64 KB)));
         DEBUGLOG(6, "using fast decode loop");
         while (1) {
             unsigned token;
@@ -2545,8 +2555,16 @@ LZ4_decompress_generic(
             /* get offset */
             offset = LZ4_readLE16(ip); ip+=2;
             DEBUGLOG(6, "blockPos%6u: offset = %u", (unsigned)(op-(BYTE*)dst), (unsigned)offset);
-            match = op - offset;
-            assert(match <= op);  /* overflow check */
+            if (dict == withPrefix64k) {
+                /* 64 KB - 1 contiguous prefix guarantees op - offset is always in-bounds */
+                match = op - offset;
+                matchAddr = 0;
+                assert(match <= op);
+            } else {
+                /* Validate via integer arithmetic before forming (op - offset) so out-of-bounds
+                 * match pointers are never formed ; the entry guard ensures no wraparound below 0. */
+                matchAddr = (uptrval)op - offset;
+            }
 
             /* get matchlength */
             ml = token & ML_MASK;
@@ -2577,8 +2595,8 @@ LZ4_decompress_generic(
             }
 
             /* match length from token only (<= 18), no overlap : copy 18 bytes */
-            if ( ((token & ML_MASK) != ML_MASK) && (offset >= 8) ) {
-                if ((dict == withPrefix64k) || ((dict == noDict) && (match >= lowPrefix))) {
+            if ( ((token & ML_MASK) != ML_MASK) && likely(offset >= 8) ) {
+                if (dict == withPrefix64k) {
                     assert(match >= lowPrefix);
                     assert(match <= op);
                     assert(op + 18 <= oend);
@@ -2586,12 +2604,22 @@ LZ4_decompress_generic(
                     op += ml;
                     continue;
                 }
+                if ((dict == noDict) && likely(matchAddr >= (uptrval)lowPrefix)) {
+                    const BYTE* const m = (const BYTE*)matchAddr;
+                    assert(m >= lowPrefix);
+                    assert(op + 18 <= oend);
+                    LZ4_copy18(op, m);
+                    op += ml;
+                    continue;
+                }
                 if (dict == usingExtDict) {
-                    /* branchless select between prefix (match) and external dictionary (dictEnd - inDict) */
-                    if (unlikely((uptrval)match < dictFloor)) goto _offset_error;
-                    {   uptrval const inDict = (uptrval)lowPrefix - (uptrval)match;
-                        if (likely((uptrval)(inDict - 1) >= 17)) {
-                            const BYTE* const m = (match < lowPrefix) ? (dictEnd - inDict) : match;
+                    /* branchless select between prefix and external dictionary (dictEnd - inDict) */
+                    if (unlikely(matchAddr < dictFloor)) goto _offset_error;
+                    {   uptrval const negInDict = matchAddr - (uptrval)lowPrefix;
+                        if (likely(negInDict < (uptrval)0 - 17)) {
+                            const BYTE* const m = (matchAddr < (uptrval)lowPrefix)
+                                ? (dictEnd - ((uptrval)lowPrefix - matchAddr))
+                                : (const BYTE*)matchAddr;
                             assert(op + 18 <= oend);
                             LZ4_copy18(op, m);
                             op += ml;
@@ -2604,14 +2632,14 @@ LZ4_decompress_generic(
             /* match ends far from oend : no end-of-block condition to check */
             assert(op + ml < oend - FASTLOOP_SAFE_DISTANCE);
 
-            if ( (dict == usingExtDict) ? unlikely((uptrval)match < dictFloor)
-                                        : (checkOffset && unlikely(match + dictSize < lowPrefix)) ) {
-                DEBUGLOG(5, "Error : pos=%zi, offset=%zi => outside buffers", op-lowPrefix, op-match);
+            if ( (dict == usingExtDict) ? unlikely(matchAddr < dictFloor)
+                                        : ((dict == noDict) && unlikely(matchAddr < (uptrval)lowPrefix)) ) {
+                DEBUGLOG(5, "Error : pos=%zi, offset=%zu => outside buffers", op-lowPrefix, offset);
                 goto _offset_error;
             }
             /* match starting within external dictionary */
-            if ((dict==usingExtDict) && (match < lowPrefix)) {
-                size_t const inDict = (size_t)(lowPrefix - match);
+            if ((dict==usingExtDict) && (matchAddr < (uptrval)lowPrefix)) {
+                size_t const inDict = (size_t)((uptrval)lowPrefix - matchAddr);
                 assert(dictEnd != NULL);
                 if (ml + 16 <= inDict) {
                     /* match within dictionary, followed by 16 more bytes of dictionary : wild copy */
@@ -2624,6 +2652,7 @@ LZ4_decompress_generic(
             }
 
             /* copy match within block */
+            if (dict != withPrefix64k) match = (const BYTE*)matchAddr;
             cpy = op + ml;
 
             assert((op <= oend) && (oend-op >= 64));
@@ -2646,6 +2675,10 @@ LZ4_decompress_generic(
         shortoend    = oend - 14 /*maxLL*/ - 18 /*maxML*/;
         iendRvlLit   = iend - RUN_MASK;
         iendRvlMatch = iend - (1 + LASTLITERALS);
+        if (dict == noDict) {
+            if (unlikely(matchAddr < (uptrval)lowPrefix)) goto _offset_error;
+            match = (const BYTE*)matchAddr;
+        }
         goto safe_match_copy_body;
     safe_decode:
 #endif
@@ -2701,15 +2734,15 @@ LZ4_decompress_generic(
                 /* The second stage: prepare for match copying, decode full info.
                  * If it doesn't work out, the info won't be wasted. */
                 offset = LZ4_readLE16(ip); ip += 2;
-                match = op - offset;
-                assert(match <= op); /* check overflow */
+                if (dict == withPrefix64k) match = op - offset;
                 ml = token & ML_MASK;
                 DEBUGLOG(7, "blockPos%6u: matchLength token = %u (len=%u)", (unsigned)(op-(BYTE*)dst), (unsigned)ml, (unsigned)ml + 4);
 
                 /* Do not deal with overlapping matches. */
                 if ( (ml != ML_MASK)
                   && (offset >= 8)
-                  && (dict==withPrefix64k || match >= lowPrefix) ) {
+                  && ((dict == withPrefix64k) || (offset <= (size_t)(op - lowPrefix))) ) {
+                    if (dict != withPrefix64k) match = op - offset;
                     /* Copy the match. */
                     LZ4_copy18(op, match);
                     op += ml + MINMATCH;
@@ -2761,7 +2794,7 @@ LZ4_decompress_generic(
 
                 /* get offset */
                 offset = LZ4_readLE16(ip); ip+=2;
-                match = op - offset;
+                if (dict == withPrefix64k) match = op - offset;
 
                 /* get matchlength */
                 ml = token & ML_MASK;
@@ -2778,22 +2811,33 @@ LZ4_decompress_generic(
             }
             ml += MINMATCH;
 
+            /* Compare offset against (op - lowPrefix) before subtracting from op :
+             * avoids underflow at low addresses (< 64 KB), match + dictSize wraparound near 4 GB on 32-bit,
+             * and forming out-of-bounds pointers before lowPrefix. */
+            if (dict == noDict) {
+                if (unlikely(offset > (size_t)(op - lowPrefix))) goto _offset_error;
+                match = op - offset;
+            }
 #if LZ4_FAST_DEC_LOOP
         safe_match_copy_body:
 #endif
-            /* literals copied, match fully decoded (ml includes MINMATCH), offset not validated yet */
-            if ((checkOffset) && (unlikely(match + dictSize < lowPrefix))) goto _offset_error;   /* Error : offset outside buffers */
+            /* literals copied, match fully decoded (ml includes MINMATCH) */
             assert(op <= oend);
-
-            /* match starting within external dictionary */
-            if ((dict==usingExtDict) && (match < lowPrefix)) {
-                if (unlikely(ml + LASTLITERALS > (size_t)(oend - op))) {
-                    if (partialDecoding) ml = MIN(ml, (size_t)(oend-op));
-                    else goto _dst_too_small;
+            if (dict == usingExtDict) {
+                size_t const prefixAvail = (size_t)(op - lowPrefix);
+                if (offset <= prefixAvail) {
+                    match = op - offset;
+                } else {
+                    size_t const inDict = offset - prefixAvail;
+                    if (checkOffset && unlikely(inDict > dictSize)) goto _offset_error;
+                    if (unlikely(ml + LASTLITERALS > (size_t)(oend - op))) {
+                        if (partialDecoding) ml = MIN(ml, (size_t)(oend - op));
+                        else goto _dst_too_small;
+                    }
+                    assert(dictEnd != NULL);
+                    op = LZ4_copyExtDictMatch(op, inDict, ml, lowPrefix, dictEnd);
+                    continue;
                 }
-                assert(dictEnd != NULL);
-                op = LZ4_copyExtDictMatch(op, (size_t)(lowPrefix - match), ml, lowPrefix, dictEnd);
-                continue;
             }
             assert(match >= lowPrefix);
 
@@ -2876,9 +2920,11 @@ int LZ4_decompress_fast(const char* source, char* dest, int originalSize)
 LZ4_FORCE_O2 /* Exported, an obsolete API function. */
 int LZ4_decompress_safe_withPrefix64k(const char* source, char* dest, int compressedSize, int maxOutputSize)
 {
+    const BYTE* const lowPrefix = ((dest != NULL) && (maxOutputSize > 0))
+        ? (const BYTE*)dest - LZ4_DISTANCE_ABSOLUTE_MAX : (const BYTE*)dest;
     return LZ4_decompress_generic(source, dest, compressedSize, maxOutputSize,
                                   decode_full_block, withPrefix64k,
-                                  (BYTE*)dest - 64 KB, NULL, 0,
+                                  lowPrefix, NULL, 0,
                                   complete_input, NULL);
 }
 
@@ -2886,10 +2932,13 @@ LZ4_FORCE_O2
 static int LZ4_decompress_safe_partial_withPrefix64k(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity)
 {
     dstCapacity = MIN(targetOutputSize, dstCapacity);
-    return LZ4_decompress_generic(source, dest, compressedSize, dstCapacity,
-                                  partial_decode, withPrefix64k,
-                                  (BYTE*)dest - 64 KB, NULL, 0,
-                                  complete_input, NULL);
+    {   const BYTE* const lowPrefix = ((dest != NULL) && (dstCapacity > 0))
+            ? (const BYTE*)dest - LZ4_DISTANCE_ABSOLUTE_MAX : (const BYTE*)dest;
+        return LZ4_decompress_generic(source, dest, compressedSize, dstCapacity,
+                                      partial_decode, withPrefix64k,
+                                      lowPrefix, NULL, 0,
+                                      complete_input, NULL);
+    }
 }
 
 /* Another obsolete API function, paired with the previous one. */
@@ -2897,16 +2946,17 @@ int LZ4_decompress_fast_withPrefix64k(const char* source, char* dest, int origin
 {
     return LZ4_decompress_unsafe_generic(
                 (const BYTE*)source, (BYTE*)dest, originalSize,
-                64 KB, NULL, 0);
+                ((dest != NULL) && (originalSize > 0)) ? LZ4_DISTANCE_ABSOLUTE_MAX : 0, NULL, 0);
 }
 
 LZ4_FORCE_O2
 static int LZ4_decompress_safe_withSmallPrefix(const char* source, char* dest, int compressedSize, int maxOutputSize,
                                                size_t prefixSize)
 {
+    assert(prefixSize > 0);
     return LZ4_decompress_generic(source, dest, compressedSize, maxOutputSize,
                                   decode_full_block, noDict,
-                                  (BYTE*)dest-prefixSize, NULL, 0,
+                                  (const BYTE*)dest - prefixSize, NULL, 0,
                                   complete_input, NULL);
 }
 
@@ -2914,10 +2964,11 @@ LZ4_FORCE_O2
 static int LZ4_decompress_safe_partial_withSmallPrefix(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity,
                                                size_t prefixSize)
 {
+    assert(prefixSize > 0);
     dstCapacity = MIN(targetOutputSize, dstCapacity);
     return LZ4_decompress_generic(source, dest, compressedSize, dstCapacity,
                                   partial_decode, noDict,
-                                  (BYTE*)dest-prefixSize, NULL, 0,
+                                  (const BYTE*)dest - prefixSize, NULL, 0,
                                   complete_input, NULL);
 }
 
@@ -2962,9 +3013,11 @@ LZ4_FORCE_INLINE
 int LZ4_decompress_safe_doubleDict(const char* source, char* dest, int compressedSize, int maxOutputSize,
                                    size_t prefixSize, const void* dictStart, size_t dictSize)
 {
+    assert(prefixSize > 0);
     return LZ4_decompress_generic(source, dest, compressedSize, maxOutputSize,
                                   decode_full_block, usingExtDict,
-                                  (BYTE*)dest-prefixSize, (const BYTE*)dictStart, dictSize,
+                                  (const BYTE*)dest - prefixSize,
+                                  (const BYTE*)dictStart, dictSize,
                                   complete_input, NULL);
 }
 
@@ -2976,7 +3029,7 @@ static int LZ4_decompress_incomplete_withPrefix(const char* src, char* dst, int 
 {
     return LZ4_decompress_generic(src, dst, srcSize, dstCapacity,
                                   decode_full_block, noDict,
-                                  (BYTE*)dst - prefixSize, NULL, 0,
+                                  prefixSize ? (const BYTE*)dst - prefixSize : (const BYTE*)dst, NULL, 0,
                                   incomplete_input, srcEndPtr);
 }
 
