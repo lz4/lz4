@@ -152,6 +152,47 @@ TEST(decompress_safe_ipAtIend)
         ASSERT(LZ4_decompress_safe((const char*)block, decoded, sizeof(block), dstCapacities[n]) < 0);
 }
 
+/* End-of-buffer parsing limits (iend-16, oend-32, iend-64, ...) must not form
+ * out-of-bounds pointers before small buffers (#2310).
+ * Exact-size allocations catch this under -fsanitize=address,pointer-compare,pointer-subtract
+ * with ASAN_OPTIONS=detect_invalid_pointer_pairs=2 */
+TEST(decompress_safe_smallBuffers)
+{
+    /* #2310 exact 25-byte block : decodes to "abcdefghijklmnoabcdefghijkl" */
+    static const unsigned char block2310[25] = {
+        0xf3, 0x00, 'a','b','c','d','e','f','g','h','i','j','k','l','m','n','o',
+        0x0f, 0x00, 0x50, 'h','i','j','k','l'
+    };
+    static const unsigned char blocks[][14] = {
+        { 0xf0, 0x00, 0x01, 0x00, 0x0f, 0x00, 0x01, 0x00 },   /* long literals, long match */
+        { 0x1f, 0x41, 0x01, 0x00, 0xff, 0x00 },               /* 1 literal, long match */
+        { 0xff, 0xff, 0xff, 0x01, 0x00 },                     /* literal length beyond input */
+        { 0x30, 0x41, 0x42, 0x43, 0x01, 0x00,
+          0x50, 0x41, 0x42, 0x43, 0x44, 0x45, 0x01, 0x00 }    /* short literals & matches */
+    };
+    unsigned b;
+    int srcSize, dstCapacity;
+
+    {   char* const src = (char*)UT_malloc(sizeof(block2310));
+        char* const dst = (char*)UT_malloc(64);
+        memcpy(src, block2310, sizeof(block2310));
+        ASSERT_EQ(LZ4_decompress_safe(src, dst, (int)sizeof(block2310), 64), 27);
+        ASSERT_MEMEQ(dst, "abcdefghijklmnoabcdefghijkl", 27);
+        UT_release(src); UT_release(dst);
+    }
+    for (b = 0; b < ARRAY_SIZE(blocks); b++) {
+        for (srcSize = 1; srcSize <= 72; srcSize++) {
+            for (dstCapacity = 1; dstCapacity <= 72; dstCapacity++) {
+                char* const src = (char*)UT_malloc((size_t)srcSize);
+                char* const dst = (char*)UT_malloc((size_t)dstCapacity);
+                memset(src, 0, (size_t)srcSize);
+                memcpy(src, blocks[b], MIN((size_t)srcSize, sizeof(blocks[0])));
+                ASSERT(LZ4_decompress_safe(src, dst, srcSize, dstCapacity) <= dstCapacity);
+                ASSERT(LZ4_decompress_safe_partial(src, dst, srcSize, dstCapacity, dstCapacity) <= dstCapacity);
+                UT_release(src); UT_release(dst);
+    }   }   }
+}
+
 /* error codes : -1 malformed input, -2 decoded data larger than dstCapacity,
  * -3 reference before the start of output (missing dictionary).
  * Fixed content : the block must reference the dictionary */
@@ -1186,6 +1227,41 @@ TEST(compress_fast_continue_beyond2GB)
     }
 }
 
+/* Crossing 2 GB (LZ4_renormDictT()) when dictionary == NULL and dictSize == 0
+ * must not perform NULL pointer arithmetic */
+TEST(compress_fast_continue_beyond2GB_nullDict)
+{
+    enum { chunkSize = 1 MB, smallSize = 32 };   /* < LZ4_CLEAR_TABLE_THRESHOLD for all LZ4_MEMORY_USAGE */
+    int const dstCap = LZ4_COMPRESSBOUND(chunkSize);
+    char* const zbuf = (char*)UT_malloc((size_t)chunkSize + 16);
+    char* const dst  = (char*)UT_malloc((size_t)dstCap);
+    const char* const src = (const char*)UT_fixedSample(smallSize);
+    char* const decoded = (char*)UT_malloc(smallSize);
+    LZ4_stream_t* const baseStream = newStream();
+    LZ4_stream_t* const stream = newStream();
+    int n, mode;
+    memset(zbuf, 0, (size_t)chunkSize + 16);
+
+    for (n = 0; n < 2048; n++) {
+        ASSERT(LZ4_compress_fast_continue(baseStream, zbuf + (n & 1), dst, chunkSize, dstCap, 1) > 0);
+    }
+
+    for (mode = 0; mode < 2; mode++) {
+        int cSize;
+        memcpy(stream, baseStream, sizeof(*stream));
+        if (mode == 0) {
+            ASSERT_EQ(LZ4_compress_fast_continue(stream, NULL, dst, 0, dstCap, 1), 1);
+            ASSERT_EQ(dst[0], 0);
+        } else {
+            ASSERT_EQ(LZ4_saveDict(stream, NULL, 0), 0);
+        }
+        cSize = LZ4_compress_fast_continue(stream, src, dst, smallSize, dstCap, 1);
+        ASSERT(cSize > 0);
+        ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, smallSize), smallSize);
+        ASSERT_MEMEQ(decoded, src, smallSize);
+    }
+}
+
 
 
 /*-************************************
@@ -1333,8 +1409,10 @@ TEST(compress_extDictNearAddressSpaceEnd)
     }
 }
 
-/* The length extension fits, but adding MINMATCH changes the end address.
- * Exercise both decoding loops, with and without an external dictionary. */
+/* The length extension fits, but adding MINMATCH would wrap op + ml past the
+ * 32-bit address space. Remaining-size checks reject full-block decoding as
+ * dst-too-small (-2) and let partial decoding fill capacity, in both loops
+ * and with or without an external dictionary. */
 TEST(decompress_safe_matchLengthEnd)
 {
     int const capacities[] = { 32, 256 };
@@ -1375,13 +1453,13 @@ TEST(decompress_safe_matchLengthEnd)
             int consumed = cSize;
             memset(dst, 0xA5, (size_t)capacity + sizeof(sentinel));
             block[9] = 8;
-            ASSERT_EQ(LZ4_decompress_safe((const char*)block, dst, cSize, capacity), -1);
-            ASSERT_EQ(LZ4_decompress_safe_partial((const char*)block, dst, cSize, capacity, capacity), -1);
+            ASSERT_EQ(LZ4_decompress_safe((const char*)block, dst, cSize, capacity), -2);
+            ASSERT_EQ(LZ4_decompress_safe_partial((const char*)block, dst, cSize, capacity, capacity), capacity);
             block[9] = 32;   /* the match starts in the external dictionary */
-            ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block, dst, cSize, capacity, dict, sizeof(dict)), -1);
-            ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)block, dst, cSize, capacity, capacity, dict, sizeof(dict)), -1);
+            ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)block, dst, cSize, capacity, dict, sizeof(dict)), -2);
+            ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)block, dst, cSize, capacity, capacity, dict, sizeof(dict)), capacity);
             ASSERT(LZ4_setStreamDecode(&stream, dict, sizeof(dict)));
-            ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block, dst, cSize, capacity), -1);
+            ASSERT_EQ(LZ4_decompress_safe_continue(&stream, (const char*)block, dst, cSize, capacity), -2);
             ASSERT_EQ(LZ4_decompress_incomplete((const char*)block, dst, &consumed, capacity, dict, sizeof(dict)), 0);
             ASSERT_EQ(consumed, 0);
             ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
@@ -1418,6 +1496,32 @@ TEST(compress_dstNearAddressSpaceEnd)
         ASSERT_MEMEQ(decoded, input, (size_t)consumed);
     }
     ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
+}
+
+/* dst near the top of a 32-bit address space with an external dictionary < 64 KB :
+ * safe-loop offset validation must not wrap (match + dictSize) past 4 GB and reject valid matches. */
+TEST(decompress_extDict_dstNearAddressSpaceEnd)
+{
+    enum { dictSize = 48 KB, dstSize = 4 KB };
+    /* 1 literal 'A', 4-byte extDict match (offset 10 -> inDict 9), 5 trailing literals */
+    static const unsigned char extMatch[10] = { 0x10, 'A', 0x0A, 0x00, 0x50, '1', '2', '3', '4', '5' };
+    /* 4 literals "ABCD", 4-byte in-block match (offset 4), 5 trailing literals */
+    static const unsigned char inBlockMatch[13] = { 0x40, 'A', 'B', 'C', 'D', 0x04, 0x00, 0x50, '1', '2', '3', '4', '5' };
+    /* 1 literal 'A', 4-byte match at offset 65535 (inDict 65534 > dictSize) */
+    static const unsigned char oobMatch[10] = { 0x10, 'A', 0xFF, 0xFF, 0x50, '1', '2', '3', '4', '5' };
+    char* const dst = (char*)UT_allocNearAddressSpaceEnd(dstSize);
+    char* dict;
+    if (dst == NULL) return;   /* 64-bit or unsupported platform */
+
+    dict = (char*)UT_malloc(dictSize);
+    memset(dict, 'D', dictSize);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)extMatch, dst, (int)sizeof(extMatch), 32, dict, dictSize), 10);
+    ASSERT_MEMEQ(dst, "ADDDD12345", 10);
+    ASSERT_EQ(LZ4_decompress_safe_partial_usingDict((const char*)extMatch, dst, (int)sizeof(extMatch), 32, 32, dict, dictSize), 10);
+    ASSERT_MEMEQ(dst, "ADDDD12345", 10);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)inBlockMatch, dst, (int)sizeof(inBlockMatch), 32, dict, dictSize), 13);
+    ASSERT_MEMEQ(dst, "ABCDABCD12345", 13);
+    ASSERT_EQ(LZ4_decompress_safe_usingDict((const char*)oobMatch, dst, (int)sizeof(oobMatch), 32, dict, dictSize), -3);
 }
 
 /* dst near the top of the address space, input longer than the room left, data which still fits :

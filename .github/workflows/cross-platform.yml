@@ -104,7 +104,7 @@ jobs:
   mingw:
     # recent MinGW-w64 toolchains. clang adds -Wconversion : on Windows, long is 32-bit
     name: MinGW ${{ matrix.msystem }} ${{ matrix.cc }}
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os || 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +112,7 @@ jobs:
           - { msystem: MINGW64, cc: gcc }
           - { msystem: MINGW64, cc: clang, cflags: -Wconversion -Wno-sign-conversion }
           - { msystem: MINGW32, cc: gcc }
+          - { msystem: CLANGARM64, cc: clang, cflags: -Wconversion -Wno-sign-conversion, os: windows-11-arm }
     defaults:
       run:
         shell: msys2 {0}

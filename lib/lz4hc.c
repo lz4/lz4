@@ -440,7 +440,7 @@ static int LZ4HC_encodeLastLiterals (
         *op++ = (BYTE)(lastRunSize << ML_BITS);
     }
     assert(lastRunSize <= (size_t)(dstEnd - op));
-    LZ4_memcpy(op, anchor, lastRunSize);
+    LZ4_memmove(op, anchor, lastRunSize);   /* in-place compression : ranges can overlap */
     op += lastRunSize;
     return 0;
 
@@ -1048,7 +1048,7 @@ LZ4HC_patternSegment(const LZ4HC_CCtx_internal* hc4, U32 candidateIdx, U32 patte
 
     back = LZ4HC_reverseCountPattern(matchPtr, extDict ? dictStart : prefixPtr, pattern);
     if (!extDict && matchPtr - back == prefixPtr && dictIdx < prefixIdx) {   /* continues into the external dictionary */
-        U32 const rotatedPattern = LZ4HC_rotatePattern((U32)(-(int)back), pattern);
+        U32 const rotatedPattern = LZ4HC_rotatePattern((U32)(0 - back), pattern);
         back += LZ4HC_reverseCountPattern(dictEnd, dictStart, rotatedPattern);
     }
     /* don't go below lowestMatchIndex */
@@ -1846,6 +1846,9 @@ void LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream, const LZ4_streamHC
     const LZ4HC_CCtx_internal* dictCtx = (dictionary_stream == NULL) ? NULL :
         &(dictionary_stream->internal_donotuse);
 
+    assert(working_stream != NULL);
+    assert(working_stream != dictionary_stream);
+
     /* A state without content (new, or reset since loading) is an empty dictionary, as in LZ4_attach_dictionary() :
      * its tables don't match any buffer, so it's not attached */
     if ((dictCtx != NULL) && (dictCtx->end == dictCtx->prefixStart)) {
@@ -1867,7 +1870,7 @@ static void LZ4HC_setExternalDict(LZ4HC_CCtx_internal* ctxPtr, const BYTE* newBl
     if (LZ4HC_getCLevelParams(ctxPtr->compressionLevel).strat != lz4mid) {
         U32 const endIdx = ctxPtr->dictLimit + (U32)(ctxPtr->end - ctxPtr->prefixStart);
         U32 idx;
-        if (ctxPtr->end >= ctxPtr->prefixStart + 4)
+        if ((size_t)(ctxPtr->end - ctxPtr->prefixStart) >= 4)
             LZ4HC_Insert (ctxPtr, ctxPtr->end-3);  /* Referencing remaining dictionary content */
         /* last positions can't be inserted : don't leave stale chains from previous history */
         for (idx = ctxPtr->nextToUpdate; idx < endIdx; idx++)
@@ -1908,16 +1911,17 @@ LZ4_compressHC_continue_generic (LZ4_streamHC_t* LZ4_streamHCPtr,
         *dst = 0;
         return 1;
     }
-    /* auto-init if forgotten */
-    if (ctxPtr->prefixStart == NULL)
-        LZ4HC_init_internal (ctxPtr, (const BYTE*) src);
-
     /* Check overflow */
-    if ((size_t)(ctxPtr->end - ctxPtr->prefixStart) + ctxPtr->dictLimit > 2 GB) {
+    if ((ctxPtr->prefixStart != NULL)
+      && ((size_t)(ctxPtr->end - ctxPtr->prefixStart) + ctxPtr->dictLimit + (size_t)*srcSizePtr > 2 GB)) {
         size_t dictSize = (size_t)(ctxPtr->end - ctxPtr->prefixStart);
         if (dictSize > 64 KB) dictSize = 64 KB;
         LZ4_loadDictHC(LZ4_streamHCPtr, (const char*)(ctxPtr->end) - dictSize, (int)dictSize);
     }
+
+    /* auto-init if forgotten (or reset to empty above) */
+    if (ctxPtr->prefixStart == NULL)
+        LZ4HC_init_internal (ctxPtr, (const BYTE*) src);
 
     /* Check if blocks follow each other */
     if ((const BYTE*)src != ctxPtr->end)
@@ -1981,6 +1985,8 @@ int LZ4_saveDictHC (LZ4_streamHC_t* LZ4_streamHCPtr, char* safeBuffer, int dictS
         streamPtr->dictLimit = endIndex - (U32)dictSize;
         streamPtr->lowLimit = endIndex - (U32)dictSize;
         streamPtr->dictStart = streamPtr->prefixStart;
+        if ((size_t)dictSize < prefixSize)
+            streamPtr->dictCtx = NULL;   /* prefix truncated : attached dictionary is no longer adjacent to lowLimit */
         if (streamPtr->nextToUpdate < streamPtr->dictLimit)
             streamPtr->nextToUpdate = streamPtr->dictLimit;
     }
@@ -2458,7 +2464,7 @@ int LZ4_compressHC2_limitedOutput_continue (void* LZ4HC_Data, const char* src, c
 char* LZ4_slideInputBufferHC(void* LZ4HC_Data)
 {
     LZ4HC_CCtx_internal* const s = &((LZ4_streamHC_t*)LZ4HC_Data)->internal_donotuse;
-    const BYTE* const bufferStart = s->prefixStart - s->dictLimit + s->lowLimit;
+    const BYTE* const bufferStart = (s->prefixStart == NULL) ? NULL : (s->prefixStart - (s->dictLimit - s->lowLimit));
     LZ4_resetStreamHC_fast((LZ4_streamHC_t*)LZ4HC_Data, s->compressionLevel);
     /* ugly conversion trick, required to evade (const char*) -> (char*) cast-qual warning :( */
     return (char*)(uptrval)bufferStart;

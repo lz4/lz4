@@ -15,8 +15,10 @@ set -x
 
 lz4 -dc $SKIPFILE
 lz4 -dc < $SKIPFILE
-printf "Hello from Valid Frame!\n" | lz4 -c > $FPREFIX.lz4
-cat $SKIPFILE $FPREFIX.lz4 $SKIPFILE | lz4 -dc
+printf "Hello from Valid Frame!\n" > $FPREFIX-src
+lz4 -c < $FPREFIX-src > $FPREFIX.lz4
+cat $SKIPFILE $FPREFIX.lz4 $SKIPFILE | lz4 -dc > $FPREFIX-out
+cmp $FPREFIX-src $FPREFIX-out
 
 # truncated skippable frame : must fail, whether input is a file or a pipe
 head -c 20 $SKIPFILE > $FPREFIX-trunc.lz4

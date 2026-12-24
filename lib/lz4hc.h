@@ -231,7 +231,7 @@ LZ4LIB_API int LZ4_saveDictHC (LZ4_streamHC_t* streamHCPtr, char* safeBuffer, in
  *  current stream session. Calls to LZ4_resetStreamHC_fast() or LZ4_initStreamHC()
  *  will remove the dictionary context association from the working stream. The dictionary
  *  stream (and source buffer) must remain in-place / accessible / unchanged
- *  through the lifetime of the stream session.
+ *  through the lifetime of the stream session, and must not alias working_stream.
  */
 LZ4LIB_API void
 LZ4_attach_HC_dictionary(LZ4_streamHC_t* working_stream,

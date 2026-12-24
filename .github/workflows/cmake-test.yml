@@ -32,6 +32,9 @@ jobs:
           - os: windows-latest
             build_type: Release
             generator: '-A x64'  # no -G: CMake selects the newest Visual Studio installed
+          - os: windows-11-arm
+            build_type: Release
+            generator: '-A ARM64'
           - os: macos-latest
             build_type: Release
             generator: ""

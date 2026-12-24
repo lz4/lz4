@@ -298,6 +298,7 @@ TEST(slideInputBufferHC)
         ASSERT_MEMEQ(decoded, src, (size_t)(2 * blockSize));
 
         ASSERT(LZ4_slideInputBufferHC(ctx) == buffer);
+        ASSERT(LZ4_slideInputBufferHC(ctx) == NULL);   /* already reset : prefixStart == NULL */
         memcpy(buffer, src + 2 * blockSize, (size_t)blockSize);
         refSize = LZ4_compress_HC(buffer, ref, blockSize, capacity, g_levels[l]);
         ASSERT(refSize > 0);
@@ -941,6 +942,69 @@ TEST(compress_HC_continue_beyond2GB)
     }
 }
 
+/* Crossing 2 GB (including incoming srcSize) must renormalize before compressing,
+ * including when the prefix is empty (end == prefixStart -> LZ4_loadDictHC(..., 0) leaves prefixStart == NULL) */
+TEST(compress_HC_continue_beyond2GB_emptyPrefix)
+{
+    static const int levels[] = { LZ4HC_CLEVEL_MIN, LZ4HC_CLEVEL_DEFAULT, LZ4HC_CLEVEL_OPT_MIN };
+    enum { chunkSize = 1 MB, testSize = 8 KB };
+    int const dstCap = LZ4_COMPRESSBOUND(chunkSize);
+    char* const zbuf = (char*)UT_malloc((size_t)chunkSize + 16);
+    char* const dst  = (char*)UT_malloc((size_t)dstCap);
+    const char* const src = (const char*)UT_fixedSample(testSize);
+    char* const decoded = (char*)UT_malloc(testSize);
+    char sep[16];
+    LZ4_streamHC_t* const baseStream = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const lvlBase = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    LZ4_streamHC_t* const stream = (LZ4_streamHC_t*)UT_malloc(sizeof(LZ4_streamHC_t));
+    size_t l;
+    int n, mode;
+    memset(zbuf, 0, (size_t)chunkSize + 16);
+    memset(sep, 0, sizeof(sep));
+
+    /* Poison chainTable to catch uninitialized chain reads if dictLimit drops to 0 */
+    memset(baseStream, 0xA5, sizeof(*baseStream));
+    ASSERT(LZ4_initStreamHC(baseStream, sizeof(*baseStream)) != NULL);
+    LZ4_setCompressionLevel(baseStream, LZ4HC_CLEVEL_MIN);
+
+    /* Advance endIndex to 2 GB - 4 KB (64 KB + 2047 MB + 956 KB) */
+    for (n = 0; n < 2047; n++) {
+        ASSERT(LZ4_compress_HC_continue(baseStream, zbuf + (n & 1), dst, chunkSize, dstCap) > 0);
+    }
+    ASSERT(LZ4_compress_HC_continue(baseStream, zbuf + 2, dst, 956 KB, dstCap) > 0);
+
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        memcpy(lvlBase, baseStream, sizeof(*lvlBase));
+        ASSERT_EQ(LZ4_saveDictHC(lvlBase, sep, 0), 0);
+        LZ4_setCompressionLevel(lvlBase, levels[l]);
+        LZ4_favorDecompressionSpeed(lvlBase, levels[l] >= LZ4HC_CLEVEL_OPT_MIN);
+        /* Advance to 2 GB - 2 KB (still <= 2 GB) at target level, so next 8 KB block crosses 2 GB */
+        ASSERT(LZ4_compress_HC_continue(lvlBase, zbuf + 2, dst, 2 KB, dstCap) > 0);
+
+        for (mode = 0; mode < 4; mode++) {
+            int cSize;
+            memcpy(stream, lvlBase, sizeof(*stream));
+            if (mode == 0) {
+                ASSERT_EQ(LZ4_saveDictHC(stream, sep, 0), 0);
+            } else if (mode == 1) {
+                ASSERT_EQ(LZ4_compress_HC_continue(stream, sep, dst, 0, dstCap), 1);
+                ASSERT_EQ(dst[0], 0);
+            } else if (mode == 2) {
+                ASSERT_EQ(LZ4_saveDictHC(stream, NULL, 0), 0);
+            }   /* mode == 3 : non-empty 2 KB prefix crossing 2 GB on incoming srcSize */
+            cSize = LZ4_compress_HC_continue(stream, src, dst, testSize, dstCap);
+            ASSERT_MSG(cSize > 0, "level %i, mode %i : compression failed", levels[l], mode);
+            ASSERT_MSG(stream->internal_donotuse.dictLimit >= 64 KB
+                       && stream->internal_donotuse.dictLimit
+                          + (size_t)(stream->internal_donotuse.end - stream->internal_donotuse.prefixStart)
+                          <= (size_t)(2U << 30),
+                       "level %i, mode %i : index exceeded 2 GB", levels[l], mode);
+            ASSERT_MSG(LZ4_decompress_safe(dst, decoded, cSize, testSize) == testSize
+                       && !memcmp(decoded, src, testSize),
+                       "level %i, mode %i : corrupted output", levels[l], mode);
+    }   }
+}
+
 
 
 /*-************************************
@@ -1115,6 +1179,123 @@ TEST(attach_HC_dictionary_empty_afterHistory)
                        "level %i, %s block : output differs from a new stream", levels[l], contiguous ? "contiguous" : "separate");
             ASSERT_EQ(LZ4_decompress_safe(dst, decoded, cSize, blockSize), blockSize);   /* no history needed */
             ASSERT_MEMEQ(decoded, block, blockSize);
+        }
+    }
+}
+
+/* LZ4_saveDictHC() with an attached dictionary (LZ4_attach_HC_dictionary()) :
+ * - saving fewer bytes than the compressed prefix (including 0, < 4, or (NULL, 0)) shifts lowLimit
+ *   forward and must detach dictCtx so subsequent blocks cannot emit shifted dictionary matches ;
+ * - saving the full prefix preserves dictCtx alignment and retains dictionary matches. */
+TEST(saveDictHC_withAttachedDict)
+{
+    static const int levels[][2] = { { 2, 2 }, { 2, 9 }, { 9, 9 }, { 10, 10 } };   /* stream, dictionary */
+    static const int saveReqs[] = { 0, 3, 500, 1000, 64 KB };
+    enum { dictSize = 16 KB, blk1Size = 1000, blk2Size = 1000 };
+    int const cap1 = LZ4_COMPRESSBOUND(blk1Size);
+    int const cap2 = LZ4_COMPRESSBOUND(blk2Size);
+    const char* const raw = (const char*)UT_noMatch(dictSize + blk1Size);
+    const char* const dict = raw;
+    const char* const blk1 = raw + dictSize;
+    char* const safe = (char*)UT_malloc(blk1Size + blk2Size);
+    char* const dst1 = (char*)UT_malloc((size_t)cap1);
+    char* const dst2 = (char*)UT_malloc((size_t)cap2);
+    char* const decBuf = (char*)UT_malloc(dictSize + blk1Size + blk2Size);
+    LZ4_streamHC_t* const dictStream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    LZ4_streamHC_t* const stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    size_t l, s;
+
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        LZ4_resetStreamHC_fast(dictStream, levels[l][1]);
+        ASSERT_EQ(LZ4_loadDictHC(dictStream, dict, dictSize), dictSize);
+
+        for (s = 0; s < ARRAY_SIZE(saveReqs); s++) {
+            LZ4_streamDecode_t sd;
+            int c1, c2, saved;
+            LZ4_resetStreamHC_fast(stream, levels[l][0]);
+            LZ4_attach_HC_dictionary(stream, dictStream);
+            c1 = LZ4_compress_HC_continue(stream, blk1, dst1, blk1Size, cap1);
+            ASSERT(c1 > 0);
+            saved = LZ4_saveDictHC(stream, safe, saveReqs[s]);
+            ASSERT_EQ(saved, (saveReqs[s] < 4) ? 0 : (saveReqs[s] < blk1Size ? saveReqs[s] : blk1Size));
+
+            /* Next contiguous block matches the end of dict (no internal or blk1 matches) */
+            memcpy(safe + saved, dict + dictSize - blk2Size, blk2Size);
+            c2 = LZ4_compress_HC_continue(stream, safe + saved, dst2, blk2Size, cap2);
+            ASSERT(c2 > 0);
+
+            memcpy(decBuf, dict, dictSize);
+            LZ4_setStreamDecode(&sd, decBuf, dictSize);
+            ASSERT_EQ(LZ4_decompress_safe_continue(&sd, dst1, decBuf + dictSize, c1, blk1Size), blk1Size);
+            ASSERT_MSG(LZ4_decompress_safe_continue(&sd, dst2, decBuf + dictSize + blk1Size, c2, blk2Size) == blk2Size
+                       && !memcmp(decBuf + dictSize + blk1Size, safe + saved, blk2Size),
+                       "level %i (dict %i), saveReq %i : corrupted block 2", levels[l][0], levels[l][1], saveReqs[s]);
+            if (saved == blk1Size) {
+                /* Full prefix saved : dictCtx stays attached and matches dict */
+                ASSERT_MSG(c2 < blk2Size / 4,
+                           "level %i (dict %i), saveReq %i : full-prefix save dropped dictCtx (c2=%i)",
+                           levels[l][0], levels[l][1], saveReqs[s], c2);
+            } else {
+                /* Prefix truncated : dictCtx must be detached */
+                ASSERT_MSG(c2 >= blk2Size,
+                           "level %i (dict %i), saveReq %i : truncated prefix retained dictCtx (c2=%i)",
+                           levels[l][0], levels[l][1], saveReqs[s], c2);
+            }
+        }
+
+        /* LZ4_saveDictHC(stream, NULL, 0) after block 1 must also detach dictCtx */
+        {   LZ4_streamDecode_t sd;
+            int c1, c2;
+            LZ4_resetStreamHC_fast(stream, levels[l][0]);
+            LZ4_attach_HC_dictionary(stream, dictStream);
+            c1 = LZ4_compress_HC_continue(stream, blk1, dst1, blk1Size, cap1);
+            ASSERT(c1 > 0);
+            ASSERT_EQ(LZ4_saveDictHC(stream, NULL, 0), 0);
+            memcpy(safe, dict + dictSize - blk2Size, blk2Size);
+            c2 = LZ4_compress_HC_continue(stream, safe, dst2, blk2Size, cap2);
+            ASSERT(c2 > 0);
+            memcpy(decBuf, dict, dictSize);
+            LZ4_setStreamDecode(&sd, decBuf, dictSize);
+            ASSERT_EQ(LZ4_decompress_safe_continue(&sd, dst1, decBuf + dictSize, c1, blk1Size), blk1Size);
+            ASSERT_MSG(LZ4_decompress_safe_continue(&sd, dst2, decBuf + dictSize + blk1Size, c2, blk2Size) == blk2Size
+                       && !memcmp(decBuf + dictSize + blk1Size, safe, blk2Size),
+                       "level %i (dict %i), save(NULL,0) : corrupted block 2", levels[l][0], levels[l][1]);
+            ASSERT_MSG(c2 >= blk2Size,
+                       "level %i (dict %i), save(NULL,0) : retained dictCtx (c2=%i)",
+                       levels[l][0], levels[l][1], c2);
+        }
+    }
+
+    /* Cross-strategy (L9 dict -> L2 stream) with block 1 > 64 KB keeps dictCtx across block 1 ;
+     * saving < prefixSize (32 KB or 64 KB < 70 KB) must still detach dictCtx. */
+    {   static const int bigSaveReqs[] = { 32 KB, 64 KB };
+        enum { bigBlk1 = 70 KB };
+        const char* const bigRaw = (const char*)UT_noMatch(dictSize + bigBlk1);
+        const char* const bigDict = bigRaw;
+        const char* const bigSrc = bigRaw + dictSize;
+        char* const bigDst = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND(bigBlk1));
+        char* const bigSafe = (char*)UT_malloc(64 KB + blk2Size);
+        char* const bigDec = (char*)UT_malloc(dictSize + bigBlk1 + blk2Size);
+        LZ4_resetStreamHC_fast(dictStream, 9);
+        ASSERT_EQ(LZ4_loadDictHC(dictStream, bigDict, dictSize), dictSize);
+        for (s = 0; s < ARRAY_SIZE(bigSaveReqs); s++) {
+            LZ4_streamDecode_t sd;
+            int c1, c2, saved;
+            LZ4_resetStreamHC_fast(stream, 2);
+            LZ4_attach_HC_dictionary(stream, dictStream);
+            c1 = LZ4_compress_HC_continue(stream, bigSrc, bigDst, bigBlk1, LZ4_COMPRESSBOUND(bigBlk1));
+            ASSERT(c1 > 0);
+            saved = LZ4_saveDictHC(stream, bigSafe, bigSaveReqs[s]);
+            ASSERT_EQ(saved, bigSaveReqs[s]);
+            memcpy(bigSafe + saved, bigDict + dictSize - blk2Size, blk2Size);
+            c2 = LZ4_compress_HC_continue(stream, bigSafe + saved, dst2, blk2Size, cap2);
+            ASSERT(c2 > 0);
+            memcpy(bigDec, bigDict, dictSize);
+            LZ4_setStreamDecode(&sd, bigDec, dictSize);
+            ASSERT_EQ(LZ4_decompress_safe_continue(&sd, bigDst, bigDec + dictSize, c1, bigBlk1), bigBlk1);
+            ASSERT_EQ(LZ4_decompress_safe_continue(&sd, dst2, bigDec + dictSize + bigBlk1, c2, blk2Size), blk2Size);
+            ASSERT_MEMEQ(bigDec + dictSize + bigBlk1, bigSafe + saved, blk2Size);
+            ASSERT_MSG(c2 >= blk2Size, "L9->L2 bigBlk1 saveReq %i : retained dictCtx (c2=%i)", bigSaveReqs[s], c2);
         }
     }
 }

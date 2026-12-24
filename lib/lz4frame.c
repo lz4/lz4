@@ -292,7 +292,7 @@ static void LZ4F_writeLE64 (void* dst, U64 value64)
 #ifndef LZ4_SRC_INCLUDED   /* avoid double definition */
 #  define KB *(1<<10)
 #  define MB *(1<<20)
-#  define GB *(1<<30)
+#  define GB *(1U<<30)
 #endif
 
 #define _1BIT  0x01
@@ -2875,6 +2875,7 @@ struct LZ4F_dctx_s {
     int    skipBlockChecksum;
     int    skipContentChecksum;
     unsigned frameEnded;     /* a frame just ended : frameInfo still describes it (see LZ4F_getFrameInfo()) */
+    size_t nextSrcSizeHint;  /* hint returned by the last call (read-only query by LZ4F_getFrameInfo()) */
     BYTE   header[LZ4F_HEADER_SIZE_MAX];
 };  /* typedef'd to LZ4F_dctx in lz4frame.h */
 
@@ -3119,11 +3120,10 @@ size_t LZ4F_getFrameInfo(LZ4F_dctx* dctx,
     }
     if (dctx->dStage > dstage_storeFrameHeader) {
         /* frameInfo already decoded */
-        size_t o=0, i=0;
         *srcSizePtr = 0;
         *frameInfoPtr = dctx->frameInfo;
         /* returns : recommended nb of bytes for LZ4F_decompress() */
-        return LZ4F_decompress(dctx, NULL, &o, NULL, &i, NULL);
+        return dctx->nextSrcSizeHint;
     } else {
         if (dctx->dStage == dstage_storeFrameHeader) {
             /* frame decoding already started, in the middle of header => automatic fail */
@@ -3154,6 +3154,7 @@ size_t LZ4F_getFrameInfo(LZ4F_dctx* dctx,
                 } else {
                     *srcSizePtr = decodeResult;
                     decodeResult = BHSize;   /* block header size */
+                    dctx->nextSrcSizeHint = decodeResult;
                 }
                 *frameInfoPtr = dctx->frameInfo;
                 return decodeResult;
@@ -3189,13 +3190,15 @@ static LZ4F_errorCode_t LZ4F_ensureTmpOut(LZ4F_dctx* dctx, size_t needed)
 static void LZ4F_moveDictBeforeTmpOut(LZ4F_dctx* dctx, size_t flushSize)
 {
     size_t const preserveSize = (size_t)(dctx->tmpOut - dctx->tmpOutBuffer);
-    size_t copySize = 64 KB - dctx->tmpOutSize;
-    const BYTE* const oldDictEnd = dctx->dict + dctx->dictSize - dctx->tmpOutStart;
-    if (dctx->tmpOutSize > 64 KB) copySize = 0;
-    if (copySize > preserveSize) copySize = preserveSize;
     assert(dctx->tmpOutBuffer != NULL);
 
-    LZ4_memcpy(dctx->tmpOutBuffer + preserveSize - copySize, oldDictEnd - copySize, copySize);
+    if ((dctx->tmpOutSize < 64 KB) && (preserveSize > 0)) {
+        size_t const copySize = MIN(64 KB - dctx->tmpOutSize, preserveSize);
+        assert(dctx->dictSize >= dctx->tmpOutStart + copySize);
+        LZ4_memcpy(dctx->tmpOutBuffer + preserveSize - copySize,
+                   dctx->dict + (dctx->dictSize - dctx->tmpOutStart - copySize),
+                   copySize);
+    }
 
     dctx->dict = dctx->tmpOutBuffer;
     dctx->dictSize = preserveSize + dctx->tmpOutStart + flushSize;
@@ -3215,6 +3218,7 @@ static LZ4F_errorCode_t LZ4F_updateDict(LZ4F_dctx* dctx,
 {
     assert(dctx != NULL);
     assert(dstPtr != NULL);
+    if (dstSize == 0) return 0;
     if (dctx->dictSize==0) dctx->dict = (const BYTE*)dstPtr;  /* will lead to prefix mode */
     assert(dctx->dict != NULL);
 
@@ -3442,7 +3446,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                        const void* srcBuffer, size_t* srcSizePtr,
                        const LZ4F_decompressOptions_t* decompressOptionsPtr)
 {
-    static const BYTE emptySrc = 0;   /* NULL srcBuffer (no input, used by LZ4F_getFrameInfo()) points here instead :
+    static const BYTE emptySrc = 0;   /* NULL srcBuffer (no input) points here instead :
                                        * NULL+0 and LZ4_memcpy(dst, NULL, 0) are UB */
     LZ4F_decompressOptions_t optionsNull;
     const BYTE* const srcStart = srcBuffer ? (const BYTE*)srcBuffer : &emptySrc;
@@ -3646,6 +3650,11 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
 
         case dstage_getCBlock:
             DEBUGLOG(6, "dstage_getCBlock");
+            if ((dctx->tmpInSize == 0) && (srcEnd == srcPtr)) {
+                nextSrcSizeHint = dctx->tmpInTarget + BHSize;
+                doAnotherStage = 0;
+                break;
+            }
             if ((dctx->tmpInSize == 0) && ((size_t)(srcEnd - srcPtr) < dctx->tmpInTarget)
               && (dctx->maxBlockSize + BFSize > dctx->tmpInCapacity)) {
                 size_t const need = dctx->maxBlockSize + BFSize;
@@ -3876,6 +3885,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
 
     *srcSizePtr = (size_t)(srcPtr - srcStart);
     *dstSizePtr = dstStart ? (size_t)(dstPtr - dstStart) : 0;
+    dctx->nextSrcSizeHint = nextSrcSizeHint;
     return nextSrcSizeHint;
 
 _error:   /* on error : invalidate context until reset, report progress, do not preserve history */
@@ -3931,5 +3941,6 @@ size_t LZ4F_resumeFrame(LZ4F_dctx* dctx, const LZ4F_frameInfo_t* frameInfo,
     dctx->dictSize = dictSize;
     dctx->skipContentChecksum = 1;   /* content checksum covers the whole frame : can't be verified */
     dctx->dStage = dstage_init;
+    dctx->nextSrcSizeHint = BHSize;
     return 0;
 }
