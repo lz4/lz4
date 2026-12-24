@@ -425,6 +425,21 @@ UTIL_STATIC U64 UTIL_getTotalFileSize(const char** fileNamesTable, unsigned nbFi
 }
 
 
+UTIL_STATIC int UTIL_appendFileList(char** bufStart, size_t* pos, char** bufEnd, const char* path, size_t len)
+{
+    size_t bufSize = (size_t)(*bufEnd - *bufStart);
+    if (*pos + len >= bufSize) {
+        while (*pos + len >= bufSize) bufSize += LIST_SIZE_INCREASE;
+        *bufStart = (char*)UTIL_realloc(*bufStart, bufSize);
+        if (*bufStart == NULL) return 0;
+        *bufEnd = *bufStart + bufSize;
+    }
+    assert(*pos + len < bufSize);
+    memcpy(*bufStart + *pos, path, len);
+    *pos += len;
+    return 1;
+}
+
 /* UTIL_prepareFileList() : appends the names of the files of @dirName and of its subdirectories to *bufStart ;
  * @return : their number ;
  * a directory that can't be listed entirely is reported, and sets *listingError to 1 ;
@@ -477,17 +492,10 @@ UTIL_STATIC int UTIL_prepareFileList(const char* dirName, char** bufStart, size_
             if (*bufStart == NULL) { free(path); FindClose(hFile); return 0; }
         }
         else {
-            if (*bufStart + *pos + pathLength >= *bufEnd) {
-                ptrdiff_t newListSize = (*bufEnd - *bufStart) + LIST_SIZE_INCREASE;
-                *bufStart = (char*)UTIL_realloc(*bufStart, newListSize);
-                if (*bufStart == NULL) { free(path); FindClose(hFile); return 0; }
-                *bufEnd = *bufStart + newListSize;
+            if (!UTIL_appendFileList(bufStart, pos, bufEnd, path, pathLength + 1)) {
+                free(path); FindClose(hFile); return 0;
             }
-            if (*bufStart + *pos + pathLength < *bufEnd) {
-                strncpy(*bufStart + *pos, path, *bufEnd - (*bufStart + *pos));
-                *pos += pathLength + 1;
-                nbFiles++;
-            }
+            nbFiles++;
         }
         free(path);
     } while (FindNextFileA(hFile, &cFile));
@@ -538,17 +546,10 @@ UTIL_STATIC int UTIL_prepareFileList(const char* dirName, char** bufStart, size_
             nbFiles += UTIL_prepareFileList(path, bufStart, pos, bufEnd, listingError);  /* Recursively call "UTIL_prepareFileList" with the new path. */
             if (*bufStart == NULL) { free(path); closedir(dir); return 0; }
         } else {
-            if (*bufStart + *pos + pathLength >= *bufEnd) {
-                size_t const newListSize = (size_t)(*bufEnd - *bufStart) + LIST_SIZE_INCREASE;
-                *bufStart = (char*)UTIL_realloc(*bufStart, newListSize);
-                if (*bufStart == NULL) { free(path); closedir(dir); return 0; }
-                *bufEnd = *bufStart + newListSize;
+            if (!UTIL_appendFileList(bufStart, pos, bufEnd, path, pathLength + 1)) {
+                free(path); closedir(dir); return 0;
             }
-            if (*bufStart + *pos + pathLength < *bufEnd) {
-                strncpy(*bufStart + *pos, path, *bufEnd - (*bufStart + *pos));
-                *pos += pathLength + 1;
-                nbFiles++;
-            }
+            nbFiles++;
         }
         free(path);
         errno = 0; /* clear errno after UTIL_isDirectory, UTIL_prepareFileList */
@@ -604,15 +605,11 @@ UTIL_createFileList(const char** inputNames, unsigned inputNamesNb,
         unsigned n = nbFiles;
         size_t rootLength = 0;
         if (!UTIL_isDirectory(inputNames[i])) {
-            size_t const len = strlen(inputNames[i]) + 1;  /* include nul char */
-            if (pos + len >= bufSize) {
-                while (pos + len >= bufSize) bufSize += LIST_SIZE_INCREASE;
-                buf = (char*)UTIL_realloc(buf, bufSize);
-                if (!buf) { free(roots); return NULL; }
+            char* bufend = buf + bufSize;
+            if (!UTIL_appendFileList(&buf, &pos, &bufend, inputNames[i], strlen(inputNames[i]) + 1)) {
+                free(roots); return NULL;
             }
-            assert(pos + len < bufSize);
-            memcpy(buf + pos, inputNames[i], len);
-            pos += len;
+            bufSize = (size_t)(bufend - buf);
             nbFiles++;
         } else {
             char* bufend = buf + bufSize;
