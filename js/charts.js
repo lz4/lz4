@@ -378,7 +378,7 @@
    * Transfers : default settings, or a single compression thread, whose command lines end with -T1 or -p 1 */
 
   var pipeline = [];   /* rows of the run shown : { scenario, link, linkSpeed, compressor, speed, version } */
-  var scenarios = { read: { defaultLink: "SATA SSD" }, transfer: { defaultLink: "5 GbE", singleThread: false } };
+  var scenarios = { read: { defaultLink: "NVMe PCIe 3.0 x4" }, transfer: { defaultLink: "5 GbE", singleThread: false } };
 
   var isSingleThreadVariant = function (command) { return / (-T1|-p 1)$/.test(command); };
   var hasSingleThreadVariant = function (command) {
