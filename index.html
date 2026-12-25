@@ -231,7 +231,8 @@ lz4 -d -c &gt; /dev/null</pre>
 
         <p class="tech-note">
           <strong>Notes:</strong> use <code>LZ4_decompress_safe</code> (not deprecated <code>LZ4_decompress_fast*</code>)
-          and size output buffers with <code>LZ4_compressBound()</code>.
+          and size output buffers with <code>LZ4_compressBound()</code>;
+          see <a href="https://github.com/lz4/lz4/blob/release/lib/README.md"><code>lib/README.md</code></a> for freestanding and static build options.
           When compression ratio matters more than speed (e.g. cold archival storage), consider <a href="https://facebook.github.io/zstd/">Zstandard</a> instead.
         </p>
       </section>

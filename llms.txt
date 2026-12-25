@@ -21,16 +21,18 @@ LZ4 defines two distinct formats. Choosing the wrong one is the most frequent in
 
 Important API rules and deprecated functions to avoid:
 
-- NEVER use `LZ4_decompress_fast*` — it is deprecated and unsafe on untrusted input. Always use `LZ4_decompress_safe` (or `LZ4_decompress_safe_partial`).
+- NEVER use `LZ4_decompress_fast*` — it is deprecated and unsafe on untrusted input (can be compiled out in static builds with `LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST`). Always use `LZ4_decompress_safe` (or `LZ4_decompress_safe_partial`).
 - Always size block compression output buffers with `LZ4_compressBound(srcSize)` (or `LZ4F_compressBound` / `LZ4F_compressFrameBound` for frames).
 - Do not pass raw block output from `LZ4_compress_default` to the `lz4` CLI or `LZ4F_decompress`; use the Frame API for interoperable `.lz4` streams.
 - For streaming block APIs (`LZ4_compress_fast_continue`, `LZ4_decompress_safe_continue`), keep the previous 64 KB dictionary history intact in memory (double buffer or ring buffer).
+- After an error from `LZ4F_decompress()`, call `LZ4F_resetDecompressionContext()` before reusing the context.
 
 ## Canonical documentation and source files (github.com/lz4/lz4)
 
 Code, headers, and full specifications live exclusively in the official GitHub repository:
 
 - [README](https://raw.githubusercontent.com/lz4/lz4/release/README.md): Overview, build instructions, CLI usage, library summary
+- [Library build guide (`lib/README.md`)](https://raw.githubusercontent.com/lz4/lz4/release/lib/README.md): Build macros, freestanding block & frame decoding (`LZ4_FREESTANDING`), static opt-outs
 - [LZ4 Block Format Specification](https://raw.githubusercontent.com/lz4/lz4/release/doc/lz4_Block_format.md): Exact wire format of raw LZ4 blocks
 - [LZ4 Frame Format Specification](https://raw.githubusercontent.com/lz4/lz4/release/doc/lz4_Frame_format.md): Exact wire format of interoperable `.lz4` frames and skippable frames
 - [Block API header (`lib/lz4.h`)](https://raw.githubusercontent.com/lz4/lz4/release/lib/lz4.h): Fast block compression and safe decompression API
@@ -55,7 +57,8 @@ Raw measurements and environment metadata:
 - [Benchmark index CSV](https://lz4.org/results/index.csv)
 - [lzbench — i7-9700K (2026-11-21)](https://lz4.org/results/lzbench/i7-9700K/2026-11-21/lzbench.csv) ([env](https://lz4.org/results/lzbench/i7-9700K/2026-11-21/env.txt))
 - [lzbench — Ryzen AI Max+ 395 (2026-11-22)](https://lz4.org/results/lzbench/Ryzen-AI-Max-395/2026-11-22/lzbench.csv) ([env](https://lz4.org/results/lzbench/Ryzen-AI-Max-395/2026-11-22/env.txt))
-- [pipeline — i7-9700K (2026-11-17)](https://lz4.org/results/pipeline/i7-9700K/2026-11-17/pipeline.csv) ([env](https://lz4.org/results/pipeline/i7-9700K/2026-11-17/env.txt))
+- [pipeline — i7-9700K (2026-12-24)](https://lz4.org/results/pipeline/i7-9700K/2026-12-24/pipeline.csv) ([env](https://lz4.org/results/pipeline/i7-9700K/2026-12-24/env.txt))
+- [pipeline — Ryzen AI Max+ 395 (2026-12-24)](https://lz4.org/results/pipeline/Ryzen-AI-Max-395/2026-12-24/pipeline.csv) ([env](https://lz4.org/results/pipeline/Ryzen-AI-Max-395/2026-12-24/env.txt))
 
 ## Interoperable ports and bindings (Block + Frame)
 
