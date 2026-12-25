@@ -12,7 +12,7 @@
  *         Without -b : storage device, which delivers data as soon as it is read.
  */
 #if defined(__linux__)
-#  define _GNU_SOURCE   /* splice() */
+#  define _GNU_SOURCE   /* splice(), F_SETPIPE_SZ */
 #  include <fcntl.h>
 #else
 #  define _POSIX_C_SOURCE 200809L
@@ -27,6 +27,7 @@
 
 #define BUFFER_SIZE (1 << 20)
 #define IDLE_MARGIN 0.001   /* seconds */
+#define MIN_SLEEP   0.001   /* seconds : batch sub-ms waits at multi-GB/s to avoid nanosleep overhead */
 
 static double now(void)
 {
@@ -45,6 +46,18 @@ static void waitUntil(double t)
         nanosleep(&ts, NULL);
     }
 }
+
+static void pace(double linkFree)
+{
+    if (linkFree - now() >= MIN_SLEEP) waitUntil(linkFree);
+}
+
+#ifdef F_SETPIPE_SZ
+static void enlargePipe(int fd)
+{
+    (void)fcntl(fd, F_SETPIPE_SZ, BUFFER_SIZE);
+}
+#endif
 
 static int writeAll(const char* buffer, size_t size)
 {
@@ -87,7 +100,10 @@ static int throttleDevice(double rate)
      * Data is delivered first, then the link waits for the time to carry it. */
     for (;;) {
         ssize_t const n = splice(STDIN_FILENO, NULL, STDOUT_FILENO, NULL, chunkSize, SPLICE_F_MOVE | SPLICE_F_MORE);
-        if (n == 0) return 0;
+        if (n == 0) {
+            waitUntil(linkFree);
+            return 0;
+        }
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EINVAL) break;   /* neither is a pipe : read() and write() */
@@ -95,7 +111,7 @@ static int throttleDevice(double rate)
             return 1;
         }
         linkFree = carry(linkFree, (size_t)n, rate);
-        waitUntil(linkFree);
+        pace(linkFree);
     }
 #endif
     buffer = (char*)malloc(BUFFER_SIZE);
@@ -118,12 +134,13 @@ static int throttleDevice(double rate)
         }
         if (filled == 0) break;
         linkFree = carry(linkFree, filled, rate);
-        waitUntil(linkFree);
+        pace(linkFree);
         if (writeAll(buffer, filled)) {
             perror("throttle: write");
             return 1;
         }
     }
+    waitUntil(linkFree);
     free(buffer);
     return 0;
 }
@@ -156,6 +173,7 @@ static void* readInput(void* arg)
 {
     Link* const l = (Link*)arg;
     size_t const ringSize = 2 * l->sideSize;
+    size_t const maxIO = l->sideSize / 4 > 4096 ? l->sideSize / 4 : 4096;
     for (;;) {
         size_t pos, room;
         ssize_t n;
@@ -168,6 +186,7 @@ static void* readInput(void* arg)
         pos = (size_t)(l->read % ringSize);
         room = l->sideSize - (size_t)(l->read - l->carried);
         if (room > ringSize - pos) room = ringSize - pos;   /* contiguous */
+        if (room > maxIO) room = maxIO;                     /* advance smoothly instead of stalling the link */
         pthread_mutex_unlock(&l->lock);
 
         n = read(STDIN_FILENO, l->ring + pos, room);
@@ -189,8 +208,10 @@ static void* writeOutput(void* arg)
 {
     Link* const l = (Link*)arg;
     size_t const ringSize = 2 * l->sideSize;
+    size_t const maxIO = l->sideSize / 4 > 4096 ? l->sideSize / 4 : 4096;
     for (;;) {
         size_t pos, size;
+        ssize_t n;
         pthread_mutex_lock(&l->lock);
         while (!l->error && l->carried == l->written && !(l->inputEnded && l->written == l->read))
             pthread_cond_wait(&l->changed, &l->lock);
@@ -201,14 +222,17 @@ static void* writeOutput(void* arg)
         pos = (size_t)(l->written % ringSize);
         size = (size_t)(l->carried - l->written);
         if (size > ringSize - pos) size = ringSize - pos;
+        if (size > maxIO) size = maxIO;
         pthread_mutex_unlock(&l->lock);
 
-        if (writeAll(l->ring + pos, size)) {
+        n = write(STDOUT_FILENO, l->ring + pos, size);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
             setError(l, "throttle: write");
             return NULL;
         }
         pthread_mutex_lock(&l->lock);
-        l->written += size;
+        l->written += (unsigned long long)n;
         pthread_cond_broadcast(&l->changed);
         pthread_mutex_unlock(&l->lock);
     }
@@ -220,6 +244,7 @@ static int throttleNetwork(double rate, size_t sideSize)
     pthread_t reader, writer;
     double linkFree = now();
     size_t chunkMax = (size_t)(rate / 500);   /* ~2 ms of transfer */
+    if (chunkMax > sideSize / 4) chunkMax = sideSize / 4;
     if (chunkMax < 4096) chunkMax = 4096;
 
     memset(&l, 0, sizeof(l));
@@ -254,13 +279,14 @@ static int throttleNetwork(double rate, size_t sideSize)
         pthread_mutex_unlock(&l.lock);
 
         linkFree = carry(linkFree, size, rate);
-        waitUntil(linkFree);
+        pace(linkFree);
 
         pthread_mutex_lock(&l.lock);
         l.carried += size;
         pthread_cond_broadcast(&l.changed);
         pthread_mutex_unlock(&l.lock);
     }
+    waitUntil(linkFree);
     pthread_join(reader, NULL);
     pthread_join(writer, NULL);
     free(l.ring);
@@ -280,6 +306,10 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage : %s [-b MB] MB/s \n", argv[0]);
         return 1;
     }
+#ifdef F_SETPIPE_SZ
+    enlargePipe(STDIN_FILENO);
+    enlargePipe(STDOUT_FILENO);
+#endif
     if (bufferMB > 0) return throttleNetwork(rate, (size_t)(bufferMB * 1e6));
     return throttleDevice(rate);
 }

@@ -89,7 +89,7 @@ if [ -n "${EPOCHREALTIME:-}" ]; then
 else
     clock() { CLOCK=$(date +%s.%N); }
 fi
-calc() { awk "BEGIN { printf \"%.${2:-3}f\", $1 }"; }
+calc() { awk "BEGIN { printf \"%.${2:-3}f\", ($1) }"; }
 
 
 # ===== tools : throttle, lz4 =====
