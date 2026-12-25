@@ -18,8 +18,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 RUNS=5
 MAX_TIME=20   # seconds of runs per measurement : fewer runs when they are long
-READ_LINKS="HDD:200 SATA_SSD:550 NVMe_PCIe_3.0_x4:3500"
-TRANSFER_LINKS="Internet_100_Mbit/s:11.7 1_GbE:117 2.5_GbE:295 5_GbE:590 10_GbE:1170"
+READ_LINKS="HDD:200 SATA_SSD:550 NVMe_PCIe_3.0_x4:3500 NVMe_PCIe_4.0_x4:7000"
+TRANSFER_LINKS="2.5_GbE:295 5_GbE:590 10_GbE:1170 25_GbE:2950"
 INPUT=""
 MACHINE=""
 declare -A BIN=()   # programs given by -b NAME=PATH
