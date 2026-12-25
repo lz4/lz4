@@ -414,6 +414,85 @@ TEST(compress_HC_dstNearAddressSpaceEnd)
     ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
 }
 
+/* Source in the last 64 KB of a 32-bit address space with an external or attached dictionary
+ * (see compress_extDictNearAddressSpaceEnd in unittest_lz4.c) :
+ * clamping match vLimit must not wrap ip + remainingDict past 4 GB. */
+TEST(compress_HC_extDictNearAddressSpaceEnd)
+{
+    static const int levels[] = { 2, 3, 9, 12 };   /* LZ4MID, hash chain (no PA / PA), optimal parser */
+    enum { highInputSize = 96 KB };
+    int const sizes[] = { 64, 4 KB };   /* < dictCopyMin (usingDictCtxHc) and >= dictCopyMin (copy / extDict) */
+    char* const mapping = (char*)UT_allocNearAddressSpaceEnd(highInputSize);
+    char* dictionary;
+    char* compressed;
+    char* nextCompressed;
+    char* next;
+    char* decoded;
+    LZ4_streamHC_t* stream;
+    LZ4_streamHC_t* dictStream;
+    LZ4_streamHC_t* dictStreamHC;
+    unsigned s, l, api;
+    if (mapping == NULL) return;
+    dictionary = (char*)UT_malloc(64 KB);
+    compressed = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND(highInputSize));
+    nextCompressed = (char*)UT_malloc((size_t)LZ4_COMPRESSBOUND(4 KB));
+    next = (char*)UT_malloc(4 KB);
+    decoded = (char*)UT_malloc(highInputSize);
+    stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    dictStream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    dictStreamHC = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+
+    for (s = 0; s < ARRAY_SIZE(sizes); ++s) {
+        char* const src = mapping + highInputSize - sizes[s];
+        int const srcSize = sizes[s];
+        int const capacity = LZ4_COMPRESSBOUND(srcSize);
+        /* ip = src + 1 : choose dictIndex so ip + (64 KB - dictIndex) == 2^32 (wraps to 0). */
+        unsigned const dictIndex = (unsigned)((uintptr_t)(src + 1) & 65535U);
+        ASSERT(dictIndex + 4 < 64 KB);
+        memset(dictionary, 'Q', dictIndex);
+        memcpy(dictionary + dictIndex, "ABCD", 4);
+        memset(dictionary + dictIndex + 4, 'Z', 64 KB - dictIndex - 4);
+        memset(src, 'Z', (size_t)srcSize);
+        src[0] = 'X';
+        memcpy(src + 1, "ABCD", 4);
+        memcpy(next, src, (size_t)srcSize);
+
+        LZ4_resetStreamHC_fast(dictStreamHC, 9);
+        ASSERT_EQ(LZ4_loadDictHC(dictStreamHC, dictionary, 64 KB), 64 KB);
+
+        for (l = 0; l < ARRAY_SIZE(levels); ++l) {
+            int const level = levels[l];
+            LZ4_resetStreamHC_fast(dictStream, level);
+            ASSERT_EQ(LZ4_loadDictHC(dictStream, dictionary, 64 KB), 64 KB);
+
+            /* api 0: loadDictHC (extDict); api 1: attach same-level dict;
+             * api 2 (level 2 only): attach L9 HC dict to L2 stream (exercises LZ4HC_searchExtDict) */
+            for (api = 0; api < (level == 2 ? 3u : 2u); ++api) {
+                LZ4_streamDecode_t sd;
+                int cSize, nextSize;
+                LZ4_resetStreamHC_fast(stream, level);
+                if (api == 0)
+                    ASSERT_EQ(LZ4_loadDictHC(stream, dictionary, 64 KB), 64 KB);
+                else if (api == 1)
+                    LZ4_attach_HC_dictionary(stream, dictStream);
+                else
+                    LZ4_attach_HC_dictionary(stream, dictStreamHC);
+
+                cSize = LZ4_compress_HC_continue(stream, src, compressed, srcSize, capacity);
+                ASSERT(cSize > 0 && cSize <= capacity);
+                nextSize = LZ4_compress_HC_continue(stream, next, nextCompressed, srcSize, capacity);
+                ASSERT(nextSize > 0 && nextSize <= capacity);
+
+                ASSERT(LZ4_setStreamDecode(&sd, dictionary, 64 KB));
+                ASSERT_EQ(LZ4_decompress_safe_continue(&sd, compressed, decoded, cSize, srcSize), srcSize);
+                ASSERT_MEMEQ(decoded, src, (size_t)srcSize);
+                ASSERT_EQ(LZ4_decompress_safe_continue(&sd, nextCompressed, decoded + srcSize, nextSize, srcSize), srcSize);
+                ASSERT_MEMEQ(decoded + srcSize, next, (size_t)srcSize);
+            }
+        }
+    }
+}
+
 /* a failed compression doesn't lose parameters */
 TEST(favorDecompressionSpeed_afterFailedCompression)
 {

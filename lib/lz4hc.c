@@ -515,8 +515,7 @@ static LZ4HC_match_t LZ4HC_searchExtDict(const BYTE* ip, U32 ipIndex,
         if (LZ4_read32(matchPtr) == LZ4_read32(ip)) {
             int mlt;
             int back = 0;
-            const BYTE* vLimit = ip + (lDictEndIndex - lDictMatchIndex);
-            if (vLimit > iHighLimit) vLimit = iHighLimit;
+            const BYTE* const vLimit = ip + MIN(lDictEndIndex - lDictMatchIndex, (size_t)(iHighLimit - ip));
             mlt = (int)LZ4_count(ip+MINMATCH, matchPtr+MINMATCH, vLimit) + MINMATCH;
             back = (ip > iLowLimit) ? LZ4HC_countBack(ip, matchPtr, iLowLimit, dictCtx->prefixStart) : 0;
             mlt -= back;
@@ -813,7 +812,13 @@ static int LZ4MID_compress (
             if (matchLength >= MINMATCH) goto _lz4mid_encode_sequence;
         }
         /* no match found */
-        ip += 1 + ((ip-anchor) >> 9);  /* skip faster over incompressible data */
+        {   size_t const step = 1 + ((size_t)(ip - anchor) >> 9);  /* skip faster over incompressible data */
+            if ((sizeof(void*) == 4) && unlikely(step > (size_t)(mflimit - ip))) {
+                ip = mflimit + 1;
+                break;
+            }
+            ip += step;
+        }
         continue;
 
 _lz4mid_encode_sequence:
@@ -1139,8 +1144,7 @@ LZ4HC_InsertAndGetWiderMatch (
             if ( likely(matchIndex <= prefixIdx - 4)
               && (LZ4_read32(matchPtr) == pattern) ) {
                 int back = 0;
-                const BYTE* vLimit = ip + (prefixIdx - matchIndex);
-                if (vLimit > iHighLimit) vLimit = iHighLimit;
+                const BYTE* const vLimit = ip + MIN((size_t)(prefixIdx - matchIndex), (size_t)(iHighLimit - ip));
                 matchLength = (int)LZ4_count(ip+MINMATCH, matchPtr+MINMATCH, vLimit) + MINMATCH;
                 if ((ip+matchLength == vLimit) && (vLimit < iHighLimit))
                     matchLength += LZ4_count(ip+matchLength, prefixPtr, iHighLimit);
@@ -1238,8 +1242,7 @@ LZ4HC_InsertAndGetWiderMatch (
             if (LZ4_read32(matchPtr) == pattern) {
                 int mlt;
                 int back = 0;
-                const BYTE* vLimit = ip + (dictEndOffset - dictMatchIndex);
-                if (vLimit > iHighLimit) vLimit = iHighLimit;
+                const BYTE* const vLimit = ip + MIN(dictEndOffset - dictMatchIndex, (size_t)(iHighLimit - ip));
                 mlt = (int)LZ4_count(ip+MINMATCH, matchPtr+MINMATCH, vLimit) + MINMATCH;
                 back = lookBackLength ? LZ4HC_countBack(ip, matchPtr, iLowLimit, dictCtx->prefixStart) : 0;
                 mlt -= back;
