@@ -3045,6 +3045,120 @@ TEST(compress_lazyTmpBuff)
     }
 }
 
+typedef struct {
+    char* highBuf;
+    size_t highCap;
+    size_t targetSize;
+    void* highPtr;
+} highTmpAlloc_t;
+
+static void* highTmpMalloc(void* opaque, size_t size)
+{
+    highTmpAlloc_t* const st = (highTmpAlloc_t*)opaque;
+    if ((st->highBuf != NULL) && (st->highPtr == NULL) && (st->targetSize != 0) && (size == st->targetSize)) {
+        st->highPtr = st->highBuf + (st->highCap - size);
+        return st->highPtr;
+    }
+    return malloc(size);
+}
+
+static void highTmpFree(void* opaque, void* ptr)
+{
+    highTmpAlloc_t* const st = (highTmpAlloc_t*)opaque;
+    if ((ptr != NULL) && (ptr == st->highPtr)) {
+        st->highPtr = NULL;
+        return;
+    }
+    free(ptr);
+}
+
+/* tmpBuff placed near the top of a 32-bit address space (right before a guard page) :
+ * LZ4F_st_update() capacity checks must compare remaining sizes, not wrap tmpIn + len past 4 GB. */
+TEST(compressUpdate_tmpBuffNearAddressSpaceEnd)
+{
+    enum { highCap = 192 KB };
+    size_t const srcSize = 192 KB + 1000;
+    const BYTE* const src = (const BYTE*)UT_sample(srcSize);
+    size_t const capacity = LZ4F_compressFrameBound(srcSize, NULL) + 64 KB;
+    BYTE* const frame = (BYTE*)UT_malloc(capacity);
+    BYTE* const decoded = (BYTE*)UT_malloc(srcSize);
+    LZ4F_dctx* const dctx = newDctx();
+    highTmpAlloc_t st;
+    LZ4F_CustomMem cmem;
+    int mode;
+
+    st.highBuf = (char*)UT_allocNearAddressSpaceEnd(highCap);
+    st.highCap = highCap;
+    st.targetSize = 0;
+    st.highPtr = NULL;
+    cmem.customAlloc = highTmpMalloc;
+    cmem.customCalloc = NULL;
+    cmem.customFree = highTmpFree;
+    cmem.opaqueState = &st;
+
+    /* 0: singleSmallFrame partial grow (tmpIn + tmpInSize + srcSize)
+     * 1: singleSmallFrame block completion (tmpIn + blockSize)
+     * 2: viaTmp linked 64 KB updates (tmpIn + toCompress)
+     * 3: linked remainder buffering after 3 x 64 KB blocks (tmpIn + cap) */
+    for (mode = 0; mode < 4; mode++) {
+        LZ4F_cctx* const cctx = (LZ4F_cctx*)UT_defer(freeCctx,
+            LZ4F_createCompressionContext_advanced(cmem, LZ4F_VERSION));
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t pos = 0;
+        ASSERT(cctx != NULL);
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        if (mode < 2) prefs.frameInfo.contentSize = 1000;
+
+        st.targetSize = 0;
+        pos += LZ4F_OK(LZ4F_compressBegin(cctx, frame + pos, capacity - pos, &prefs));
+
+        if (mode == 0) {
+            st.targetSize = 1000;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src, 500, NULL));
+            st.targetSize = 0;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src + 500, 40000, NULL));
+            ASSERT_LZ4F_ERROR(LZ4F_compressEnd(cctx, frame + pos, capacity - pos, NULL),
+                              LZ4F_ERROR_frameSize_wrong);
+        } else if (mode == 1) {
+            st.targetSize = 1000;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src, 500, NULL));
+            st.targetSize = 0;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src + 500, 64 KB, NULL));
+            ASSERT_LZ4F_ERROR(LZ4F_compressEnd(cctx, frame + pos, capacity - pos, NULL),
+                              LZ4F_ERROR_frameSize_wrong);
+        } else if (mode == 2) {
+            size_t const total = 192 KB;
+            size_t dSize = total, sSize;
+            st.targetSize = 128 KB;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src, 64 KB, NULL));
+            st.targetSize = 0;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src + 64 KB, 64 KB, NULL));
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src + 128 KB, 64 KB, NULL));
+            pos += LZ4F_OK(LZ4F_compressEnd(cctx, frame + pos, capacity - pos, NULL));
+            sSize = pos;
+            ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &sSize, NULL)), 0);
+            ASSERT_EQ(dSize, total);
+            ASSERT_MEMEQ(decoded, src, total);
+        } else {
+            size_t dSize = srcSize, sSize;
+            st.targetSize = 192 KB;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src, 1, NULL));
+            st.targetSize = 0;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src + 1, 64 KB - 1, NULL));
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src + 64 KB, 64 KB, NULL));
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src + 128 KB, 64 KB, NULL));
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, capacity - pos, src + 192 KB, 1000, NULL));
+            pos += LZ4F_OK(LZ4F_compressEnd(cctx, frame + pos, capacity - pos, NULL));
+            sSize = pos;
+            ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, decoded, &dSize, frame, &sSize, NULL)), 0);
+            ASSERT_EQ(dSize, srcSize);
+            ASSERT_MEMEQ(decoded, src, srcSize);
+        }
+        UT_release(cctx);
+    }
+}
+
 
 /* LZ4F_flush() and LZ4F_compressEnd() require a frame in progress */
 TEST(flush_outsideFrame)
