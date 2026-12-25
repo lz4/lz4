@@ -57,8 +57,8 @@ Raw measurements and environment metadata:
 - [Benchmark index CSV](https://lz4.org/results/index.csv)
 - [lzbench — i7-9700K (2026-11-21)](https://lz4.org/results/lzbench/i7-9700K/2026-11-21/lzbench.csv) ([env](https://lz4.org/results/lzbench/i7-9700K/2026-11-21/env.txt))
 - [lzbench — Ryzen AI Max+ 395 (2026-11-22)](https://lz4.org/results/lzbench/Ryzen-AI-Max-395/2026-11-22/lzbench.csv) ([env](https://lz4.org/results/lzbench/Ryzen-AI-Max-395/2026-11-22/env.txt))
-- [pipeline — i7-9700K (2026-12-24)](https://lz4.org/results/pipeline/i7-9700K/2026-12-24/pipeline.csv) ([env](https://lz4.org/results/pipeline/i7-9700K/2026-12-24/env.txt))
-- [pipeline — Ryzen AI Max+ 395 (2026-12-24)](https://lz4.org/results/pipeline/Ryzen-AI-Max-395/2026-12-24/pipeline.csv) ([env](https://lz4.org/results/pipeline/Ryzen-AI-Max-395/2026-12-24/env.txt))
+- [pipeline — i7-9700K (2026-12-25)](https://lz4.org/results/pipeline/i7-9700K/2026-12-25/pipeline.csv) ([env](https://lz4.org/results/pipeline/i7-9700K/2026-12-25/env.txt))
+- [pipeline — Ryzen AI Max+ 395 (2026-12-25)](https://lz4.org/results/pipeline/Ryzen-AI-Max-395/2026-12-25/pipeline.csv) ([env](https://lz4.org/results/pipeline/Ryzen-AI-Max-395/2026-12-25/env.txt))
 
 ## Interoperable ports and bindings (Block + Frame)
 

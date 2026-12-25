@@ -1,0 +1,84 @@
+scenario,link,link_MBps,compressor,runs,seconds,effective_MBps,version
+read,HDD,200,no compression,15,1.064084,199,
+read,HDD,200,lz4 -1,15,0.520753,407,v1.12.0
+read,HDD,200,lz4 -9,15,0.399799,530,v1.12.0
+read,HDD,200,zstd -1,15,0.373180,568,v1.5.7
+read,HDD,200,lzop -1,15,0.511737,414,1.04
+read,HDD,200,gzip -1,15,1.000768,212,1.12
+read,HDD,200,gzip -6,15,0.911587,233,1.12
+read,HDD,200,pigz -1,15,0.561836,377,2.8
+read,HDD,200,pigz -6,15,0.523006,405,2.8
+read,SATA SSD,550,no compression,15,0.389662,544,
+read,SATA SSD,550,lz4 -1,15,0.189459,1119,v1.12.0
+read,SATA SSD,550,lz4 -9,15,0.146793,1444,v1.12.0
+read,SATA SSD,550,zstd -1,15,0.165644,1280,v1.5.7
+read,SATA SSD,550,lzop -1,15,0.362698,584,1.04
+read,SATA SSD,550,gzip -1,15,1.001184,212,1.12
+read,SATA SSD,550,gzip -6,15,0.911308,233,1.12
+read,SATA SSD,550,pigz -1,15,0.563716,376,2.8
+read,SATA SSD,550,pigz -6,15,0.522597,406,2.8
+read,NVMe PCIe 3.0 x4,3500,no compression,15,0.062496,3392,
+read,NVMe PCIe 3.0 x4,3500,lz4 -1,15,0.054823,3866,v1.12.0
+read,NVMe PCIe 3.0 x4,3500,lz4 -9,15,0.055524,3817,v1.12.0
+read,NVMe PCIe 3.0 x4,3500,zstd -1,15,0.161217,1315,v1.5.7
+read,NVMe PCIe 3.0 x4,3500,lzop -1,15,0.351916,602,1.04
+read,NVMe PCIe 3.0 x4,3500,gzip -1,15,1.001780,212,1.12
+read,NVMe PCIe 3.0 x4,3500,gzip -6,15,0.912832,232,1.12
+read,NVMe PCIe 3.0 x4,3500,pigz -1,15,0.562167,377,2.8
+read,NVMe PCIe 3.0 x4,3500,pigz -6,15,0.522001,406,2.8
+transfer,2.5 GbE,295,no compression,15,0.725721,292,
+transfer,2.5 GbE,295,lz4 -1,15,0.371240,571,v1.12.0
+transfer,2.5 GbE,295,lz4 -1 -T1,15,0.346989,611,v1.12.0
+transfer,2.5 GbE,295,lz4 -9,15,1.051799,202,v1.12.0
+transfer,2.5 GbE,295,lz4 -9 -T1,4,5.036372,42,v1.12.0
+transfer,2.5 GbE,295,zstd -1,15,0.286710,739,v1.5.7
+transfer,2.5 GbE,295,zstd -1 -T1,15,0.481108,441,v1.5.7
+transfer,2.5 GbE,295,lzop -1,15,0.441731,480,1.04
+transfer,2.5 GbE,295,gzip -1,9,2.264909,94,1.12
+transfer,2.5 GbE,295,gzip -6,4,6.207822,34,1.12
+transfer,2.5 GbE,295,pigz -1,15,0.794269,267,2.8
+transfer,2.5 GbE,295,pigz -1 -p 1,11,1.952481,109,2.8
+transfer,2.5 GbE,295,pigz -6,15,0.939728,226,2.8
+transfer,2.5 GbE,295,pigz -6 -p 1,4,5.788786,37,2.8
+transfer,5 GbE,590,no compression,15,0.367221,577,
+transfer,5 GbE,590,lz4 -1,15,0.178877,1185,v1.12.0
+transfer,5 GbE,590,lz4 -1 -T1,15,0.304667,696,v1.12.0
+transfer,5 GbE,590,lz4 -9,15,1.053258,201,v1.12.0
+transfer,5 GbE,590,lz4 -9 -T1,4,5.031328,42,v1.12.0
+transfer,5 GbE,590,zstd -1,15,0.251823,842,v1.5.7
+transfer,5 GbE,590,zstd -1 -T1,15,0.470086,451,v1.5.7
+transfer,5 GbE,590,lzop -1,15,0.427347,496,1.04
+transfer,5 GbE,590,gzip -1,9,2.257211,94,1.12
+transfer,5 GbE,590,gzip -6,4,6.135407,35,1.12
+transfer,5 GbE,590,pigz -1,15,0.799621,265,2.8
+transfer,5 GbE,590,pigz -1 -p 1,11,1.964997,108,2.8
+transfer,5 GbE,590,pigz -6,15,0.920435,230,2.8
+transfer,5 GbE,590,pigz -6 -p 1,4,5.664986,37,2.8
+transfer,10 GbE,1170,no compression,15,0.184327,1150,
+transfer,10 GbE,1170,lz4 -1,15,0.095196,2227,v1.12.0
+transfer,10 GbE,1170,lz4 -1 -T1,15,0.300149,706,v1.12.0
+transfer,10 GbE,1170,lz4 -9,15,1.041792,203,v1.12.0
+transfer,10 GbE,1170,lz4 -9 -T1,4,5.093182,42,v1.12.0
+transfer,10 GbE,1170,zstd -1,15,0.246969,858,v1.5.7
+transfer,10 GbE,1170,zstd -1 -T1,15,0.470490,451,v1.5.7
+transfer,10 GbE,1170,lzop -1,15,0.418007,507,1.04
+transfer,10 GbE,1170,gzip -1,9,2.259865,94,1.12
+transfer,10 GbE,1170,gzip -6,4,6.112457,35,1.12
+transfer,10 GbE,1170,pigz -1,15,0.794012,267,2.8
+transfer,10 GbE,1170,pigz -1 -p 1,11,1.955161,108,2.8
+transfer,10 GbE,1170,pigz -6,15,0.911079,233,2.8
+transfer,10 GbE,1170,pigz -6 -p 1,4,5.658675,37,2.8
+transfer,25 GbE,2950,no compression,15,0.073176,2897,
+transfer,25 GbE,2950,lz4 -1,15,0.094152,2251,v1.12.0
+transfer,25 GbE,2950,lz4 -1 -T1,15,0.299904,707,v1.12.0
+transfer,25 GbE,2950,lz4 -9,15,1.055963,201,v1.12.0
+transfer,25 GbE,2950,lz4 -9 -T1,4,5.024554,42,v1.12.0
+transfer,25 GbE,2950,zstd -1,15,0.247018,858,v1.5.7
+transfer,25 GbE,2950,zstd -1 -T1,15,0.470417,451,v1.5.7
+transfer,25 GbE,2950,lzop -1,15,0.417858,507,1.04
+transfer,25 GbE,2950,gzip -1,9,2.257204,94,1.12
+transfer,25 GbE,2950,gzip -6,4,6.179191,34,1.12
+transfer,25 GbE,2950,pigz -1,15,0.799585,265,2.8
+transfer,25 GbE,2950,pigz -1 -p 1,11,1.966081,108,2.8
+transfer,25 GbE,2950,pigz -6,15,0.909675,233,2.8
+transfer,25 GbE,2950,pigz -6 -p 1,4,5.626292,38,2.8
