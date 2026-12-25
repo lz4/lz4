@@ -44,19 +44,19 @@ Code, headers, and full specifications live exclusively in the official GitHub r
 
 ## Measured benchmarks (single-thread in-memory and pipelines)
 
-In-memory `lzbench` on **Ryzen AI Max+ 395** (2026-11-22, `silesia.tar, 211957760 bytes`, single thread):
+In-memory `lzbench` on **Ryzen AI Max+ 395** (2026-12-25, `silesia.tar, 211957760 bytes`, single thread):
 
-- `lz4 --fast=12` v1.11.1: ratio 1.71x, compress 1.49 GB/s, decompress 7.45 GB/s
-- `lz4 -1` v1.11.1: ratio 2.11x, compress 1.02 GB/s, decompress 6.61 GB/s
-- `lz4 -9` v1.11.1: ratio 2.72x, compress 53 MB/s, decompress 6.34 GB/s
-- `zstd -1` v1.5.7: ratio 2.90x, compress 739 MB/s, decompress 2.20 GB/s
-- `zlib -1` v1.4: ratio 2.74x, compress 151 MB/s, decompress 487 MB/s
+- `lz4 --fast=12` v1.12.0: ratio 1.71x, compress 1.46 GB/s, decompress 7.46 GB/s
+- `lz4 -1` v1.12.0: ratio 2.11x, compress 968 MB/s, decompress 6.63 GB/s
+- `lz4 -9` v1.12.0: ratio 2.72x, compress 56 MB/s, decompress 6.23 GB/s
+- `zstd -1` v1.5.7: ratio 2.90x, compress 713 MB/s, decompress 2.20 GB/s
+- `zlib -1` v1.4: ratio 2.74x, compress 156 MB/s, decompress 491 MB/s
 
 Raw measurements and environment metadata:
 
 - [Benchmark index CSV](https://lz4.org/results/index.csv)
 - [lzbench — i7-9700K (2026-11-21)](https://lz4.org/results/lzbench/i7-9700K/2026-11-21/lzbench.csv) ([env](https://lz4.org/results/lzbench/i7-9700K/2026-11-21/env.txt))
-- [lzbench — Ryzen AI Max+ 395 (2026-11-22)](https://lz4.org/results/lzbench/Ryzen-AI-Max-395/2026-11-22/lzbench.csv) ([env](https://lz4.org/results/lzbench/Ryzen-AI-Max-395/2026-11-22/env.txt))
+- [lzbench — Ryzen AI Max+ 395 (2026-12-25)](https://lz4.org/results/lzbench/Ryzen-AI-Max-395/2026-12-25/lzbench.csv) ([env](https://lz4.org/results/lzbench/Ryzen-AI-Max-395/2026-12-25/env.txt))
 - [pipeline — i7-9700K (2026-12-25)](https://lz4.org/results/pipeline/i7-9700K/2026-12-25/pipeline.csv) ([env](https://lz4.org/results/pipeline/i7-9700K/2026-12-25/env.txt))
 - [pipeline — Ryzen AI Max+ 395 (2026-12-25)](https://lz4.org/results/pipeline/Ryzen-AI-Max-395/2026-12-25/pipeline.csv) ([env](https://lz4.org/results/pipeline/Ryzen-AI-Max-395/2026-12-25/env.txt))
 
