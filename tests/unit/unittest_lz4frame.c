@@ -3045,6 +3045,77 @@ TEST(compress_lazyTmpBuff)
     }
 }
 
+typedef struct { char* highEnd; void* highPtr; size_t target; } highTmpAlloc_t;
+
+static void* highTmpMalloc(void* op, size_t n)
+{
+    highTmpAlloc_t* const s = (highTmpAlloc_t*)op;
+    if (!s->highPtr && s->target && n == s->target) return (s->highPtr = s->highEnd - n);
+    return malloc(n);
+}
+
+static void highTmpFree(void* op, void* p)
+{
+    highTmpAlloc_t* const s = (highTmpAlloc_t*)op;
+    if (p && p == s->highPtr) { s->highPtr = NULL; return; }
+    free(p);
+}
+
+/* tmpBuff placed near the top of a 32-bit address space :
+ * LZ4F_st_update() must compare remaining sizes rather than wrap tmpIn + len past 4 GB. */
+TEST(compressUpdate_tmpBuffNearAddressSpaceEnd)
+{
+    static const struct { size_t contentSize, tmpBuffSize, chunks[5]; } cases[4] = {
+        { 1000, 1000,   { 500, 40000, 0, 0, 0 } },                 /* partial grow */
+        { 1000, 1000,   { 500, 64 KB, 0, 0, 0 } },                 /* block completion */
+        { 0,    128 KB, { 64 KB, 64 KB, 64 KB, 0, 0 } },           /* viaTmp */
+        { 0,    192 KB, { 1, 64 KB - 1, 64 KB, 64 KB, 1000 } }     /* linked remainder */
+    };
+    enum { highCap = 192 KB, srcSize = 192 KB + 1000 };
+    char* const highBuf = (char*)UT_allocNearAddressSpaceEnd(highCap);
+    const BYTE* src;
+    size_t cap;
+    BYTE* frame;
+    highTmpAlloc_t st = { NULL, NULL, 0 };
+    LZ4F_CustomMem cmem = { highTmpMalloc, NULL, highTmpFree, NULL };
+    unsigned i;
+    if (highBuf == NULL) return;   /* 64-bit or unsupported platform */
+
+    src = (const BYTE*)UT_sample(srcSize);
+    cap = LZ4F_compressFrameBound(srcSize, NULL) + 64 KB;
+    frame = (BYTE*)UT_malloc(cap);
+    st.highEnd = highBuf + highCap;
+    cmem.opaqueState = &st;
+
+    for (i = 0; i < 4; i++) {
+        LZ4F_cctx* const cctx = (LZ4F_cctx*)UT_defer(freeCctx,
+            LZ4F_createCompressionContext_advanced(cmem, LZ4F_VERSION));
+        LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
+        size_t pos = 0, total = 0;
+        unsigned j;
+        ASSERT(cctx != NULL);
+        prefs.frameInfo.blockSizeID = LZ4F_max64KB;
+        prefs.frameInfo.blockMode = LZ4F_blockLinked;
+        prefs.frameInfo.contentSize = cases[i].contentSize;
+        st.target = 0;
+        pos += LZ4F_OK(LZ4F_compressBegin(cctx, frame, cap, &prefs));
+        for (j = 0; j < 5 && cases[i].chunks[j]; j++) {
+            size_t const n = cases[i].chunks[j];
+            st.target = (j == 0) ? cases[i].tmpBuffSize : 0;
+            pos += LZ4F_OK(LZ4F_compressUpdate(cctx, frame + pos, cap - pos, src + total, n, NULL));
+            total += n;
+        }
+        if (cases[i].contentSize) {
+            ASSERT_LZ4F_ERROR(LZ4F_compressEnd(cctx, frame + pos, cap - pos, NULL),
+                              LZ4F_ERROR_frameSize_wrong);
+        } else {
+            pos += LZ4F_OK(LZ4F_compressEnd(cctx, frame + pos, cap - pos, NULL));
+            assertDecodesTo(frame, pos, NULL, 0, src, total);
+        }
+        UT_release(cctx);
+    }
+}
+
 
 /* LZ4F_flush() and LZ4F_compressEnd() require a frame in progress */
 TEST(flush_outsideFrame)

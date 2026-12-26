@@ -2537,7 +2537,7 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
         size_t const histSpace = (cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked) ? 128 KB : 0;
         assert(blockSize > cctxPtr->tmpInSize);
         if (sizeToCopy > srcSize) {
-            if (cctxPtr->tmpIn + cctxPtr->tmpInSize + srcSize > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity)
+            if (cctxPtr->tmpInSize + srcSize > cctxPtr->tmpBuffCapacity - (size_t)(cctxPtr->tmpIn - cctxPtr->tmpBuff))
                 FORWARD_IF_ERROR_INVALIDATE(LZ4F_ensureTmpBuff(cctxPtr, blockSize + histSpace), cctxPtr);
             /* add src to tmpIn buffer */
             LZ4_memcpy(cctxPtr->tmpIn + cctxPtr->tmpInSize, srcPtr, srcSize);
@@ -2545,7 +2545,7 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
             cctxPtr->tmpInSize += srcSize;
             /* still needs some CRC */
         } else {
-            if (cctxPtr->tmpIn + blockSize > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity)
+            if (blockSize > cctxPtr->tmpBuffCapacity - (size_t)(cctxPtr->tmpIn - cctxPtr->tmpBuff))
                 FORWARD_IF_ERROR_INVALIDATE(LZ4F_ensureTmpBuff(cctxPtr, blockSize + histSpace), cctxPtr);
             /* complete tmpIn block and then compress it */
             lastBlockCompressed = fromTmpBuffer;
@@ -2575,7 +2575,7 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
                         && (toCompress > 0) && (toCompress <= 64 KB);
         if (viaTmp) {
             FORWARD_IF_ERROR_INVALIDATE(LZ4F_ensureTmpBuff(cctxPtr, 128 KB), cctxPtr);
-            if (cctxPtr->tmpIn + toCompress > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity)
+            if (toCompress > cctxPtr->tmpBuffCapacity - (size_t)(cctxPtr->tmpIn - cctxPtr->tmpBuff))
                 (void)LZ4F_localSaveDict(cctxPtr);   /* tmpBuff >= 128 KB : room after the history */
             LZ4_memcpy(cctxPtr->tmpIn, srcPtr, toCompress);
             lastBlockCompressed = fromTmpBuffer;
@@ -2623,7 +2623,7 @@ static size_t LZ4F_st_update(LZ4F_cctx* cctxPtr,
         size_t const cap = singleSmallFrame ? (size_t)cctxPtr->prefs.frameInfo.contentSize : blockSize;
         if (cctxPtr->tmpBuffCapacity < cap + histSpace) {
             FORWARD_IF_ERROR_INVALIDATE(LZ4F_ensureTmpBuff(cctxPtr, cap + histSpace), cctxPtr);
-        } else if (cctxPtr->tmpIn + cap > cctxPtr->tmpBuff + cctxPtr->tmpBuffCapacity) {
+        } else if (cap > cctxPtr->tmpBuffCapacity - (size_t)(cctxPtr->tmpIn - cctxPtr->tmpBuff)) {
             assert(cctxPtr->prefs.frameInfo.blockMode == LZ4F_blockLinked);
             FORWARD_IF_ERROR_INVALIDATE(LZ4F_localSaveDict(cctxPtr), cctxPtr);
         }
