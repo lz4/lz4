@@ -1,0 +1,85 @@
+# Lean 4 LZ4 Block Format specification, proof gate, and differential tests
+name: Verified Block Spec
+
+on:
+  push:
+    branches: ['dev', 'release', 'ci/**']   # ci/** : CI without a pull request ; other branches : through pull_request only (not twice)
+    paths:
+      - 'lib/lz4.c'
+      - 'lib/lz4.h'
+      - 'lib/lz4hc.c'
+      - 'lib/lz4hc.h'
+      - 'doc/lz4_Block_format.md'
+      - 'contrib/verified/**'
+      - '.github/workflows/verified-spec.yml'
+  pull_request:
+    paths:
+      - 'lib/lz4.c'
+      - 'lib/lz4.h'
+      - 'lib/lz4hc.c'
+      - 'lib/lz4hc.h'
+      - 'doc/lz4_Block_format.md'
+      - 'contrib/verified/**'
+      - '.github/workflows/verified-spec.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+
+jobs:
+  verified-block-spec:
+    name: Lean 4 Block Spec & Differential Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      LEAN_VERSION: '4.35.0'
+      LEAN_SHA256: '7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d'
+      LEAN_DIR: '${{ runner.temp }}/lean-toolchain'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Verify lean-toolchain pin matches workflow
+      run: |
+        expected="leanprover/lean4:v${LEAN_VERSION}"
+        actual="$(tr -d '\r\n' < contrib/verified/spec/lean-toolchain)"
+        if [ "$actual" != "$expected" ]; then
+          echo "Mismatch: contrib/verified/spec/lean-toolchain has '$actual', workflow pins '$expected'" >&2
+          exit 1
+        fi
+
+    - name: Cache Lean toolchain
+      id: lean-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.LEAN_DIR }}
+        key: lean-toolchain-${{ runner.os }}-${{ runner.arch }}-v${{ env.LEAN_VERSION }}-${{ env.LEAN_SHA256 }}
+
+    - name: Download and verify Lean toolchain
+      if: steps.lean-cache.outputs.cache-hit != 'true'
+      run: |
+        if ! command -v zstd >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y zstd
+        fi
+        archive="${RUNNER_TEMP}/lean-${LEAN_VERSION}-linux.tar.zst"
+        url="https://github.com/leanprover/lean4/releases/download/v${LEAN_VERSION}/lean-${LEAN_VERSION}-linux.tar.zst"
+        curl --fail --show-error --location --retry 3 --output "$archive" "$url"
+        printf '%s  %s\n' "$LEAN_SHA256" "$archive" | sha256sum -c -
+        rm -rf "$LEAN_DIR"
+        mkdir -p "$LEAN_DIR"
+        tar --zstd -xf "$archive" --strip-components=1 -C "$LEAN_DIR"
+        rm -f "$archive"
+        test -x "$LEAN_DIR/bin/lean"
+        test -x "$LEAN_DIR/bin/lake"
+
+    - name: Run proofs, unit tests, and differential tests
+      run: |
+        export PATH="${LEAN_DIR}/bin:${PATH}"
+        make -C contrib/verified test \
+          LAKE="${LEAN_DIR}/bin/lake" \
+          LEAN="${LEAN_DIR}/bin/lean"
