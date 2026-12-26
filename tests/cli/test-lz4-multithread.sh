@@ -190,9 +190,10 @@ compressModified() {
 }
 
 # content already read is rewritten : memory-mapped input, read again, would be inconsistent (error 54) ;
-# except on macOS, where a private mapping keeps the content as opened : then the output is valid
+# except on macOS, where a private mapping keeps the content as opened, and OpenBSD, where write()
+# does not update pages already mapped : then the output is valid
 compressModified "" rewriteStart
-if [ $MMAP = 1 ] && [ "$(uname)" != Darwin ]; then
+if [ $MMAP = 1 ] && [ "$(uname)" != Darwin ] && [ "$(uname)" != OpenBSD ]; then
     test $rc = 54
     grep -q "output removed" $FPREFIX.err
     test ! -e $FPREFIX.fifo
