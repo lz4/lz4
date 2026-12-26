@@ -2201,6 +2201,61 @@ TEST(decompress_extDict_handoff64k)
     }
 }
 
+/* noDict / withSmallPrefix handoff to withPrefix64k once op >= lowPrefix + 64 KB. */
+TEST(decompress_noDict_handoff64k)
+{
+    static const int sizes[] = { 64 KB + 64, 64 KB + 128, 96 KB };
+    int const maxSize = 96 KB;
+    int const cap = LZ4_COMPRESSBOUND(maxSize);
+    char* const src = (char*)UT_malloc((size_t)maxSize);
+    char* const cBuf = (char*)UT_malloc((size_t)cap);
+    char* const dst = (char*)UT_malloc((size_t)maxSize);
+    size_t i;
+
+    memcpy(src, UT_fixedSample((size_t)maxSize), (size_t)maxSize);
+    /* Matches spanning the 64 KB boundary and at max distance (65535) right after it */
+    memcpy(src + 64 KB - 32, src + 1 KB, 128);
+    memcpy(src + 64 KB + 256, src + 257, 256);   /* distance = 65535 */
+
+    for (i = 0; i < ARRAY_SIZE(sizes); i++) {
+        int const n = sizes[i];
+        int const targets[3] = { 64 KB - 16, 64 KB + 17, 0 };
+        int const cSize = LZ4_compress_default(src, cBuf, n, cap);
+        size_t t;
+        ASSERT(cSize > 0);
+        ASSERT_EQ(LZ4_decompress_safe(cBuf, dst, cSize, n), n);
+        ASSERT_MEMEQ(dst, src, (size_t)n);
+
+        for (t = 0; t < ARRAY_SIZE(targets); t++) {
+            int const tgt = targets[t] ? targets[t] : n;
+            int r = LZ4_decompress_safe_partial(cBuf, dst, cSize, tgt, n);
+            ASSERT(r >= tgt && r <= n);
+            ASSERT_MEMEQ(dst, src, (size_t)tgt);
+            ASSERT_EQ(LZ4_decompress_safe_partial(cBuf, dst, cSize, tgt, tgt), tgt);
+            ASSERT_MEMEQ(dst, src, (size_t)tgt);
+        }
+        /* Post-handoff error propagation */
+        ASSERT(LZ4_decompress_safe(cBuf, dst, cSize - 1, n) < 0);
+        ASSERT(LZ4_decompress_safe(cBuf, dst, cSize, n - 1) < 0);
+    }
+
+    /* withSmallPrefix : 20 KB prefix + 76 KB block hands off at op = dst + 44 KB */
+    {   int const pfx = 20 KB, blk = maxSize - pfx;
+        LZ4_stream_t* const stream = newStream();
+        int cSize, r;
+        LZ4_loadDict(stream, src, pfx);
+        cSize = LZ4_compress_fast_continue(stream, src + pfx, cBuf, blk, cap, 1);
+        ASSERT(cSize > 0);
+        memcpy(dst, src, (size_t)pfx);
+        ASSERT_EQ(LZ4_decompress_safe_usingDict(cBuf, dst + pfx, cSize, blk, dst, pfx), blk);
+        ASSERT_MEMEQ(dst + pfx, src + pfx, (size_t)blk);
+        r = LZ4_decompress_safe_partial_usingDict(cBuf, dst + pfx, cSize, 44 KB + 17, blk, dst, pfx);
+        ASSERT(r >= (int)(44 KB + 17) && r <= blk);
+        ASSERT_MEMEQ(dst + pfx, src + pfx, (size_t)(44 KB + 17));
+        ASSERT(LZ4_decompress_safe_usingDict(cBuf, dst + pfx, cSize - 1, blk, dst, pfx) < 0);
+    }
+}
+
 
 /* Independent, simple bounded LZ4 block decoder used as a differential oracle.
  * mode 0 : full block ; mode 1 : partial output ; mode 2 : whole sequences (incomplete). */
