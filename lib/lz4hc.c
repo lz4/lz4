@@ -812,13 +812,7 @@ static int LZ4MID_compress (
             if (matchLength >= MINMATCH) goto _lz4mid_encode_sequence;
         }
         /* no match found */
-        {   size_t const step = 1 + ((size_t)(ip - anchor) >> 9);  /* skip faster over incompressible data */
-            if ((sizeof(void*) == 4) && unlikely(step > (size_t)(mflimit - ip))) {
-                ip = mflimit + 1;
-                break;
-            }
-            ip += step;
-        }
+        ip += 1 + ((ip-anchor) >> 9);  /* skip faster over incompressible data */
         continue;
 
 _lz4mid_encode_sequence:
