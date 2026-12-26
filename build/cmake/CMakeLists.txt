@@ -152,6 +152,21 @@ if(BUILD_SHARED_LIBS)
     target_compile_definitions(lz4_shared PRIVATE
       LZ4_DLL_EXPORT=1)
   endif(WIN32)
+  # Restrict exported symbols with a version script, where the linker supports it
+  # (GNU ld, gold, lld, but not Apple ld64 nor MSVC nor Sun ld)
+  set(LZ4_VERSION_SCRIPT "${LZ4_LIB_SOURCE_DIR}/liblz4.sym")
+  if(NOT WIN32 AND NOT APPLE)
+    include(CheckCSourceCompiles)
+    set(CMAKE_REQUIRED_LIBRARIES "-Wl,--version-script=${LZ4_VERSION_SCRIPT}")
+    check_c_source_compiles("int main(void) { return 0; }" LZ4_LINKER_SUPPORTS_VERSION_SCRIPT)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(LZ4_LINKER_SUPPORTS_VERSION_SCRIPT)
+      set_property(TARGET lz4_shared APPEND_STRING PROPERTY
+        LINK_FLAGS " -Wl,--version-script=${LZ4_VERSION_SCRIPT}")
+      set_property(TARGET lz4_shared APPEND PROPERTY
+        LINK_DEPENDS "${LZ4_VERSION_SCRIPT}")
+    endif()
+  endif()
   list(APPEND LZ4_LIBRARIES_BUILT lz4_shared)
 endif()
 if(BUILD_STATIC_LIBS)

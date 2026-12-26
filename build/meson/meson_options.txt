@@ -46,5 +46,7 @@ option('tests', type: 'boolean', value: false,
   description: 'Enable tests')
 option('unstable', type: 'boolean', value: false,
   description: 'Expose unstable interfaces')
+option('version-script', type: 'string', value: '',
+  description: 'GNU ld version script for the shared library (path relative to the source root, or absolute). Empty : none')
 option('user-memory-functions', type: 'boolean', value: false,
   description: 'See LZ4_USER_MEMORY_FUNCTIONS')

@@ -204,7 +204,7 @@ endif
 else   # not windows
 
 $(LIBLZ4): MCM_CPPFLAGS += $(DYNLIB_MT_FLAGS)
-$(LIBLZ4): MCM_CFLAGS += -fPIC -fvisibility=hidden  # only API functions (LZ4LIB_API, LZ4FLIB_API) are exported
+$(LIBLZ4): MCM_CFLAGS += -fPIC -fvisibility=hidden -Wl,--version-script=liblz4.sym  # only API functions (LZ4LIB_API, LZ4FLIB_API) are exported
 $(LIBLZ4): MCM_LDFLAGS += $(SONAME_FLAGS) $(filter -pthread,$(DYNLIB_MT_FLAGS))
 ifeq ($(BUILD_SHARED),yes)
 $(eval $(call c_dynamic_library,$(LIBLZ4),$(OBJFILES),,echo "$(LIBLZ4) created $(DYNLIB_MT_MSG)",$(DYNLIB_MT_FLAGS)))

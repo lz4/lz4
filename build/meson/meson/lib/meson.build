@@ -52,6 +52,16 @@ if shared_mt or static_mt or (internal_lib and get_option('enable_multithread'))
   endif
 endif
 
+# GNU ld version script : shared library only, when the linker supports it
+shared_link_args = []
+shared_link_depends = []
+version_script = meson.current_source_dir() / lz4_source_root / 'lib/liblz4.sym'
+version_script_arg = '-Wl,--version-script=' + version_script
+if default_library != 'static' and cc.has_link_argument(version_script_arg)
+  shared_link_args += version_script_arg
+  shared_link_depends += files(lz4_source_root / 'lib/liblz4.sym')
+endif
+
 if default_library == 'both' and shared_mt != static_mt
   # different compilation flags : shared and static libraries can't share objects
   # (c_shared_args and c_static_args would require meson >= 1.3)
@@ -62,6 +72,8 @@ if default_library == 'both' and shared_mt != static_mt
     dependencies: shared_mt ? mt_deps : [],
     install: true,
     version: meson.project_version(),
+    link_args: shared_link_args,
+    link_depends: shared_link_depends,
     gnu_symbol_visibility: 'hidden'
   )
   liblz4_static = static_library(
@@ -81,6 +93,8 @@ else
     dependencies: lib_mt ? mt_deps : [],
     install: true,
     version: meson.project_version(),
+    link_args: shared_link_args,
+    link_depends: shared_link_depends,
     gnu_symbol_visibility: 'hidden'
   )
   if default_library == 'both'
