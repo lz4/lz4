@@ -2359,7 +2359,7 @@ LZ4_decompress_generic(
          * It hands over to the safe loop either at a sequence start (break),
          * or once a match is fully decoded (goto safe_match_copy). */
         {   const BYTE* const fastOend =
-                ((dict == usingExtDict) && (incompleteInput == complete_input)
+                ((dict != withPrefix64k) && (incompleteInput == complete_input)
                  && ((size_t)(oend - lowPrefix) > (64 KB) + FASTLOOP_SAFE_DISTANCE))
                 ? (lowPrefix + (64 KB)) : (oend - FASTLOOP_SAFE_DISTANCE);
             /* Lower bound on valid match addresses in usingExtDict : 0 when dictSize >= 64 KB */
@@ -2542,9 +2542,9 @@ LZ4_decompress_generic(
             size_t ll;   /* literal length */
             BYTE* cpy;
             assert(ip < iend);
-            /* Once 64 KB have been decoded from lowPrefix, the external dictionary is unreachable :
-             * hand off the remainder of the block to the faster withPrefix64k decoder. */
-            if ( (dict == usingExtDict) && (incompleteInput == complete_input)
+            /* Once 64 KB have been decoded from lowPrefix, every valid offset lands within [lowPrefix, op)
+             * (and any external dictionary is unreachable) : hand off to the faster withPrefix64k decoder. */
+            if ( (dict != withPrefix64k) && (incompleteInput == complete_input)
               && unlikely((size_t)(op - lowPrefix) >= (64 KB))
               && ((oend - op) >= FASTLOOP_SAFE_DISTANCE) ) {
                 int const rem = partialDecoding
