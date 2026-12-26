@@ -38,7 +38,6 @@ jobs:
     env:
       LEAN_VERSION: '4.35.0'
       LEAN_SHA256: '7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d'
-      LEAN_DIR: '${{ runner.temp }}/lean-toolchain'
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +55,7 @@ jobs:
       id: lean-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ env.LEAN_DIR }}
+        path: ${{ runner.temp }}/lean-toolchain
         key: lean-toolchain-${{ runner.os }}-${{ runner.arch }}-v${{ env.LEAN_VERSION }}-${{ env.LEAN_SHA256 }}
 
     - name: Download and verify Lean toolchain
@@ -66,20 +65,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zstd
         fi
+        lean_dir="${RUNNER_TEMP}/lean-toolchain"
         archive="${RUNNER_TEMP}/lean-${LEAN_VERSION}-linux.tar.zst"
         url="https://github.com/leanprover/lean4/releases/download/v${LEAN_VERSION}/lean-${LEAN_VERSION}-linux.tar.zst"
         curl --fail --show-error --location --retry 3 --output "$archive" "$url"
         printf '%s  %s\n' "$LEAN_SHA256" "$archive" | sha256sum -c -
-        rm -rf "$LEAN_DIR"
-        mkdir -p "$LEAN_DIR"
-        tar --zstd -xf "$archive" --strip-components=1 -C "$LEAN_DIR"
+        rm -rf "$lean_dir"
+        mkdir -p "$lean_dir"
+        tar --zstd -xf "$archive" --strip-components=1 -C "$lean_dir"
         rm -f "$archive"
-        test -x "$LEAN_DIR/bin/lean"
-        test -x "$LEAN_DIR/bin/lake"
+        test -x "$lean_dir/bin/lean"
+        test -x "$lean_dir/bin/lake"
 
     - name: Run proofs, unit tests, and differential tests
       run: |
-        export PATH="${LEAN_DIR}/bin:${PATH}"
+        lean_dir="${RUNNER_TEMP}/lean-toolchain"
+        export PATH="${lean_dir}/bin:${PATH}"
         make -C contrib/verified test \
-          LAKE="${LEAN_DIR}/bin/lake" \
-          LEAN="${LEAN_DIR}/bin/lean"
+          LAKE="${lean_dir}/bin/lake" \
+          LEAN="${lean_dir}/bin/lean"
