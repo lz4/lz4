@@ -2200,3 +2200,258 @@ TEST(decompress_extDict_handoff64k)
         ASSERT_MEMEQ(outB, src, (size_t)(b2 + b3));
     }
 }
+
+
+/* Independent, simple bounded LZ4 block decoder used as a differential oracle.
+ * mode 0 : full block ; mode 1 : partial output ; mode 2 : whole sequences (incomplete). */
+static int refReadLength(const unsigned char* src, size_t size,
+                         size_t* pos, size_t* length)
+{
+    unsigned v;
+    do {
+        if (*pos == size) return 0;
+        v = src[(*pos)++];
+        if (v > (size_t)(-1) - *length) return 0;
+        *length += v;
+    } while (v == 255);
+    return 1;
+}
+
+static int refDecompressBlock(const unsigned char* src, size_t srcSize,
+                              unsigned char* dst, size_t capacity,
+                              const unsigned char* dict, size_t dictSize,
+                              int mode)
+{
+    size_t ip = 0, op = 0;
+    if (mode == 1 && capacity == 0) return 0;
+    if (srcSize == 0) return (mode == 2) ? 0 : -1;
+    while (ip < srcSize) {
+        unsigned const token = src[ip++];
+        size_t ll = token >> 4;
+        size_t ml = token & 15;
+        size_t offset, i;
+        if (ll == 15 && !refReadLength(src, srcSize, &ip, &ll)) return -1;
+        if (mode == 1) {
+            if (ll > srcSize - ip) ll = srcSize - ip;
+            if (ll > capacity - op) ll = capacity - op;
+        } else if (ll > srcSize - ip || ll > capacity - op) {
+            return -1;
+        }
+        if (ll > 0) memcpy(dst + op, src + ip, ll);
+        ip += ll;
+        op += ll;
+        if (mode == 1 && op == capacity) return (int)op;
+        if (ip == srcSize) return (int)op;
+        if (mode == 1 && srcSize - ip <= 2) return (int)op;
+        if (srcSize - ip < 2) return -1;
+        offset = (size_t)src[ip] | ((size_t)src[ip + 1] << 8);
+        ip += 2;
+        if (ml == 15 && !refReadLength(src, srcSize, &ip, &ml)) return -1;
+        ml += 4;
+        if (offset > op + dictSize) return -1;
+        if (mode == 1 && ml > capacity - op) ml = capacity - op;
+        if (ml > capacity - op) return -1;
+        for (i = 0; i < ml; i++, op++) {
+            /* offset == 0 is invalid ; lib/lz4.c outputs zeros rather than stale dst bytes */
+            if (offset == 0) dst[op] = 0;
+            else if (offset > op) dst[op] = dict[dictSize - (offset - op)];
+            else dst[op] = dst[op - offset];
+        }
+        if (mode == 1 && op == capacity) return (int)op;
+        if (mode == 2 && ip == srcSize) return (int)op;
+    }
+    return -1;
+}
+
+static void checkAgainstReference(const char* api, unsigned caseId,
+                                  int result, const unsigned char* src, int srcSize,
+                                  const unsigned char* dst, int capacity,
+                                  const unsigned char* dict, int dictSize,
+                                  unsigned char* ref, int mode)
+{
+    int expected;
+    if (result < 0) return;
+    ASSERT_MSG(result <= capacity,
+               "%s case %u : returned %i > capacity %i", api, caseId, result, capacity);
+    expected = refDecompressBlock(src, (size_t)srcSize, ref, (size_t)capacity,
+                                  dict, (size_t)dictSize, mode);
+    ASSERT_MSG(expected == result && (result == 0 || memcmp(ref, dst, (size_t)result) == 0),
+               "%s case %u (src=%i cap=%i dict=%i mode=%i) : actual=%i ref=%i",
+               api, caseId, srcSize, capacity, dictSize, mode, result, expected);
+}
+
+static size_t genStructuredBlock(unsigned char* block, size_t maxSize, size_t dictSize)
+{
+    static const unsigned literalLengths[] = { 0, 1, 3, 14, 15, 16, 31, 64, 255, 270, 1024 };
+    static const unsigned matchLengths[]   = { 4, 8, 18, 19, 20, 32, 63, 64, 127, 255, 274, 1024, 65535 };
+    size_t size = 0, produced = 0;
+    unsigned const count = 1 + UT_rand() % 4;
+    unsigned n;
+
+    for (n = 0; n < count; n++) {
+        unsigned const ll = literalLengths[UT_rand() % ARRAY_SIZE(literalLengths)];
+        unsigned const ml = matchLengths[UT_rand() % ARRAY_SIZE(matchLengths)];
+        unsigned const mlCode = ml - 4;
+        size_t const history = dictSize + produced + ll;
+        unsigned const available = (unsigned)(history > 65535 ? 65535 : history);
+        unsigned offset = available ? (1 + UT_rand() % available) : 0;
+        size_t const needed = 1 + (ll >= 15 ? (ll - 15) / 255 + 1 : 0) + ll
+                            + 2 + (mlCode >= 15 ? (mlCode - 15) / 255 + 1 : 0);
+        unsigned i;
+
+        if (size + needed + 80 > maxSize) break;
+        switch (UT_rand() & 15) {
+        case 0: offset = 0; break;
+        case 1: offset = 1; break;
+        case 2: offset = 7; break;
+        case 3: offset = 8; break;
+        case 4: offset = 17; break;
+        case 5: offset = 18; break;
+        case 6: offset = 65535; break;
+        default: break;
+        }
+        block[size++] = (unsigned char)(((ll < 15 ? ll : 15) << 4) | (mlCode < 15 ? mlCode : 15));
+        if (ll >= 15) {
+            unsigned rem = ll - 15;
+            while (rem >= 255) { block[size++] = 255; rem -= 255; }
+            block[size++] = (unsigned char)rem;
+        }
+        for (i = 0; i < ll; i++) block[size++] = (unsigned char)UT_rand();
+        block[size++] = (unsigned char)(offset & 0xFF);
+        block[size++] = (unsigned char)(offset >> 8);
+        if (mlCode >= 15) {
+            unsigned rem = mlCode - 15;
+            while (rem >= 255) { block[size++] = 255; rem -= 255; }
+            block[size++] = (unsigned char)rem;
+        }
+        produced += ll + ml;
+    }
+
+    {   unsigned const ll = 5 + UT_rand() % 60;
+        unsigned i;
+        block[size++] = (unsigned char)((ll < 15 ? ll : 15) << 4);
+        if (ll >= 15) {
+            unsigned rem = ll - 15;
+            while (rem >= 255) { block[size++] = 255; rem -= 255; }
+            block[size++] = (unsigned char)rem;
+        }
+        for (i = 0; i < ll; i++) block[size++] = (unsigned char)UT_rand();
+    }
+    return size;
+}
+
+/* Differential test of the safe block decoders against refDecompressBlock() on
+ * random, structured, and mutated compressed inputs across noDict, extDict, and prefix modes. */
+TEST(decompress_differential_reference)
+{
+    static const int dictSizes[]  = { 0, 1, 3, 7, 15, 17, 18, 31, 63, 255, 1024, 65535, 65536 };
+    static const int capacities[] = { 0, 1, 3, 4, 5, 12, 16, 31, 32, 63, 64, 65, 128, 256, 4096, 16384, 65536 };
+    size_t const inputMax  = 32 KB;
+    size_t const outputMax = 64 KB;
+    size_t const dictMax   = 64 KB;
+    size_t const rawMax    = 16 KB;
+    unsigned char* const block   = (unsigned char*)UT_malloc(inputMax);
+    unsigned char* const raw     = (unsigned char*)UT_malloc(rawMax);
+    unsigned char* const outBuf  = (unsigned char*)UT_malloc(dictMax + outputMax);
+    unsigned char* const extDict = (unsigned char*)UT_malloc(dictMax);
+    unsigned char* const ref     = (unsigned char*)UT_malloc(outputMax);
+    LZ4_stream_t* const cStream  = newStream();
+    unsigned caseId;
+
+    for (caseId = 0; caseId < 1000; caseId++) {
+        unsigned const dictMode = UT_rand() % 3;   /* 0: noDict, 1: extDict, 2: prefix */
+        int const dictSize = dictMode ? dictSizes[UT_rand() % ARRAY_SIZE(dictSizes)] : 0;
+        int const capacity = (UT_rand() & 3)
+            ? capacities[UT_rand() % ARRAY_SIZE(capacities)]
+            : (int)(UT_rand() % (outputMax + 1));
+        int const target = (capacity > 0)
+            ? ((UT_rand() & 7) == 0 ? capacity + (int)(UT_rand() % 64)
+                                    : (int)(UT_rand() % ((unsigned)capacity + 1)))
+            : (int)(UT_rand() & 7);
+        int const partialCap = MIN(target, capacity);
+        size_t const prefixSize = (dictMode == 2) ? (size_t)dictSize : 0;
+        unsigned char* const dst  = outBuf + prefixSize;
+        unsigned char* const dict = (dictSize == 0) ? NULL
+                                  : ((dictMode == 2) ? outBuf : extDict);
+        size_t srcSize;
+        unsigned mutations, i;
+        int result, consumed;
+        LZ4_streamDecode_t dStream;
+
+        if (dictSize > 0) UT_fillNoise(dict, (size_t)dictSize);
+
+        switch (UT_rand() % 3) {
+        case 0:   /* pure random bytes */
+            srcSize = UT_rand() % 2049;
+            if (srcSize > 0) UT_fillNoise(block, srcSize);
+            break;
+        case 1:   /* structured boundary sequences */
+            srcSize = genStructuredBlock(block, inputMax, (size_t)dictSize);
+            break;
+        default:  /* real compressed block (with dict if present) */
+        {   unsigned const rawSize = (unsigned)(UT_rand() % (rawMax + 1));
+            int cSize;
+            for (i = 0; i < rawSize; i++) {
+                unsigned const r = UT_rand();
+                if (dictSize > 0 && (r & 3) != 0) raw[i] = dict[i % (unsigned)dictSize];
+                else if (i >= 32 && (r & 4)) raw[i] = raw[i - 32];
+                else raw[i] = (unsigned char)r;
+            }
+            if (dictSize > 0) {
+                LZ4_loadDict(cStream, (const char*)dict, dictSize);
+                cSize = LZ4_compress_fast_continue(cStream, (const char*)raw, (char*)block,
+                                                   (int)rawSize, (int)inputMax,
+                                                   1 + (int)(UT_rand() % 10));
+            } else {
+                cSize = LZ4_compress_default((const char*)raw, (char*)block,
+                                             (int)rawSize, (int)inputMax);
+            }
+            ASSERT(cSize > 0);
+            srcSize = (size_t)cSize;
+            break;
+        }
+        }
+
+        /* optional mutations and/or truncation */
+        mutations = (UT_rand() & 1) ? 0 : (1 + UT_rand() % 5);
+        for (i = 0; i < mutations && srcSize > 0; i++) {
+            block[UT_rand() % srcSize] = (unsigned char)UT_rand();
+        }
+        if ((UT_rand() & 7) == 0) {
+            srcSize = UT_rand() % (srcSize + 1);
+        }
+
+        /* 1. LZ4_decompress_safe_usingDict */
+        if (capacity > 0) memset(dst, 0xA5, (size_t)capacity);
+        result = LZ4_decompress_safe_usingDict((const char*)block, (char*)dst,
+                     (int)srcSize, capacity, (const char*)dict, dictSize);
+        checkAgainstReference("usingDict", caseId, result, block, (int)srcSize,
+                              dst, capacity, dict, dictSize, ref, 0);
+
+        /* 2. LZ4_decompress_safe_partial_usingDict */
+        if (capacity > 0) memset(dst, 0xA5, (size_t)capacity);
+        result = LZ4_decompress_safe_partial_usingDict((const char*)block, (char*)dst,
+                     (int)srcSize, target, capacity, (const char*)dict, dictSize);
+        checkAgainstReference("partial_usingDict", caseId, result, block, (int)srcSize,
+                              dst, partialCap, dict, dictSize, ref, 1);
+
+        /* 3. LZ4_decompress_incomplete */
+        if (capacity > 0) memset(dst, 0xA5, (size_t)capacity);
+        consumed = (int)srcSize;
+        result = LZ4_decompress_incomplete((const char*)block, (char*)dst,
+                     &consumed, capacity, (const char*)dict, dictSize);
+        ASSERT_MSG(result >= 0 && consumed >= 0 && consumed <= (int)srcSize,
+                   "incomplete case %u : result=%i consumed=%i srcSize=%u",
+                   caseId, result, consumed, (unsigned)srcSize);
+        checkAgainstReference("incomplete", caseId, result, block, consumed,
+                              dst, capacity, dict, dictSize, ref, 2);
+
+        /* 4. LZ4_decompress_safe_continue */
+        if (capacity > 0) memset(dst, 0xA5, (size_t)capacity);
+        ASSERT(LZ4_setStreamDecode(&dStream, (const char*)dict, dictSize) != 0);
+        result = LZ4_decompress_safe_continue(&dStream, (const char*)block,
+                     (char*)dst, (int)srcSize, capacity);
+        checkAgainstReference("continue", caseId, result, block, (int)srcSize,
+                              dst, capacity, dict, dictSize, ref, 0);
+    }
+}
