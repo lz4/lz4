@@ -315,9 +315,9 @@ theorem frame64k_none_ge21 (x : Decompress64kArgs) (ip iend op oend si so rl rm 
   match i with
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 =>
     omega
-  | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 =>
+  | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 =>
     cases hv
-  | _ + 44 =>
+  | _ + 46 =>
     cases hv
 
 /-- Update slot 13 (`op`) in `frame64k` and drop slots 21..42 (`match`/`offset`/`ml`/`cpy`). -/
@@ -341,7 +341,7 @@ theorem loc_frame64k_set_cpy_op {ge : CGenv} {e : CEnv} {m₀ m : Mem} {W : Mem.
     {x : Decompress64kArgs} {ip iend oldOp oend si so rl rm : Option Nat}
     {mo off ml fo : Option Nat} {cpyVal : Option Val} {newOp : Nat}
     (hL : Loc ge fn_LZ4_decompress_generic e m₀ W m
-      (((frame64k x ip iend oldOp oend si so rl rm mo off ml fo).set 39 cpyVal).set 13
+      (((frame64k x ip iend oldOp oend si so rl rm mo off ml fo).set 41 cpyVal).set 13
         (some (.Vptr x.bDst (Ptrofs.repr newOp))))) :
     Loc ge fn_LZ4_decompress_generic e m₀ W m
       (frame64k x ip iend (some newOp) oend si so rl rm none none none none) := by
@@ -603,7 +603,7 @@ theorem safeMatchBody_kseq (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc
           Lz4Consts m_a →
           PermsGe (fun _ _ => True) m₀ m_a →
           Mem.Wf m_a →
-          m₀.nextblock + 44 ≤ m_a.nextblock →
+          m₀.nextblock + 46 ≤ m_a.nextblock →
           Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m_a
             (frame64k x
               (some (x.srcOff + ipAfter)) (some (x.srcOff + x.srcBytes.length))
@@ -649,7 +649,7 @@ theorem safeMatchBody_kseq (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc
           (loc_modifies hL_a hmod1.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
             fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
         have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK_a hmod1
-        have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext_a hmod1.unch.nextblock
+        have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext_a hmod1.unch.nextblock
         have hConsts1 : Lz4Consts m1 := consts_of_modif_dst hwf_a hConsts_a hmod1 hbInc hbDec hbRvl
         have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes :=
           hmod1.bytesIn hwf_a hSrc_a fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
@@ -680,7 +680,7 @@ theorem safeMatchBody_kseq (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc
         have hlink2 := local_store_link hst2
         have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
         have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-        have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+        have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
         have hConsts2 : Lz4Consts m2 :=
           consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
         have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes :=
@@ -902,7 +902,7 @@ theorem safeMatchBody_kseq (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc
     have hlink1 := local_store_link hst1
     have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf hst1
     have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hlink1
-    have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
+    have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
     have hConsts1 : Lz4Consts m1 :=
       consts_of_local_store hL.wf₀ hConsts0 hConsts (Nat.le_trans (Nat.le_add_right _ _) hnext) hst1
     have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes :=
@@ -937,7 +937,7 @@ theorem safeMatchBody_kseq (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc
         (loc_modifies hL1 hmod2.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
           fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
       have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hmod2
-      have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hmod2.unch.nextblock
+      have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hmod2.unch.nextblock
       have hConsts2 : Lz4Consts m2 := consts_of_modif_dst hwf1 hConsts1 hmod2 hbInc hbDec hbRvl
       have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes :=
         hmod2.bytesIn hwf1 hSrc1 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
@@ -961,7 +961,7 @@ theorem safeMatchBody_kseq (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc
       have hlink3 := local_store_link hst3
       have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
       have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-      have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+      have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
       have hConsts3 : Lz4Consts m3 :=
         consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
       have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes :=
@@ -989,7 +989,7 @@ theorem safeMatchBody_kseq (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc
               (some (x.srcOff + ipAfter)) (some (x.srcOff + x.srcBytes.length))
               (some opCur) (some oendCur)
               (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
-              (some matchCur) (some offset) (some ml) none).set 39
+              (some matchCur) (some offset) (some ml) none).set 41
               (some (.Vptr x.bDst (Ptrofs.repr ((opCur : Int) + (ml : Int)))))).set 13
               (some (.Vptr x.bDst (Ptrofs.repr ((opCur : Int) + (ml : Int)))))) := hL3
         rw [hoff_eq] at hL3'
@@ -1101,7 +1101,7 @@ theorem label_safeMatchCopy_ok (S : ExtSpec) (hS : LocalStore.ExtHides S)
   have hlink1 := local_store_link hst1
   have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf hst1
   have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hlink1
-  have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
+  have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
   have hConsts1 : Lz4Consts m1 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts (Nat.le_trans (Nat.le_add_right _ _) hnext) hst1
   have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes := hlink1.bytesIn hwf hSrc fun _ _ _ => hbSrc_lt
@@ -1128,7 +1128,7 @@ theorem label_safeMatchCopy_ok (S : ExtSpec) (hS : LocalStore.ExtHides S)
   have hlink2 := local_store_link hst2
   have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
   have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-  have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+  have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
   have hConsts2 : Lz4Consts m2 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
   have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -1162,7 +1162,7 @@ theorem label_safeMatchCopy_ok (S : ExtSpec) (hS : LocalStore.ExtHides S)
   have hlink3 := local_store_link hst3
   have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
   have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-  have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+  have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
   have hConsts3 : Lz4Consts m3 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
   have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
@@ -1187,7 +1187,7 @@ theorem label_safeMatchCopy_ok (S : ExtSpec) (hS : LocalStore.ExtHides S)
   have hlink4 := local_store_link hst4
   have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
   have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
-  have hnext4 : m₀.nextblock + 44 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+  have hnext4 : m₀.nextblock + 46 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
   have hConsts4 : Lz4Consts m4 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts3 (Nat.le_trans (Nat.le_add_right _ _) hnext3) hst4
   have hSrc4 : BytesIn m4 x.bSrc x.srcOff x.srcBytes := hlink4.bytesIn hwf3 hSrc3 fun _ _ _ => hbSrc_lt
@@ -1224,9 +1224,9 @@ theorem label_safeMatchCopy_ok (S : ExtSpec) (hS : LocalStore.ExtHides S)
     match i with
     | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
     | 17 | 18 | 19 | 20 | 21 | 22 | 23 => exact hv
-    | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 =>
+    | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 =>
       cases hv
-    | _ + 44 => cases hv
+    | _ + 46 => cases hv
   exact wp_goto_lbl (lbl := lblSafeMatchCopyBody) rfl hj hLbl findLabel_safeMatchCopyBody
     (by
       simp only [labelInv, show lblSafeMatchCopyBody ≠ lblSafeDecode by decide,

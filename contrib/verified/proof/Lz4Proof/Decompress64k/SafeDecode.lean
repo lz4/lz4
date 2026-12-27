@@ -46,8 +46,8 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
         (some (x.dstOff + mid.length)) (some (x.dstOff + outCap x))
         (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
         none none none none)[i]? = some (some v) → vs[i]? = some (some v))
-    (hvs_tok : vs[37]? = some (some (.Vint (Wrd.repr 32 tok.toNat))))
-    (hvs_ll : vs[38]? = some (some (.Vlong (Wrd.repr 64 (tok.toNat / 16))))) :
+    (hvs_tok : vs[39]? = some (some (.Vint (Wrd.repr 32 tok.toNat))))
+    (hvs_ll : vs[40]? = some (some (.Vlong (Wrd.repr 64 (tok.toNat / 16))))) :
     WpA (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) N E0
       (.State fn_LZ4_decompress_generic sSafeElse (.Kseq (dropSeq 7 sSafeLoopBody) k) e m) := by
   have hValid0 := hValid
@@ -61,7 +61,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
   have hcap_eq : outCap x = x.outputSize.toNat := by unfold outCap; simp [houtPos]
   have hsrcBound : x.srcOff + x.srcBytes.length < 2 ^ 64 := (hsrc_valid hsrcPos).2.2
   have hdstBound : x.dstOff + outCap x < 2 ^ 64 := by rw [hcap_eq]; exact (hout_valid houtPos).2
-  have hvs_len : vs.length = 44 := hL.frame.len
+  have hvs_len : vs.length = 46 := hL.frame.len
   let ll0 := tok.toNat / 16
   have hll0_lt16 : ll0 < 16 := by have := tok.toNat_lt; dsimp [ll0]; omega
   let ipAfterTok := ipRel + 1
@@ -82,7 +82,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
         Lz4Consts m_ →
         PermsGe (fun _ _ => True) m₀ m_ →
         Mem.Wf m_ →
-        m₀.nextblock + 44 ≤ m_.nextblock →
+        m₀.nextblock + 46 ≤ m_.nextblock →
         Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m_ vs_ →
         (∀ (i : Nat) (v : Val),
           (frame64k x
@@ -90,14 +90,14 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
             (some opCur) (some oendCur)
             (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
             none none none none)[i]? = some (some v) → vs_[i]? = some (some v)) →
-        vs_[37]? = some (some (.Vint (Wrd.repr 32 tok.toNat))) →
-        vs_[38]? = some (some (.Vlong (Wrd.repr 64 ll))) →
+        vs_[39]? = some (some (.Vint (Wrd.repr 32 tok.toNat))) →
+        vs_[40]? = some (some (.Vlong (Wrd.repr 64 ll))) →
         Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
           (.State fn_LZ4_decompress_generic
             (dropSeq 1 sSafeElse) (.Kseq (dropSeq 7 sSafeLoopBody) k) e m_) := by
     intro m_ ll ipAfterLL vs_ hip_ge hip_le hdecLL hll_bound
       hHist_ hSrc_ hW_ hConsts_ hK_ hwf_ hnext_ hL_ hsub_ htok_ hll_
-    have hvs_len_ : vs_.length = 44 := hL_.frame.len
+    have hvs_len_ : vs_.length = 46 := hL_.frame.len
     let remOut := outCap x - mid.length
     let remIn := x.srcBytes.length - ipAfterLL
     have hremOut_eq : (oendCur : Int) - (opCur : Int) = (remOut : Int) := by omega
@@ -153,14 +153,14 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
           Lz4Consts m4 →
           PermsGe (fun _ _ => True) m₀ m4 →
           Mem.Wf m4 →
-          m₀.nextblock + 44 ≤ m4.nextblock →
+          m₀.nextblock + 46 ≤ m4.nextblock →
           Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m4
             ((frame64k x
               (some (x.srcOff + (ipAfterLL + ll))) (some iendCur)
               (some (opCur + ll)) (some oendCur)
               (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
               none none none none).set
-              37 (some (.Vint (Wrd.repr 32 tok.toNat)))) →
+              39 (some (.Vint (Wrd.repr 32 tok.toNat)))) →
           Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
             (.State fn_LZ4_decompress_generic (dropSeq 2 sSafeElse)
               (.Kseq (dropSeq 7 sSafeLoopBody) k) e m4) := by
@@ -196,7 +196,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
       have hlink6 := local_store_link hst6
       have hwf6 : Mem.Wf m6 := Mem.wf_store_of_success hwf5 hst6
       have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hlink6
-      have hnext6 : m₀.nextblock + 44 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
+      have hnext6 : m₀.nextblock + 46 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
       have hConsts6 : Lz4Consts m6 :=
         consts_of_local_store hL.wf₀ hConsts0 hConsts5 (Nat.le_trans (Nat.le_add_right _ _) hnext5) hst6
       have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes := hlink6.bytesIn hwf5 hSrc5 fun _ _ _ => hbSrc_lt
@@ -223,9 +223,9 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
       | 21 =>
         have hmid_eq : x.dstOff + (mid ++ lits).length = opAfterLit := hop_len_eq.symm
         rw [hmid_eq] at hv; exact hv
-      | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 =>
+      | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 =>
         cases hv
-      | _ + 44 => cases hv
+      | _ + 46 => cases hv
     -- Shared proof of the `then` branch (last literals / near end)
     have hlast_branch :
         Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
@@ -252,14 +252,14 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
             Lz4Consts m_c →
             PermsGe (fun _ _ => True) m₀ m_c →
             Mem.Wf m_c →
-            m₀.nextblock + 44 ≤ m_c.nextblock →
+            m₀.nextblock + 46 ≤ m_c.nextblock →
             Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m_c
               (((frame64k x
                 (some (x.srcOff + ipAfterLL)) (some iendCur)
                 (some opCur) (some oendCur)
                 (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
-                none none none none).set 37 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-                38 (some (.Vlong (Wrd.repr 64 ll')))) →
+                none none none none).set 39 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+                40 (some (.Vlong (Wrd.repr 64 ll')))) →
             Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
               (.State fn_LZ4_decompress_generic
                 (dropSeq 2 (match headSeq 1 sSafeElse with | .Sifthenelse _ s1 _ => s1 | _ => .Sskip))
@@ -286,7 +286,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
           rcases hpost1 with ⟨rfl, -, hcop_last, hmod1⟩
           rw [hlast_len] at hmod1
           have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK_c hmod1
-          have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext_c hmod1.unch.nextblock
+          have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext_c hmod1.unch.nextblock
           have hConsts1 : Lz4Consts m1 := consts_of_modif_dst hwf_c hConsts_c hmod1 hbInc hbDec hbRvl
           have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes :=
             hmod1.bytesIn hwf_c hSrc_c fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
@@ -329,7 +329,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
           have hlink2 := local_store_link hst2
           have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
           have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-          have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+          have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
           have hConsts2 : Lz4Consts m2 :=
             consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
           have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -354,7 +354,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
           have hlink3 := local_store_link hst3
           have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
           have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-          have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+          have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
           have hConsts3 : Lz4Consts m3 :=
             consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
           have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
@@ -485,15 +485,15 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
                       (some (opCur + ll)) (some oendCur)
                       (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
                       none none none none).set
-                      37 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
+                      39 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
                   subst hll'_eq_ll
                   refine loc_weaken_vals hL3 rfl fun i v hv => ?_
                   match i with
                   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-                    17 | 18 | 19 | 20 | 37 => exact hv
+                    17 | 18 | 19 | 20 | 39 => exact hv
                   | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-                    36 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-                  | _ + 44 => cases hv
+                    36 | 37 | 38 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+                  | _ + 46 => cases hv
                 refine hAfterLits m3 (by omega) (by omega)
                   (by subst hll'_eq_ll; simpa [lastLits, List.append_assoc] using hHist3)
                   hSrc3 hW3 hConsts3 hK3 hwf3 hnext3 hL3_clean
@@ -503,24 +503,24 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
             (some (x.srcOff + ipAfterLL)) (some iendCur)
             (some opCur) (some oendCur)
             (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
-            none none none none).set 37 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-            38 (some (.Vlong (Wrd.repr 64 ll)))) := by
+            none none none none).set 39 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+            40 (some (.Vlong (Wrd.repr 64 ll)))) := by
         refine loc_weaken_vals hL_ rfl fun i v hv => ?_
         match i with
         | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
           17 | 18 | 19 | 20 =>
           rw [List.getElem?_set_ne (by decide), List.getElem?_set_ne (by decide)] at hv
           exact hsub_ _ _ hv
-        | 37 =>
+        | 39 =>
           rw [List.getElem?_set_ne (by decide), List.getElem?_set_self (by simp [frame64k_length])] at hv
           have hv' := Option.some.inj (Option.some.inj hv); subst hv'; exact htok_
-        | 38 =>
+        | 40 =>
           rw [List.getElem?_set_self (by simp [frame64k_length])] at hv
           have hv' := Option.some.inj (Option.some.inj hv); subst hv'; exact hll_
         | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-          36 | 39 | 40 | 41 | 42 | 43 =>
+          36 | 37 | 38 | 41 | 42 | 43 | 44 | 45 =>
           rw [List.getElem?_set_ne (by decide), List.getElem?_set_ne (by decide)] at hv; cases hv
-        | _ + 44 =>
+        | _ + 46 =>
           rw [List.getElem?_set_ne (by omega), List.getElem?_set_ne (by omega)] at hv; cases hv
       -- 2. `if (partialDecoding) { ll = MIN(ll, remIn); ll = MIN(ll, remOut); } else if ((ll != remIn) || (ll > remOut)) { ... }`
       refine wp_det det_seq (wp_det det_if ?_)
@@ -550,14 +550,14 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
               Lz4Consts m_a →
               PermsGe (fun _ _ => True) m₀ m_a →
               Mem.Wf m_a →
-              m₀.nextblock + 44 ≤ m_a.nextblock →
+              m₀.nextblock + 46 ≤ m_a.nextblock →
               Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m_a
                 (((frame64k x
                   (some (x.srcOff + ipAfterLL)) (some iendCur)
                   (some opCur) (some oendCur)
                   (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
-                  none none none none).set 37 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-                  38 (some (.Vlong (Wrd.repr 64 ll1)))) →
+                  none none none none).set 39 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+                  40 (some (.Vlong (Wrd.repr 64 ll1)))) →
               Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
                 (.State fn_LZ4_decompress_generic
                   (.Sdo (.Eassign (.Evar 1107027285 T8)
@@ -602,7 +602,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
               (consts_of_local_store hL.wf₀ hConsts0 hConsts_a (Nat.le_trans (Nat.le_add_right _ _) hnext_a) hst_b)
               (pk_link hK_a hlink_b) hwf_b (Nat.le_trans hnext_a hlink_b.unch.nextblock)
               (by
-                rw [show idx fn_LZ4_decompress_generic 1107027285 = 38 from rfl, List.set_set, ← hll2_eq] at hL_b
+                rw [show idx fn_LZ4_decompress_generic 1107027285 = 40 from rfl, List.set_set, ← hll2_eq] at hL_b
                 exact hL_b)
           · rw [show decide (ll1 < remOut) = false by simp [hlt2]] at hev_lt_out
             have hll2_eq : ll2 = remOut := by omega
@@ -620,7 +620,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
               (consts_of_local_store hL.wf₀ hConsts0 hConsts_a (Nat.le_trans (Nat.le_add_right _ _) hnext_a) hst_b)
               (pk_link hK_a hlink_b) hwf_b (Nat.le_trans hnext_a hlink_b.unch.nextblock)
               (by
-                rw [show idx fn_LZ4_decompress_generic 1107027285 = 38 from rfl, List.set_set, ← hll2_eq] at hL_b
+                rw [show idx fn_LZ4_decompress_generic 1107027285 = 40 from rfl, List.set_set, ← hll2_eq] at hL_b
                 exact hL_b)
         by_cases hlt1 : ll < remIn
         · rw [show decide (ll < remIn) = true by simp [hlt1]] at hev_lt_in
@@ -639,7 +639,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
             (consts_of_local_store hL.wf₀ hConsts0 hConsts_ (Nat.le_trans (Nat.le_add_right _ _) hnext_) hst_a)
             (pk_link hK_ hlink_a) hwf_a (Nat.le_trans hnext_ hlink_a.unch.nextblock)
             (by
-              rw [show idx fn_LZ4_decompress_generic 1107027285 = 38 from rfl, List.set_set, ← hll1_eq] at hL_a
+              rw [show idx fn_LZ4_decompress_generic 1107027285 = 40 from rfl, List.set_set, ← hll1_eq] at hL_a
               exact hL_a)
         · rw [show decide (ll < remIn) = false by simp [hlt1]] at hev_lt_in
           have hll1_eq : ll1 = remIn := by omega
@@ -657,7 +657,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
             (consts_of_local_store hL.wf₀ hConsts0 hConsts_ (Nat.le_trans (Nat.le_add_right _ _) hnext_) hst_a)
             (pk_link hK_ hlink_a) hwf_a (Nat.le_trans hnext_ hlink_a.unch.nextblock)
             (by
-              rw [show idx fn_LZ4_decompress_generic 1107027285 = 38 from rfl, List.set_set, ← hll1_eq] at hL_a
+              rw [show idx fn_LZ4_decompress_generic 1107027285 = 40 from rfl, List.set_set, ← hll1_eq] at hL_a
               exact hL_a)
       | false =>
         have hbv_f : boolVal (.Vint (Wrd.repr 32 (partialInt x))) T17 m_ = some false := by
@@ -778,7 +778,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
         have hlink1 := local_store_link hst1
         have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf_ hst1
         have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK_ hlink1
-        have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext_ hlink1.unch.nextblock
+        have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext_ hlink1.unch.nextblock
         have hConsts1 : Lz4Consts m1 :=
           consts_of_local_store hL.wf₀ hConsts0 hConsts_ (Nat.le_trans (Nat.le_add_right _ _) hnext_) hst1
         have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes := hlink1.bytesIn hwf_ hSrc_ fun _ _ _ => hbSrc_lt
@@ -804,11 +804,11 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
               (some opCur) (some oendCur)
               (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
               none none none none).set
-              37 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-              38 (some (.Vlong (Wrd.repr 64 ll)))).set
-              39 (some (.Vptr x.bDst (Ptrofs.repr opAfterLit)))) := by
+              39 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+              40 (some (.Vlong (Wrd.repr 64 ll)))).set
+              41 (some (.Vptr x.bDst (Ptrofs.repr opAfterLit)))) := by
           have hL1' : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m1
-              (vs_.set 39 (some (.Vptr x.bDst (Ptrofs.repr opAfterLit)))) := hL1
+              (vs_.set 41 (some (.Vptr x.bDst (Ptrofs.repr opAfterLit)))) := hL1
           refine loc_weaken_vals hL1' rfl fun i v hv => ?_
           match i with
           | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
@@ -817,25 +817,25 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
             rw [List.getElem?_set_ne (by decide), List.getElem?_set_ne (by decide),
               List.getElem?_set_ne (by decide)] at hv
             exact hsub_ _ _ hv
-          | 37 =>
+          | 39 =>
             rw [List.getElem?_set_ne (by decide)]
             rw [List.getElem?_set_ne (by decide), List.getElem?_set_ne (by decide),
               List.getElem?_set_self (by simp [frame64k_length])] at hv
             have hv' := Option.some.inj (Option.some.inj hv); subst hv'; exact htok_
-          | 38 =>
+          | 40 =>
             rw [List.getElem?_set_ne (by decide)]
             rw [List.getElem?_set_ne (by decide),
               List.getElem?_set_self (by simp [frame64k_length])] at hv
             have hv' := Option.some.inj (Option.some.inj hv); subst hv'; exact hll_
-          | 39 =>
+          | 41 =>
             rw [List.getElem?_set_self (by omega)]
             rw [List.getElem?_set_self (by simp [frame64k_length])] at hv
             exact hv
           | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-            36 | 40 | 41 | 42 | 43 =>
+            36 | 37 | 38 | 42 | 43 | 44 | 45 =>
             rw [List.getElem?_set_ne (by decide), List.getElem?_set_ne (by decide),
               List.getElem?_set_ne (by decide)] at hv; cases hv
-          | _ + 44 =>
+          | _ + 46 =>
             rw [List.getElem?_set_ne (by omega), List.getElem?_set_ne (by omega),
               List.getElem?_set_ne (by omega)] at hv; cases hv
         refine wp_det det_seq (wp_det det_do ?_)
@@ -856,7 +856,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
           rcases hpost2 with ⟨rfl, -, hcop_wc, hmod2⟩
           rw [hwc_len] at hmod2
           have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hmod2
-          have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hmod2.unch.nextblock
+          have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hmod2.unch.nextblock
           have hL2 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m2 _ :=
             (loc_modifies hL1_wc hmod2.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
               fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
@@ -900,7 +900,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
           have hlink3 := local_store_link hst3
           have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
           have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-          have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+          have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
           have hConsts3 : Lz4Consts m3 :=
             consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
           have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
@@ -917,7 +917,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
           have hlink4 := local_store_link hst4
           have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
           have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
-          have hnext4 : m₀.nextblock + 44 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+          have hnext4 : m₀.nextblock + 46 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
           have hConsts4 : Lz4Consts m4 :=
             consts_of_local_store hL.wf₀ hConsts0 hConsts3 (Nat.le_trans (Nat.le_add_right _ _) hnext3) hst4
           have hSrc4 : BytesIn m4 x.bSrc x.srcOff x.srcBytes := hlink4.bytesIn hwf3 hSrc3 fun _ _ _ => hbSrc_lt
@@ -933,14 +933,14 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
                 (some opAfterLit) (some oendCur)
                 (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
                 none none none none).set
-                37 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
+                39 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
             refine loc_weaken_vals hL4_raw rfl fun i v hv => ?_
             match i with
             | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-              17 | 18 | 19 | 20 | 37 => exact hv
+              17 | 18 | 19 | 20 | 39 => exact hv
             | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-              36 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-            | _ + 44 => cases hv
+              36 | 37 | 38 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+            | _ + 46 => cases hv
           -- 5. Hand off to `hAfterLits` (`offset = LZ4_readLE16(ip); ip += 2; match = op - offset; ml = token & 15;`)
           exact hAfterLits m4 (by omega) (by omega) hHist4 hSrc4 hW4 hConsts4 hK4 hwf4 hnext4 hL4
   -- Step 0 of `sSafeElse`: `if (ll == RUN_MASK)`
@@ -999,25 +999,25 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
           (some opCur) (some oendCur)
           (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
           none none none none).set
-          37 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-          38 (some (.Vlong (Wrd.repr 64 ll0)))) := by
+          39 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+          40 (some (.Vlong (Wrd.repr 64 ll0)))) := by
       refine loc_weaken_vals hL rfl fun i v hv => ?_
       match i with
       | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
         17 | 18 | 19 | 20 =>
         rw [List.getElem?_set_ne (by decide), List.getElem?_set_ne (by decide)] at hv
         exact hvs_sub _ _ hv
-      | 37 =>
+      | 39 =>
         rw [List.getElem?_set_ne (by decide),
           List.getElem?_set_self (by simp [frame64k_length])] at hv
         have hv' := Option.some.inj (Option.some.inj hv); subst hv'; exact hvs_tok
-      | 38 =>
+      | 40 =>
         rw [List.getElem?_set_self (by simp [frame64k_length])] at hv
         have hv' := Option.some.inj (Option.some.inj hv); subst hv'; exact hvs_ll
       | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-        36 | 39 | 40 | 41 | 42 | 43 =>
+        36 | 37 | 38 | 41 | 42 | 43 | 44 | 45 =>
         rw [List.getElem?_set_ne (by decide), List.getElem?_set_ne (by decide)] at hv; cases hv
-      | _ + 44 =>
+      | _ + 46 =>
         rw [List.getElem?_set_ne (by omega), List.getElem?_set_ne (by omega)] at hv; cases hv
     csp_call (read_variable_length_ok S hS)
     refine ⟨⟨m₀.nextblock + 11, 0, x.bSrc, x.srcOff + ipAfterTok, lim.rl, rvlSlice⟩, ?_, ?_⟩
@@ -1029,7 +1029,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
       dsimp only [readVarLenSpecC] at hpost1
       rcases hpost1 with ⟨rfl, hmod1, hres⟩
       have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hmod1
-      have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hmod1.unch.nextblock
+      have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext hmod1.unch.nextblock
       have hConsts1 : Lz4Consts m1 := by
         obtain ⟨hInc_lt, hDec_lt, hRvl_lt⟩ := hConsts0.blocks hL.wf₀
         refine ⟨fun i hi => ?_, fun i hi => ?_, ?_⟩
@@ -1063,7 +1063,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
         have hlink2 := local_store_link hst2
         have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
         have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-        have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+        have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
         have hConsts2 : Lz4Consts m2 :=
           consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
         refine wp_det det_val_do (wp_det det_skip_seq ?_)
@@ -1113,7 +1113,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
         have hlink2 := local_store_link hst2
         have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
         have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-        have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+        have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
         have hConsts2 : Lz4Consts m2 :=
           consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
         have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -1149,7 +1149,7 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
         have hlink3 := local_store_link hst3
         have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
         have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-        have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+        have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
         have hConsts3 : Lz4Consts m3 :=
           consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
         have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
@@ -1197,8 +1197,8 @@ theorem safeElseBranch_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : L
         | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
           17 | 18 | 19 | 20 => exact hv
         | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-          36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-        | _ + 44 => cases hv
+          36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+        | _ + 46 => cases hv
 
 /-! ## Full `safe_decode` loop body (`sSafeLoopBody`) and `while (1)` (`sSafeWhile`) -/
 
@@ -1246,7 +1246,7 @@ theorem safeLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hlink1 := local_store_link hst1
   have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf hst1
   have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hlink1
-  have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
+  have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
   have hConsts1 : Lz4Consts m1 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts (Nat.le_trans (Nat.le_add_right _ _) hnext) hst1
   have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes := hlink1.bytesIn hwf hSrc fun _ _ _ => hbSrc_lt
@@ -1263,7 +1263,7 @@ theorem safeLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hlink2 := local_store_link hst2
   have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
   have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-  have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+  have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
   have hConsts2 : Lz4Consts m2 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
   have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -1282,8 +1282,8 @@ theorem safeLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
   have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
   have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
-  have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
-  have hnext4 : m₀.nextblock + 44 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+  have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+  have hnext4 : m₀.nextblock + 46 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
   have hConsts3 : Lz4Consts m3 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
   have hConsts4 : Lz4Consts m4 :=
@@ -1314,7 +1314,7 @@ theorem safeLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hlink5 := local_store_link hst5
   have hwf5 : Mem.Wf m5 := Mem.wf_store_of_success hwf4 hst5
   have hK5 : PermsGe (fun _ _ => True) m₀ m5 := pk_link hK4 hlink5
-  have hnext5 : m₀.nextblock + 44 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
+  have hnext5 : m₀.nextblock + 46 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
   have hConsts5 : Lz4Consts m5 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts4 (Nat.le_trans (Nat.le_add_right _ _) hnext4) hst5
   have hSrc5 : BytesIn m5 x.bSrc x.srcOff x.srcBytes := hlink5.bytesIn hwf4 hSrc4 fun _ _ _ => hbSrc_lt
@@ -1331,15 +1331,15 @@ theorem safeLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
         (some (x.dstOff + mid.length)) (some (x.dstOff + outCap x))
         (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
         none none none none).set
-        37 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-        38 (some (.Vlong (Wrd.repr 64 ll0)))) := by
+        39 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+        40 (some (.Vlong (Wrd.repr 64 ll0)))) := by
     refine loc_weaken_vals hL5_raw rfl fun i v hv => ?_
     match i with
     | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-      17 | 18 | 19 | 20 | 37 | 38 => exact hv
+      17 | 18 | 19 | 20 | 39 | 40 => exact hv
     | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-      36 | 39 | 40 | 41 | 42 | 43 => cases hv
-    | _ + 44 => cases hv
+      36 | 37 | 38 | 41 | 42 | 43 | 44 | 45 => cases hv
+    | _ + 46 => cases hv
   have hsub5 : ∀ (i : Nat) (v : Val),
       (frame64k x
         (some (x.srcOff + (ipRel + 1))) (some (x.srcOff + x.srcBytes.length))
@@ -1351,15 +1351,15 @@ theorem safeLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
         (some (x.dstOff + mid.length)) (some (x.dstOff + outCap x))
         (some lim.si) (some lim.so) (some lim.rl) (some lim.rm)
         none none none none).set
-        37 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-        38 (some (.Vlong (Wrd.repr 64 ll0))))[i]? = some (some v) := by
+        39 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+        40 (some (.Vlong (Wrd.repr 64 ll0))))[i]? = some (some v) := by
     intro i v hv
     match i with
     | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
       17 | 18 | 19 | 20 => exact hv
     | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-      36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-    | _ + 44 => cases hv
+      36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+    | _ + 46 => cases hv
   refine wp_det det_val_do (wp_det det_skip_seq ?_)
   -- Step 6: `if ((ll != 15) && (((ip < shortiend) & (op <= shortoend)) != 0))`
   refine wp_det det_seq (wp_det det_if ?_)
@@ -1566,7 +1566,7 @@ theorem label_safeDecode_ok (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
     have hlink1 := local_store_link hst1
     have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf hst1
     have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hlink1
-    have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
+    have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
     have hConsts1 : Lz4Consts m1 :=
       consts_of_local_store hL.wf₀ hConsts0 hConsts (Nat.le_trans (Nat.le_add_right _ _) hnext) hst1
     have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes := hlink1.bytesIn hwf hSrc fun _ _ _ => hbSrc_lt
@@ -1602,7 +1602,7 @@ theorem label_safeDecode_ok (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
       have hlink2 := local_store_link hst2
       have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
       have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-      have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+      have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
       have hConsts2 : Lz4Consts m2 :=
         consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
       have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -1643,7 +1643,7 @@ theorem label_safeDecode_ok (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
         have hlink3 := local_store_link hst3
         have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
         have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-        have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+        have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
         have hConsts3 : Lz4Consts m3 :=
           consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
         have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
@@ -1679,7 +1679,7 @@ theorem label_safeDecode_ok (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
           have hlink4 := local_store_link hst4
           have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
           have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
-          have hnext4 : m₀.nextblock + 44 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+          have hnext4 : m₀.nextblock + 46 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
           have hConsts4 : Lz4Consts m4 :=
             consts_of_local_store hL.wf₀ hConsts0 hConsts3 (Nat.le_trans (Nat.le_add_right _ _) hnext3) hst4
           have hSrc4 : BytesIn m4 x.bSrc x.srcOff x.srcBytes := hlink4.bytesIn hwf3 hSrc3 fun _ _ _ => hbSrc_lt
