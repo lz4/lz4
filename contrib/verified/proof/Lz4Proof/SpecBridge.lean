@@ -2,6 +2,7 @@ import Lz4.Basic
 import Lz4.Block
 import Lz4Proof.BlockSpec
 import Lz4Proof.Decompress64k.Entry
+import Lz4Proof.PublicAPIs
 
 /-!
 # Formal Bridge Between ProofCert `BlockSpec` and Public Executable `Lz4.Block`
@@ -1090,6 +1091,135 @@ theorem LZ4_decompress_safe_partial_withPrefix64k_ok_spec (S : ExtSpec) (hS : Lo
   simp only [Decompress64k.DecompressPartial64kArgs.toGeneric, ite_true] at hdec
   exact ⟨hcap, out, hlen,
     lz4DecodesPartialBlock_implies_decodeBlockPartial_loose _ _ _ out hdec (by omega),
+    hbytes⟩
+
+/-- Postcondition for `LZ4_decompress_safe_usingDict` stated directly against `Lz4.decodeBlock`. -/
+def DecompressSafeUsingDictSpecPost (y : DecompressUsingDictArgs) (m m' : Mem) (t : Trace) (v : Val) : Prop :=
+  if y.dictSize < 0 then
+    t = E0 ∧ v = .Vint (Wrd.repr 32 (-1)) ∧ Pure m m'
+  else
+    DecompressSafe64kSpecPost y.x m m' t v
+
+def decompressSafeUsingDictExecSpec : WP.Spec where
+  X := DecompressUsingDictArgs
+  Pre := decompressSafeUsingDictSpec.Pre
+  Post := fun y _ m t v m' => DecompressSafeUsingDictSpecPost y m m' t v
+
+/-- End-to-end `Transport.SpecOK` for `LZ4_decompress_safe_usingDict` (`lib/lz4.c`) directly
+    against `Lz4.decodeBlock Lz4.loosestConfig` (for `dictSize < 0` and contiguous `≥ 64 KiB - 1`
+    prefixes). -/
+theorem LZ4_decompress_safe_usingDict_ok_spec (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc S) :
+    Transport.SpecOK S p fdC_LZ4_decompress_safe_usingDict
+      (decompressSafeUsingDictExecSpec.full ge fdC_LZ4_decompress_safe_usingDict) := by
+  have hbase := LZ4_decompress_safe_usingDict_ok S hS hC
+  refine ⟨fun m args y hp t s hrun => hbase.1 m args y hp t s hrun,
+          fun m args y hp t v m' hrun => ?_⟩
+  have hpost := hbase.2 m args y hp t v m' hrun
+  change DecompressSafeUsingDictSpecPost y m m' t v
+  unfold DecompressSafeUsingDictSpecPost
+  change DecompressUsingDictPost y m m' t v at hpost
+  unfold DecompressUsingDictPost at hpost
+  by_cases hneg : y.dictSize < 0
+  · rw [ite_eq_left hneg] at hpost ⊢; exact hpost
+  · rw [ite_eq_right hneg] at hpost ⊢
+    rcases hp.1.2.2.2 with hneg' | ⟨_, hpd_f, _, _, _⟩
+    · exact absurd hneg' hneg
+    · rcases hpost with ⟨rfl, ⟨ret, hlo, hhi, rfl, hok⟩, hmod⟩
+      refine ⟨rfl, ⟨ret, hlo, hhi, rfl, fun hge => ?_⟩, hmod⟩
+      obtain ⟨hcap, out, hlen, hdec, hbytes⟩ := hok hge
+      unfold Decompress64k.DecodesSpec at hdec
+      rw [hpd_f] at hdec
+      simp only [Bool.false_eq_true, ite_false] at hdec
+      exact ⟨hcap, out, hlen,
+        lz4DecodesBlock_implies_decodeBlock_bounded_loose y.x.prefix64k y.x.srcBytes out
+          (Decompress64k.outCap y.x) hdec (by omega),
+        hbytes⟩
+
+/-- Postcondition for `LZ4_decompress_safe_partial_usingDict` stated directly against
+    `Lz4.decodeBlockPartial`. -/
+def DecompressSafePartialUsingDictSpecPost (z : DecompressPartialUsingDictArgs)
+    (m m' : Mem) (t : Trace) (v : Val) : Prop :=
+  if z.dictSize < 0 then
+    t = E0 ∧ v = .Vint (Wrd.repr 32 (-1)) ∧ Pure m m'
+  else
+    DecompressSafePartial64kSpecPost z.y m m' t v
+
+def decompressSafePartialUsingDictExecSpec : WP.Spec where
+  X := DecompressPartialUsingDictArgs
+  Pre := decompressSafePartialUsingDictSpec.Pre
+  Post := fun z _ m t v m' => DecompressSafePartialUsingDictSpecPost z m m' t v
+
+/-- End-to-end `Transport.SpecOK` for `LZ4_decompress_safe_partial_usingDict` (`lib/lz4.c`) directly
+    against `Lz4.decodeBlockPartial Lz4.loosestConfig` (for `dictSize < 0` and contiguous
+    `≥ 64 KiB - 1` prefixes). -/
+theorem LZ4_decompress_safe_partial_usingDict_ok_spec (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc S) :
+    Transport.SpecOK S p fdC_LZ4_decompress_safe_partial_usingDict
+      (decompressSafePartialUsingDictExecSpec.full ge fdC_LZ4_decompress_safe_partial_usingDict) := by
+  have hbase := LZ4_decompress_safe_partial_usingDict_ok S hS hC
+  refine ⟨fun m args z hp t s hrun => hbase.1 m args z hp t s hrun,
+          fun m args z hp t v m' hrun => ?_⟩
+  have hpost := hbase.2 m args z hp t v m' hrun
+  change DecompressSafePartialUsingDictSpecPost z m m' t v
+  unfold DecompressSafePartialUsingDictSpecPost
+  change DecompressPartialUsingDictPost z m m' t v at hpost
+  unfold DecompressPartialUsingDictPost at hpost
+  by_cases hneg : z.dictSize < 0
+  · rw [ite_eq_left hneg] at hpost ⊢; exact hpost
+  · rw [ite_eq_right hneg] at hpost ⊢
+    rcases hpost with ⟨rfl, ⟨ret, hlo, hhi, rfl, hok⟩, hmod⟩
+    refine ⟨rfl, ⟨ret, hlo, hhi, rfl, fun hge => ?_⟩, hmod⟩
+    obtain ⟨hcap, out, hlen, hdec, hbytes⟩ := hok hge
+    unfold Decompress64k.DecodesSpec at hdec
+    simp only [Decompress64k.DecompressPartial64kArgs.toGeneric, ite_true] at hdec
+    exact ⟨hcap, out, hlen,
+      lz4DecodesPartialBlock_implies_decodeBlockPartial_loose _ _ _ out hdec (by omega),
+      hbytes⟩
+
+/-- Postcondition for `LZ4_decompress_safe_continue` (rolling contiguous `prefixSize ≥ 64 KiB - 1`
+    mode) stated directly against `Lz4.decodeBlock Lz4.loosestConfig`. -/
+def DecompressSafeContinueSpecPost (y : DecompressContinueArgs) (m m' : Mem) (t : Trace) (v : Val) : Prop :=
+  t = E0 ∧
+  (∃ ret : Int,
+    -2 ^ 31 ≤ ret ∧ ret < 2 ^ 31 ∧
+    v = .Vint (Wrd.repr 32 ret) ∧
+    (0 ≤ ret →
+      ret ≤ (Decompress64k.outCap y.x : Int) ∧
+      ∃ out : List UInt8,
+        out.length = ret.toNat ∧
+        Lz4.decodeBlock Lz4.loosestConfig
+          (ByteArray.mk y.x.prefix64k.toArray)
+          (some (Decompress64k.outCap y.x))
+          (ByteArray.mk y.x.srcBytes.toArray) = .ok out.toArray ∧
+        BytesIn m' y.x.bDst y.x.dstOff out) ∧
+    (ret ≤ 0 →
+      StreamDecodeState m' y.bStream y.sOff
+        y.extDictVal (.Vptr y.x.bDst (Ptrofs.repr y.x.dstOff)) y.extDictSize y.prefixSize) ∧
+    (0 < ret →
+      StreamDecodeState m' y.bStream y.sOff
+        y.extDictVal (.Vptr y.x.bDst (Ptrofs.repr ((y.x.dstOff : Int) + ret)))
+        y.extDictSize (y.prefixSize + ret.toNat))) ∧
+  Modif (continueFootprint y) m m'
+
+def decompressSafeContinueExecSpec : WP.Spec where
+  X := DecompressContinueArgs
+  Pre := decompressSafeContinueSpec.Pre
+  Post := fun y _ m t v m' => DecompressSafeContinueSpecPost y m m' t v
+
+/-- End-to-end `Transport.SpecOK` for `LZ4_decompress_safe_continue` (`lib/lz4.c`) directly against
+    `Lz4.decodeBlock Lz4.loosestConfig` in the contiguous rolling `prefixSize ≥ 64 KiB - 1` mode. -/
+theorem LZ4_decompress_safe_continue_ok_spec (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc S) :
+    Transport.SpecOK S p fdC_LZ4_decompress_safe_continue
+      (decompressSafeContinueExecSpec.full ge fdC_LZ4_decompress_safe_continue) := by
+  have hbase := LZ4_decompress_safe_continue_ok S hS hC
+  refine ⟨fun m args y hp t s hrun => hbase.1 m args y hp t s hrun,
+          fun m args y hp t v m' hrun => ?_⟩
+  have hpost := hbase.2 m args y hp t v m' hrun
+  rcases hpost with ⟨rfl, ⟨ret, hlo, hhi, rfl, hok, hle0, hpos⟩, hmod⟩
+  refine ⟨rfl, ⟨ret, hlo, hhi, rfl, fun hge => ?_, hle0, hpos⟩, hmod⟩
+  obtain ⟨hcap, out, hlen, hdec, hbytes⟩ := hok hge
+  exact ⟨hcap, out, hlen,
+    lz4DecodesBlock_implies_decodeBlock_bounded_loose y.x.prefix64k y.x.srcBytes out
+      (Decompress64k.outCap y.x) hdec (by omega),
     hbytes⟩
 
 end Lz4Proof
