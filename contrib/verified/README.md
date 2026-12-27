@@ -57,24 +57,27 @@ ported to Lean 4), covering **all inputs including malicious ones**:
   `LZ4_copy18`, `LZ4_memcpy_using_offset_base`, `LZ4_memcpy_using_offset`,
   `LZ4_copyMatchExact`, `LZ4_copyExtDictMatch`).
 - End-to-end memory safety (no undefined behavior), strict memory framing, and
-  functional correctness of `LZ4_decompress_safe_withPrefix64k` and
-  `LZ4_decompress_safe_partial_withPrefix64k` (`LZ4_decompress_generic` with
-  `dict = withPrefix64k`).
+  functional correctness of `LZ4_decompress_safe_withPrefix64k`,
+  `LZ4_decompress_safe_partial_withPrefix64k`, and the non-obsolete public
+  decoder APIs (`LZ4_decoderRingBufferSize`, `LZ4_setStreamDecode`,
+  `LZ4_decompress_safe_usingDict`, `LZ4_decompress_safe_partial_usingDict`,
+  and `LZ4_decompress_safe_continue` on contiguous `>= 64 KiB - 1` prefixes
+  and error paths).
 - `proof/Lz4Proof/SpecBridge.lean` formally proves equivalence between the
   relational proof spec (`BlockSpec.lean`) and the public executable spec
   `Lz4.decodeBlock` / `Lz4.decodeBlockPartial` (`spec/Lz4/Block.lean`) under
   `loosestConfig`, yielding end-to-end theorems stated directly against
   `spec/Lz4/Block.lean`.
-- `proof/Lz4Proof/Audit.lean` audits all 29 theorems under
+- `proof/Lz4Proof/Audit.lean` audits all 37 theorems under
   `#assert_standard_axioms` (`propext`, `Classical.choice`, `Quot.sound` only,
   `0 sorry`), replayed by `leanchecker`.
 
-**Scope limitation:** `noDict` (`LZ4_decompress_safe` before its 64 KB handoff
-to `withPrefix64k`) and `usingExtDict` (`LZ4_decompress_safe_usingDict`) are
-not yet formally certified in ProofCert because their hot paths compute
-`op - offset` before bounds checking, which is outside CompCert C11's strict
-pointer provenance model.  They remain covered by the differential test suite
-and sanitizers.
+**Scope limitation:** `noDict` (`LZ4_decompress_safe` / `dictSize == 0` /
+small prefixes `< 64 KiB - 1`) and `usingExtDict` (non-contiguous external
+dictionaries) are not yet formally certified in ProofCert because their hot
+paths compute `op - offset` before bounds checking, which is outside CompCert
+C11's strict pointer provenance model.  They remain covered by the differential
+test suite and sanitizers.
 
 ## Using `Lz4Decoder` as a reference validator
 
@@ -128,7 +131,7 @@ make test       # builds C reference tools + proof gate + unit tests + different
 make test-proofs
 make test-unit
 make test-differential
-make test-c-proof   # extracts lib/lz4.c and checks all 29 ProofCert theorems + leanchecker
+make test-c-proof   # extracts lib/lz4.c and checks all 37 ProofCert theorems + leanchecker
 ```
 
 Override toolchain paths if needed:
