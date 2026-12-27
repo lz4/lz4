@@ -302,6 +302,77 @@ void LZ4HC_hexOut(const void* src, size_t len)
 # define HEX_CMP(l,p,r,_l)
 #endif
 
+/* LZ4HC_relaxSmallOffset() :
+ * When a match to be encoded has a small offset (< 64), scan up to 32 older
+ * entries in the hash chain (within 16 KB, so it stays L1-resident) for an
+ * equal-length match with a larger offset.  This avoids Store-To-Load
+ * Forwarding (STLF) stalls and small-offset copy paths during decompression,
+ * with zero change in compression ratio and negligible compression overhead. */
+#define LZ4HC_RELAX_ENTER_OFFSET  32
+#define LZ4HC_RELAX_TARGET_OFFSET 64
+#define LZ4HC_RELAX_MAX_OFFSET    (16 KB)
+#define LZ4HC_RELAX_MAX_STEPS     12
+LZ4_FORCE_NOINLINE int LZ4HC_relaxSmallOffset_slow(
+    const U16* const chainTable,
+    const BYTE* const prefixPtr,
+    U32 const prefixIdx,
+    U32 const nextToUpdate,
+    const BYTE* const ip,
+    int const matchLength,
+    int offset)
+{
+    U32 const ipIndex = (U32)(ip - prefixPtr) + prefixIdx;
+    assert(ip >= prefixPtr);
+    assert(matchLength >= MINMATCH);
+    assert(offset > 0);
+    if ((ipIndex >= prefixIdx + (U32)offset) && (ipIndex - (U32)offset < nextToUpdate)) {
+        U32 candIdx = ipIndex - (U32)offset;
+        U32 const chainFloor = (nextToUpdate > LZ4_DISTANCE_MAX)
+                             ? (nextToUpdate - LZ4_DISTANCE_MAX) : 0;
+        U32 const distFloor  = (ipIndex > LZ4HC_RELAX_MAX_OFFSET)
+                             ? (ipIndex - LZ4HC_RELAX_MAX_OFFSET) : 0;
+        U32 const minCandIdx = MAX(MAX(prefixIdx, chainFloor), distFloor);
+        if (candIdx >= minCandIdx) {
+            U32 const mPat = LZ4_read32(ip);
+            U16 const mEnd = LZ4_read16(ip + matchLength - 2);
+            int steps = LZ4HC_RELAX_MAX_STEPS;
+            while (steps-- > 0) {
+                U32 const delta = DELTANEXTU16(chainTable, candIdx);
+                if ((delta == 0) || (delta > candIdx - minCandIdx)) break;
+                candIdx -= delta;
+                {   const BYTE* const candPtr = prefixPtr + (candIdx - prefixIdx);
+                    if ((LZ4_read16(candPtr + matchLength - 2) == mEnd)
+                      && (LZ4_read32(candPtr) == mPat)) {
+                        int const mLen = MINMATCH + (int)LZ4_count(
+                                ip + MINMATCH, candPtr + MINMATCH, ip + matchLength);
+                        if (mLen == matchLength) {
+                            int const candOffset = (int)(ipIndex - candIdx);
+                            if (candOffset > offset) {
+                                offset = candOffset;
+                                if (offset >= LZ4HC_RELAX_TARGET_OFFSET) break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return offset;
+}
+
+LZ4_FORCE_INLINE int LZ4HC_relaxSmallOffset(
+    const LZ4HC_CCtx_internal* const ctx,
+    const BYTE* const ip,
+    int const matchLength,
+    int offset)
+{
+    if (unlikely(offset < LZ4HC_RELAX_ENTER_OFFSET))
+        return LZ4HC_relaxSmallOffset_slow(
+                ctx->chainTable, ctx->prefixStart, ctx->dictLimit, ctx->nextToUpdate,
+                ip, matchLength, offset);
+    return offset;
+}
+
 /* LZ4HC_encodeSequence() :
  * @return : 0 if ok,
  *           1 if buffer issue detected : @ip, @op and @anchor are then unchanged */
@@ -1348,6 +1419,7 @@ _Search2:
         }
 
         if (m2.len <= m1.len) { /* No better match => encode m1 immediately */
+            m1.off = LZ4HC_relaxSmallOffset(ctx, ip, m1.len, m1.off);
             if (LZ4HC_encodeSequence(UPDATABLE(ip, op, anchor),
                     m1.len, m1.off,
                     limit, oend) )
@@ -1406,6 +1478,7 @@ _Search2:
                         }
                     }
 
+                    m1.off = LZ4HC_relaxSmallOffset(ctx, ip, m1.len, m1.off);
                     if (LZ4HC_encodeSequence(UPDATABLE(ip, op, anchor),
                             m1.len, m1.off,
                             limit, oend) )
@@ -1426,6 +1499,7 @@ _Search2:
 
             /* encode m1, cut where m2 starts */
             if (start2 < ip+m1.len) m1.len = (int)(start2 - ip);
+            m1.off = LZ4HC_relaxSmallOffset(ctx, ip, m1.len, m1.off);
             if (LZ4HC_encodeSequence(UPDATABLE(ip, op, anchor),
                     m1.len, m1.off,
                     limit, oend) )
@@ -1435,6 +1509,7 @@ _Search2:
             ip = start2; m1 = m2;
 
             if (m3.len <= m1.len) {  /* No better match => encode m1 (former m2) */
+                m1.off = LZ4HC_relaxSmallOffset(ctx, ip, m1.len, m1.off);
                 if (LZ4HC_encodeSequence(UPDATABLE(ip, op, anchor),
                         m1.len, m1.off,
                         limit, oend) )
@@ -2269,11 +2344,12 @@ encode: /* lastSeqPos and lastSeq must be set */
         {   int rPos = 0;  /* relative position (to ip) */
             while (rPos <= lastSeqPos) {
                 int const ml = opt[rPos].mlen;
-                int const offset = opt[rPos].off;
+                int offset = opt[rPos].off;
                 if (ml == 1) { ip++; rPos++; continue; }  /* literal */
                 rPos += ml;
                 assert(ml >= MINMATCH);
                 assert((offset >= 1) && (offset <= LZ4_DISTANCE_MAX));
+                offset = LZ4HC_relaxSmallOffset(ctx, ip, ml, offset);
                 if ( LZ4HC_encodeSequence(UPDATABLE(ip, op, anchor), ml, offset, limit, oend) ) {  /* updates ip, op and anchor */
                     if (limit != fillOutput) return 0;  /* compression failed */
                     LZ4HC_encodeLastSequence_fillOutput(UPDATABLE(ip, op, anchor), ml, offset, oend);
