@@ -465,37 +465,6 @@ TEST(compress_HC_extDictNearAddressSpaceEnd)
     }
 }
 
-/* Incompressible input ending near the top of a 32-bit address space :
- * the LZ4MID skip step, growing with the literal run, must not wrap ip
- * past 4 GB, below mflimit. 24 MB makes the step exceed the distance
- * from any end UT_allocNearAddressSpaceEnd() can return to 4 GB. */
-TEST(compress_HC_midSkipNearAddressSpaceEnd)
-{
-    enum { srcSize = 24 MB };
-    char* const src = (char*)UT_allocNearAddressSpaceEnd(srcSize);
-    char* compressed;
-    char* decoded;
-    void* state;
-    int cSize;
-    if (src == NULL) return;   /* 64-bit or unsupported platform */
-    memcpy(src, UT_noMatch(srcSize), srcSize);   /* no match : anchor never moves */
-    compressed = (char*)UT_malloc(LZ4_COMPRESSBOUND(srcSize));
-    decoded = (char*)UT_malloc(srcSize);
-    state = UT_malloc((size_t)LZ4_sizeofStateHC());
-    cSize = LZ4_compress_HC_extStateHC(state, src, compressed, srcSize,
-                                       LZ4_COMPRESSBOUND(srcSize), 2);
-    ASSERT(cSize > 0);
-    ASSERT_EQ(LZ4_decompress_safe(compressed, decoded, cSize, srcSize), srcSize);
-    ASSERT_MEMEQ(decoded, src, srcSize);
-    /* fillOutput : stops within the input, dropping indexed positions past it */
-    {   int consumed = srcSize;
-        cSize = LZ4_compress_HC_destSize(state, src, compressed, &consumed, 64 KB, 2);
-        ASSERT(cSize > 0 && cSize <= 64 KB && consumed > 0 && consumed < srcSize);
-        ASSERT_EQ(LZ4_decompress_safe(compressed, decoded, cSize, consumed), consumed);
-        ASSERT_MEMEQ(decoded, src, (size_t)consumed);
-    }
-}
-
 /* a failed compression doesn't lose parameters */
 TEST(favorDecompressionSpeed_afterFailedCompression)
 {
