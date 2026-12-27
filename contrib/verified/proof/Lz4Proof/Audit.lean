@@ -7,9 +7,12 @@ import Lz4Proof.MemcpyUsingOffset
 import Lz4Proof.Decompress64k.Entry
 import Lz4Proof.PublicAPIs
 import Lz4Proof.SpecBridge
+import Lz4Proof.Compress.Scalar
+import Lz4Proof.Compress.MemOps
+import Lz4Proof.Compress.HashTable
 
 /-!
-# Audit of verified LZ4 decoder theorems
+# Audit of verified LZ4 block decoder and compressor theorems
 
 Fails the build if any verified theorem depends on an axiom outside the three standard Lean
 axioms (`propext`, `Classical.choice`, `Quot.sound`), including `sorryAx`.
@@ -65,3 +68,25 @@ open Lz4Proof in
   LZ4_decompress_safe_usingDict_ok_spec
   LZ4_decompress_safe_partial_usingDict_ok_spec
   LZ4_decompress_safe_continue_ok_spec
+  Compress.LZ4_isLittleEndian_ok
+  Compress.compressBoundSpecVal_ge_literal_block
+  Compress.LZ4_compressBound_ok
+  Compress.LZ4_sizeofState_ok
+  Compress.LZ4_clampAcceleration_ok
+  Compress.LZ4_largeInputTableType_ok
+  Compress.LZ4_outputMayWrap_ok
+  Compress.LZ4_dictInputMayWrap_ok
+  Compress.LZ4_hash4_ok
+  Compress.LZ4_hash5_ok
+  Compress.LZ4_NbCommonBytes_ok
+  Compress.LZ4_read32_ok
+  Compress.LZ4_read_ARCH_ok
+  Compress.LZ4_write16_ok
+  Compress.LZ4_writeLE16_ok
+  Compress.LZ4_write32_ok
+  Compress.LZ4_putIndexOnHash_ok
+  Compress.LZ4_getIndexOnHash_ok
+  Compress.LZ4_clearHash_ok
+  Compress.LZ4_resetStream_ok
+  Compress.LZ4_prepareTable_ok
+  Compress.LZ4_resetStream_fast_ok

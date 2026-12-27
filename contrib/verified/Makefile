@@ -81,6 +81,7 @@ proof-extract: proof-setup
 		--lz4-c "$(CURDIR)/$(REPO_ROOT)/lib/lz4.c" \
 		--proofcert "$(CURDIR)/$(PROOF_DIR)/.proofcert" \
 		--out-dir "$(CURDIR)/$(PROOF_DIR)/Lz4Proof/Program" \
+		--comp-out-dir "$(CURDIR)/$(PROOF_DIR)/Lz4Proof/Compress/Program" \
 		$(if $(EXPORTER),--exporter "$(EXPORTER)",)
 
 test-c-proof: proof-extract
@@ -93,4 +94,4 @@ test-c-proof: proof-extract
 check: test
 
 clean:
-	rm -rf $(SPEC_DIR)/.lake $(REF_TOOL) $(PROOF_DIR)/.lake $(PROOF_DIR)/Lz4Proof/Program/Lz4Src.lean
+	rm -rf $(SPEC_DIR)/.lake $(REF_TOOL) $(PROOF_DIR)/.lake $(PROOF_DIR)/Lz4Proof/Program/Lz4Src.lean $(PROOF_DIR)/Lz4Proof/Compress/Program/CompSrc.lean

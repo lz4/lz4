@@ -4,3 +4,4 @@ proof/.lake/
 proof/.proofcert
 proof/lake-manifest.json
 proof/Lz4Proof/Program/Lz4Src.lean
+proof/Lz4Proof/Compress/Program/CompSrc.lean
