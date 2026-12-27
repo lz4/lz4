@@ -53,6 +53,25 @@ must be measured, not estimated:
 * A gain measured in one configuration is a gain for that configuration only; a claim
   of general improvement needs numbers across multiple compilers, CPUs, or datasets.
 
+### Decoder Changes & Formal Verification
+
+Pull requests that modify `lib/lz4.c` or `lib/lz4.h` run two formal-verification
+CI workflows under `contrib/verified/`:
+
+* **`Verified Block Spec`**: differential tests of `lib/lz4.c` against the executable
+  Lean 4 specification of the LZ4 Block Format.
+* **`Verified C Proof`**: ProofCert verification of the real C decoder
+  (`LZ4_decompress_safe_withPrefix64k` and `LZ4_decompress_safe_partial_withPrefix64k`)
+  on all inputs, including malicious ones.
+
+Pull requests are only merged when all CI checks are green. If your decoder change
+breaks `Verified C Proof`, please update the proof in `contrib/verified/proof/` as
+part of your pull request. Using LLMs or coding agents to update the Lean proofs is
+explicitly welcome (disclosed per [AI_POLICY.md](AI_POLICY.md)), because the Lean
+kernel mechanically checks proof validity, provided the specification, theorem
+statements, and extraction checks are not weakened. See
+[contrib/verified/README.md](contrib/verified/README.md) for commands and rules.
+
 ## Security Issues
 
 Do not file public issues or pull requests for security vulnerabilities.

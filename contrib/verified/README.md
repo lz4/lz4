@@ -136,3 +136,43 @@ Override toolchain paths if needed:
 ```sh
 make test LAKE=/path/to/lake LEAN=/path/to/lean
 ```
+
+## Updating the C proof after modifying `lib/lz4.c`
+
+Pull requests that modify the block decoder in `lib/lz4.c` must keep both
+`make -C contrib/verified test` and `make -C contrib/verified test-c-proof`
+green before merging. Using LLMs or coding agents to update proofs under
+`proof/` is welcome (with disclosure per [AI_POLICY.md](../../AI_POLICY.md)),
+since `lake build` and `leanchecker` mechanically verify every proof step.
+
+### Non-negotiable contract (audited during review)
+
+When updating `proof/` for a `lib/lz4.c` change, **do not weaken**:
+
+* `spec/Lz4/*` and `spec/Theorems.lean` (these specify the LZ4 Block Format,
+  not the C implementation).
+* Public theorem statements and axiom audits in `proof/Lz4Proof/Audit.lean`,
+  `proof/Lz4Proof/SpecBridge.lean`, and `proof/Lz4Proof/BlockSpec.lean`.
+* `proof/scripts/extract_lz4.py` (must extract the real `Decompression functions`
+  section of `lib/lz4.c` byte-for-byte, without modifying `lib/lz4.c`).
+* Proof gates: `lake build` (`-DwarningAsError=true`), `leanchecker Lz4Proof.Audit`,
+  and `check_nosorry.py` (0 `sorry`, standard Lean axioms only).
+
+### Practical workflow
+
+1. Run `make -C contrib/verified proof-extract` to regenerate the CompCert AST
+   in `proof/Lz4Proof/Program/Lz4Src.lean` from the modified `lib/lz4.c`.
+2. Run `make -C contrib/verified test-c-proof` to see which Lean modules fail.
+   Typical mapping between `lib/lz4.c` and `proof/Lz4Proof/`:
+   * Local variable additions/reordering in `LZ4_decompress_generic`:
+     `Decompress64k/State.lean` (frame slot count and `frame64k` indices) and
+     `Decompress64k/Safe{Match,Loop,Decode}.lean`.
+   * Fast-loop (`LZ4_FAST_DEC_LOOP`) changes: `Decompress64k/FastLoop.lean`
+     and `Decompress64k/Entry.lean`.
+   * Safe-loop changes: `Decompress64k/Safe{Match,Loop,Decode}.lean`.
+   * Decoder helpers: `ReadLE16.lean`, `ReadVarLen.lean`, `WildCopy.lean`,
+     `MemcpyUsingOffset.lean`, `CopyMatchExact.lean`, `CopyExtDictMatch.lean`.
+3. Inspect the generated `proof/Lz4Proof/Program/Lz4Src.lean` to match exact
+   variable IDs, types, and statement structure.
+4. Run both `make -C contrib/verified test` and `make -C contrib/verified test-c-proof`
+   until everything passes cleanly.
