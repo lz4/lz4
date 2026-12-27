@@ -20,6 +20,7 @@ The CI/CD workflows are organized into focused, maintainable files:
 - **`codeql.yml`** - CodeQL static analysis of the library, the command line tool and the workflows
 - **`oss-fuzz.yml`** - OSS-Fuzz integration for continuous fuzzing
 - **`verified-spec.yml`** - Lean 4 LZ4 Block Format specification, proof gate, and differential tests against `lib/lz4.c` (runs when block library, spec doc, or `contrib/verified/` changes)
+- **`verified-c-proof.yml`** - ProofCert formal verification of the C block decoder in `lib/lz4.c` (`withPrefix64k` full and partial, bridged to `contrib/verified/spec/Lz4/Block.lean`)
 
 ## Utilities & Environment
 - **`release-environment.yml`** - Environment information gathering

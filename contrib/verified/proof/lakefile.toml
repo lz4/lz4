@@ -1,0 +1,19 @@
+name = "lz4-proof"
+version = "0.1.0"
+defaultTargets = ["Lz4Proof"]
+
+[[require]]
+name = "lz4-spec"
+path = "../spec"
+
+[[require]]
+name = "compcertlean-verifier"
+path = ".proofcert/verifier"
+
+[[lean_lib]]
+name = "ProgramView"
+
+[[lean_lib]]
+name = "Lz4Proof"
+globs = ["Lz4Proof", "Lz4Proof.+"]
+leanOptions = { warningAsError = true }

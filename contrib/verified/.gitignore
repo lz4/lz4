@@ -1,2 +1,6 @@
 spec/.lake/
 tools/lz4_block_ref
+proof/.lake/
+proof/.proofcert
+proof/lake-manifest.json
+proof/Lz4Proof/Program/Lz4Src.lean

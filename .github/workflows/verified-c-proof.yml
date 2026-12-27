@@ -1,0 +1,117 @@
+# ProofCert formal verification of the C block decoder in lib/lz4.c
+name: Verified C Proof
+
+on:
+  push:
+    branches: ['dev', 'release', 'ci/**']   # ci/** : CI without a pull request ; other branches : through pull_request only (not twice)
+    paths:
+      - 'lib/lz4.c'
+      - 'lib/lz4.h'
+      - 'contrib/verified/Makefile'
+      - 'contrib/verified/spec/Lz4/**'
+      - 'contrib/verified/proof/**'
+      - '.github/workflows/verified-c-proof.yml'
+  pull_request:
+    paths:
+      - 'lib/lz4.c'
+      - 'lib/lz4.h'
+      - 'contrib/verified/Makefile'
+      - 'contrib/verified/spec/Lz4/**'
+      - 'contrib/verified/proof/**'
+      - '.github/workflows/verified-c-proof.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+
+jobs:
+  verified-c-proof:
+    name: ProofCert C Decoder Proof (withPrefix64k)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      LEAN_VERSION: '4.35.0'
+      LEAN_SHA256: '7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d'
+      PROOFCERT_REV: '554a8664e47b9158d5d90c620e6452575683d1b0'
+    steps:
+    - name: Checkout lz4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Verify toolchain and ProofCert pins match workflow
+      run: |
+        expected_lean="leanprover/lean4:v${LEAN_VERSION}"
+        actual_lean="$(tr -d '\r\n' < contrib/verified/proof/lean-toolchain)"
+        if [ "$actual_lean" != "$expected_lean" ]; then
+          echo "Mismatch: contrib/verified/proof/lean-toolchain has '$actual_lean', workflow pins '$expected_lean'" >&2
+          exit 1
+        fi
+        actual_rev="$(awk -F':= *' '/^PROOFCERT_REV/{print $2}' contrib/verified/Makefile)"
+        if [ "$actual_rev" != "$PROOFCERT_REV" ]; then
+          echo "Mismatch: contrib/verified/Makefile has PROOFCERT_REV='$actual_rev', workflow pins '$PROOFCERT_REV'" >&2
+          exit 1
+        fi
+
+    - name: Cache Lean toolchain
+      id: lean-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/lean-toolchain
+        key: lean-toolchain-${{ runner.os }}-${{ runner.arch }}-v${{ env.LEAN_VERSION }}-${{ env.LEAN_SHA256 }}
+
+    - name: Download and verify Lean toolchain
+      if: steps.lean-cache.outputs.cache-hit != 'true'
+      run: |
+        if ! command -v zstd >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y zstd
+        fi
+        lean_dir="${RUNNER_TEMP}/lean-toolchain"
+        archive="${RUNNER_TEMP}/lean-${LEAN_VERSION}-linux.tar.zst"
+        url="https://github.com/leanprover/lean4/releases/download/v${LEAN_VERSION}/lean-${LEAN_VERSION}-linux.tar.zst"
+        curl --fail --show-error --location --retry 3 --output "$archive" "$url"
+        printf '%s  %s\n' "$LEAN_SHA256" "$archive" | sha256sum -c -
+        rm -rf "$lean_dir"
+        mkdir -p "$lean_dir"
+        tar --zstd -xf "$archive" --strip-components=1 -C "$lean_dir"
+        rm -f "$archive"
+        test -x "$lean_dir/bin/lean"
+        test -x "$lean_dir/bin/lake"
+
+    - name: Checkout ProofCert (pinned)
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: facebookresearch/proofcert
+        ref: ${{ env.PROOFCERT_REV }}
+        path: _proofcert
+
+    - name: Cache ProofCert Lean build and Rust C exporter
+      id: proofcert-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          _proofcert/compcert-port/.lake
+          _proofcert/verifier/.lake
+          _proofcert/compcert-port/tools/csyntax2sexp-rs/target/release/csyntax2sexp-rs
+        key: proofcert-${{ runner.os }}-${{ runner.arch }}-lean${{ env.LEAN_VERSION }}-${{ env.PROOFCERT_REV }}
+
+    - name: Build ProofCert core and Rust C exporter
+      if: steps.proofcert-cache.outputs.cache-hit != 'true'
+      run: |
+        lean_dir="${RUNNER_TEMP}/lean-toolchain"
+        export PATH="${lean_dir}/bin:${PATH}"
+        (cd _proofcert/verifier && LEAN_NUM_THREADS=4 lake build)
+        cargo build --release --locked \
+          --manifest-path _proofcert/compcert-port/tools/csyntax2sexp-rs/Cargo.toml
+
+    - name: Extract lib/lz4.c and check ProofCert C decoder proof
+      run: |
+        lean_dir="${RUNNER_TEMP}/lean-toolchain"
+        export PATH="${lean_dir}/bin:${PATH}"
+        LEAN_NUM_THREADS=4 make -C contrib/verified test-c-proof \
+          LAKE="${lean_dir}/bin/lake" \
+          LEAN="${lean_dir}/bin/lean" \
+          PROOFCERT_DIR="${PWD}/_proofcert"
