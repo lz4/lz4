@@ -1021,12 +1021,16 @@ typedef struct {
     U32 startIndex;
 } LZ4_resume_t;
 
+/* LZ4_EXCEEDS_EXACT() : op + length > limit without forming an out-of-bounds pointer, presuming op <= limit. */
+#define LZ4_EXCEEDS_EXACT(op, length, limit) \
+    (assert((op) <= (limit)), (size_t)((limit) - (op)) < (size_t)(length))
+
 /* LZ4_EXCEEDS() : op + length > limit, presuming op <= limit.
  * @exact (compile-time constant) : compares sizes, as op + length could wrap around the address space
  * (32-bit, dst near its top : see LZ4_compress_exact()). Otherwise, length isn't parenthesized,
  * so that its terms are added to op one by one, as written before this macro (unchanged code) */
 #define LZ4_EXCEEDS(exact, op, length, limit) \
-    ((exact) ? (assert((op) <= (limit)), (size_t)((limit) - (op)) < (size_t)(length)) : ((op) + length > (limit)))
+    ((exact) ? LZ4_EXCEEDS_EXACT(op, length, limit) : ((op) + length > (limit)))
 
 /** LZ4_compress_generic_validated() :
  *  inlined, to ensure branches are decided at compilation time.
@@ -1269,7 +1273,7 @@ _next_match:
          */
 
         if ((outputDirective == fillOutput) &&
-            (op + 2 /* offset */ + 1 /* token */ + MFLIMIT - MINMATCH /* min last literals so last match is <= end - MFLIMIT */ > olimit)) {
+            LZ4_EXCEEDS_EXACT(op, 2 /* offset */ + 1 /* token */ + MFLIMIT - MINMATCH /* min last literals so last match is <= end - MFLIMIT */, olimit)) {
             /* the match was too close to the end, rewind and go to last literals */
             op = token;
             goto _last_literals;
@@ -1445,7 +1449,7 @@ _last_literals:
     /* Encode Last Literals */
     {   size_t lastRun = (size_t)(iend - anchor);
         if ( (outputDirective) &&  /* Check output buffer overflow */
-            LZ4_EXCEEDS(exact, op, lastRun + 1 + ((lastRun+255-RUN_MASK)/255), olimit)) {
+            LZ4_EXCEEDS_EXACT(op, lastRun + 1 + ((lastRun+255-RUN_MASK)/255), olimit)) {
             if (outputDirective == fillOutput) {
                 /* adapt lastRun to fill 'dst' */
                 assert(olimit >= op);
@@ -1603,7 +1607,8 @@ int LZ4_compress_fast_extState(void* state, const char* source, char* dest, int 
  * code added there changes their register allocation, hence their speed */
 static int LZ4_outputMayWrap(const char* dst, int srcSize)
 {
-    return (sizeof(void*) == 4) & ((size_t)0 - (uptrval)dst < (size_t)LZ4_COMPRESSBOUND(srcSize));   /* & : both parameters stay referenced (MSVC C4100) */
+    (void)dst; (void)srcSize;   /* unused on 64-bit systems (MSVC C4100) */
+    return (sizeof(void*) == 4) && ((size_t)0 - (uptrval)dst < (size_t)LZ4_COMPRESSBOUND(srcSize));
 }
 
 /* An external match's virtual end is src + offset, with offset <= LZ4_DISTANCE_MAX.
@@ -1611,7 +1616,8 @@ static int LZ4_outputMayWrap(const char* dst, int srcSize)
  * Keep this check outside the functions holding the inlined compressors. */
 static int LZ4_dictInputMayWrap(const char* src, int srcSize)
 {
-    return (sizeof(void*) == 4) &
+    (void)src; (void)srcSize;   /* unused on 64-bit systems (MSVC C4100) */
+    return (sizeof(void*) == 4) &&
            (srcSize >= LZ4_minLength && (U32)srcSize <= (U32)LZ4_MAX_INPUT_SIZE &&
             (uptrval)src > (uptrval)-1 - LZ4_DISTANCE_MAX);
 }
@@ -1669,7 +1675,10 @@ int LZ4_compress_fast(const char* src, char* dest, int srcSize, int dstCapacity,
     LZ4_stream_t ctx;
     LZ4_stream_t* const ctxPtr = &ctx;
 #endif
-    result = LZ4_compress_fast_extState(ctxPtr, src, dest, srcSize, dstCapacity, acceleration);
+    /* ctxPtr is already a properly aligned LZ4_stream_t : zero it directly rather than
+     * calling LZ4_initStream(), avoiding an unnecessary pointer-to-integer alignment check. */
+    MEM_INIT(&ctxPtr->internal_donotuse, 0, sizeof(LZ4_stream_t_internal));
+    result = LZ4_compress_fast_extState_fastReset(ctxPtr, src, dest, srcSize, dstCapacity, acceleration);
 
 #if (LZ4_HEAPMODE)
     FREEMEM(ctxPtr);
