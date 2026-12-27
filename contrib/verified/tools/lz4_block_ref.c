@@ -4,10 +4,12 @@
  *   - LZ4_compress_default / LZ4_compress_fast / LZ4_compress_HC
  *   - LZ4_compress_fast_continue / LZ4_compress_HC_continue (with dictionary)
  *   - LZ4_decompress_safe / LZ4_decompress_safe_usingDict
+ *   - LZ4_decompress_safe_partial / LZ4_decompress_safe_partial_usingDict
  *
  * Usage:
- *   lz4_block_ref compress   <in> <out> [--level <N>] [--accel <N>] [--dict <file>]
- *   lz4_block_ref decompress <in> <out> --max-out <N> [--dict <file>] [--prefix]
+ *   lz4_block_ref compress           <in> <out> [--level <N>] [--accel <N>] [--dict <file>]
+ *   lz4_block_ref decompress         <in> <out> --max-out <N> [--dict <file>] [--prefix]
+ *   lz4_block_ref decompress-partial <in> <out> --target <N> --max-out <M> [--dict <file>] [--prefix]
  *
  * Exit codes:
  *   0  success
@@ -124,7 +126,8 @@ static int do_compress(const char* inPath, const char* outPath,
 }
 
 static int do_decompress(const char* inPath, const char* outPath,
-                         int maxOut, const char* dictPath, int prefixMode)
+                         int targetOut, int maxOut, const char* dictPath,
+                         int prefixMode, int partialMode)
 {
     char* src = NULL;
     char* dict = NULL;
@@ -135,6 +138,7 @@ static int do_decompress(const char* inPath, const char* outPath,
     int dSize;
 
     if (maxOut < 0) return 2;
+    if (partialMode && targetOut < 0) return 2;
     if (read_file(inPath, &src, &srcSize) != 0) return 2;
     if (dictPath != NULL && read_file(dictPath, &dict, &dictSize) != 0) {
         free(src);
@@ -150,8 +154,13 @@ static int do_decompress(const char* inPath, const char* outPath,
         dst = buf + dictSize;
         /* Fill with non-zero sentinel to catch any uninitialized writes */
         memset(dst, 0xA5, (size_t)maxOut);
-        dSize = LZ4_decompress_safe_usingDict(
-            src, dst, (int)srcSize, maxOut, buf, (int)dictSize);
+        if (partialMode) {
+            dSize = LZ4_decompress_safe_partial_usingDict(
+                src, dst, (int)srcSize, targetOut, maxOut, buf, (int)dictSize);
+        } else {
+            dSize = LZ4_decompress_safe_usingDict(
+                src, dst, (int)srcSize, maxOut, buf, (int)dictSize);
+        }
     } else {
         buf = (char*)malloc((size_t)maxOut + 1);
         if (buf == NULL) { free(src); free(dict); return 2; }
@@ -159,8 +168,16 @@ static int do_decompress(const char* inPath, const char* outPath,
         /* Fill with non-zero sentinel to catch any uninitialized writes */
         memset(dst, 0xA5, (size_t)maxOut);
         if (dict != NULL) {
-            dSize = LZ4_decompress_safe_usingDict(
-                src, dst, (int)srcSize, maxOut, dict, (int)dictSize);
+            if (partialMode) {
+                dSize = LZ4_decompress_safe_partial_usingDict(
+                    src, dst, (int)srcSize, targetOut, maxOut, dict, (int)dictSize);
+            } else {
+                dSize = LZ4_decompress_safe_usingDict(
+                    src, dst, (int)srcSize, maxOut, dict, (int)dictSize);
+            }
+        } else if (partialMode) {
+            dSize = LZ4_decompress_safe_partial(
+                src, dst, (int)srcSize, targetOut, maxOut);
         } else {
             dSize = LZ4_decompress_safe(src, dst, (int)srcSize, maxOut);
         }
@@ -187,14 +204,16 @@ int main(int argc, char** argv)
     const char* dictPath = NULL;
     int level = 1;
     int accel = 1;
+    int targetOut = -1;
     int maxOut = -1;
     int prefixMode = 0;
 
     if (argc < 4) {
         fprintf(stderr,
             "Usage:\n"
-            "  lz4_block_ref compress   <in> <out> [--level N] [--accel N] [--dict file]\n"
-            "  lz4_block_ref decompress <in> <out> --max-out N [--dict file] [--prefix]\n");
+            "  lz4_block_ref compress           <in> <out> [--level N] [--accel N] [--dict file]\n"
+            "  lz4_block_ref decompress         <in> <out> --max-out N [--dict file] [--prefix]\n"
+            "  lz4_block_ref decompress-partial <in> <out> --target N --max-out M [--dict file] [--prefix]\n");
         return 2;
     }
     mode = argv[1];
@@ -206,6 +225,8 @@ int main(int argc, char** argv)
             level = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--accel") == 0 && i + 1 < argc) {
             accel = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+            targetOut = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--max-out") == 0 && i + 1 < argc) {
             maxOut = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--dict") == 0 && i + 1 < argc) {
@@ -225,7 +246,13 @@ int main(int argc, char** argv)
             fprintf(stderr, "lz4_block_ref: missing --max-out\n");
             return 2;
         }
-        return do_decompress(inPath, outPath, maxOut, dictPath, prefixMode);
+        return do_decompress(inPath, outPath, 0, maxOut, dictPath, prefixMode, 0);
+    } else if (strcmp(mode, "decompress-partial") == 0) {
+        if (targetOut < 0 || maxOut < 0) {
+            fprintf(stderr, "lz4_block_ref: missing --target or --max-out\n");
+            return 2;
+        }
+        return do_decompress(inPath, outPath, targetOut, maxOut, dictPath, prefixMode, 1);
     }
     fprintf(stderr, "lz4_block_ref: unknown mode: %s\n", mode);
     return 2;

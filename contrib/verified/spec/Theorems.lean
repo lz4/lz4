@@ -18,6 +18,7 @@ import Lz4.Basic
 import Lz4.Block
 import Lz4.Proofs.Monotonicity
 import Lz4.Proofs.Properties
+import Lz4.Proofs.Partial
 
 namespace Lz4
 
@@ -116,5 +117,88 @@ theorem decodeBlock_empty_block_ok (cfg : DecoderConfig) (dict : ByteArray)
     (maxOutputSize : Option Nat) :
     Accepts cfg dict maxOutputSize (ByteArray.mk #[0]) #[] :=
   Proofs.decodeBlock_empty_block cfg dict maxOutputSize
+
+/-! ## Partial Block Decoding (`LZ4_decompress_safe_partial`) -/
+
+/-- Partial acceptance of a compressed block with output target `target`. -/
+def AcceptsPartial (cfg : DecoderConfig) (dict : ByteArray) (target : Nat)
+    (input : ByteArray) (out : Array UInt8) : Prop :=
+  decodeBlockPartial cfg dict target input = .ok out
+
+/-- Partial rejection of a compressed block with output target `target`. -/
+def RejectsPartial (cfg : DecoderConfig) (dict : ByteArray) (target : Nat)
+    (input : ByteArray) : Prop :=
+  ∃ e, decodeBlockPartial cfg dict target input = .error e
+
+/-- If the normative strict partial decoder accepts a block, every configuration
+at or above it in `DecoderConfigLe` accepts with the exact same bytes. -/
+theorem partial_strictest_accepts_all (dict : ByteArray) (target : Nat)
+    (input : ByteArray) (out : Array UInt8) (cfg : DecoderConfig) :
+    DecoderConfigLe strictestConfig cfg →
+    AcceptsPartial strictestConfig dict target input out →
+    AcceptsPartial cfg dict target input out :=
+  fun hle h => Proofs.decodeBlockPartial_mono hle h
+
+/-- If the loosest partial decoder rejects a block, every configuration at or
+below it in `DecoderConfigLe` rejects it too. -/
+theorem partial_loosest_rejects_all (dict : ByteArray) (target : Nat)
+    (input : ByteArray) (cfg : DecoderConfig) :
+    DecoderConfigLe cfg loosestConfig →
+    RejectsPartial loosestConfig dict target input →
+    RejectsPartial cfg dict target input := by
+  intro hle ⟨e, he⟩
+  cases h : decodeBlockPartial cfg dict target input with
+  | error e' => exact ⟨e', h⟩
+  | ok out =>
+    have hl := Proofs.decodeBlockPartial_mono hle h
+    rw [hl] at he
+    cases he
+
+/-- Any two partial decoder configurations that both accept `(dict, target, input)`
+produce identical output bytes. -/
+theorem accepting_partial_configs_same_output
+    (dict : ByteArray) (target : Nat) (input : ByteArray)
+    (cfg1 cfg2 : DecoderConfig) (out1 out2 : Array UInt8) :
+    AcceptsPartial cfg1 dict target input out1 →
+    AcceptsPartial cfg2 dict target input out2 →
+    out1 = out2 :=
+  Proofs.decodeBlockPartial_accepting_agree dict target input cfg1 cfg2 out1 out2
+
+/-- Every block accepted by the normative full decoder decodes under
+`decodeBlockPartial` (for any configuration `cfg`) to the exact prefix of
+length `min target fullOut.size`. -/
+theorem decodeBlockPartial_of_full_strict (dict : ByteArray) (target : Nat)
+    (input : ByteArray) (fullOut : Array UInt8) (cfg : DecoderConfig) :
+    Accepts strictestConfig dict none input fullOut →
+    AcceptsPartial cfg dict target input (fullOut.extract 0 (min target fullOut.size)) := by
+  intro hfull
+  have hstrict : AcceptsPartial strictestConfig dict target input
+      (fullOut.extract 0 (min target fullOut.size)) := by
+    unfold AcceptsPartial decodeBlockPartial
+    have hreq : strictestConfig.requireEndConditions = true := rfl
+    rw [ite_eq_left hreq, hfull]
+  exact Proofs.decodeBlockPartial_mono (Proofs.strictest_le cfg) hstrict
+
+/-- Partial decoding never produces more than `target` output bytes. -/
+theorem decodeBlockPartial_size_le (cfg : DecoderConfig) (dict : ByteArray)
+    (target : Nat) (input : ByteArray) (out : Array UInt8) :
+    AcceptsPartial cfg dict target input out →
+    out.size ≤ target :=
+  Proofs.decodeBlockPartial_size_le cfg dict target input out
+
+/-- Dictionary window invariance for partial decoding: bytes of `dict` more
+than 65535 bytes before its end never affect the result. -/
+theorem decodeBlockPartial_dict_window (cfg : DecoderConfig) (dict : ByteArray)
+    (target : Nat) (input : ByteArray) :
+    decodeBlockPartial cfg dict target input =
+    decodeBlockPartial cfg (trimDict dict) target input :=
+  Proofs.decodeBlockPartial_dict_window cfg dict target input
+
+/-- With `target = 0`, `loosestConfig` always accepts immediately with `#[]`
+(matching `LZ4_decompress_safe_partial(..., 0, ...)` in `lib/lz4.c`). -/
+theorem decodeBlockPartial_zero_loose (dict : ByteArray) (input : ByteArray) :
+    AcceptsPartial loosestConfig dict 0 input #[] := by
+  unfold AcceptsPartial decodeBlockPartial
+  simp [loosestConfig]
 
 end Lz4

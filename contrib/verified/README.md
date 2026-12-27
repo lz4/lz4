@@ -26,9 +26,15 @@ silently matching only one side.
 - Exact equivalence between bounded (`some cap`) and unbounded (`none`)
   decoding (`decodeBlock_bounded_iff`), plus the universal `255×`
   expansion bound (`decodeBlock_expansion_bound`).
-- 65535-byte dictionary window invariance (`decodeBlock_dict_window`).
+- 65535-byte dictionary window invariance (`decodeBlock_dict_window`,
+  `decodeBlockPartial_dict_window`).
 - Boundary cases (`decodeBlock_empty_input_rejects`,
-  `decodeBlock_empty_block_ok`).
+  `decodeBlock_empty_block_ok`, `decodeBlockPartial_zero_loose`).
+- Partial decoding (`decodeBlockPartial`, modeling `LZ4_decompress_safe_partial`):
+  exact prefix agreement with full decoding (`decodeBlockPartial_of_full_strict`),
+  monotonicity (`partial_strictest_accepts_all`, `partial_loosest_rejects_all`),
+  output uniqueness (`accepting_partial_configs_same_output`), and output size
+  bound (`decodeBlockPartial_size_le`).
 
 This proves properties of the Lean specification and tests it
 differentially against `lib/lz4.c`. The differential harness enforces a
@@ -56,6 +62,9 @@ spec/.lake/build/bin/Lz4Decoder --check block.lz4b
 
 # Validate and decode with an explicit capacity bound and/or dictionary prefix
 spec/.lake/build/bin/Lz4Decoder block.lz4b decoded.bin --max-out 65536 --dict dict.bin
+
+# Partially decode up to the first 1024 bytes of a valid block
+spec/.lake/build/bin/Lz4Decoder block.lz4b prefix.bin --target 1024
 ```
 
 Exit codes: `0` valid/decoded, `1` rejected (reason printed to stderr),
@@ -67,7 +76,7 @@ Exit codes: `0` valid/decoded, `1` rejected (reason printed to stderr),
 | --- | --- |
 | `spec/Lz4/Basic.lean` | Normative constants, `DecodeError`, `DecoderConfig`, `DecoderConfigLe`, `readLE16` |
 | `spec/Lz4/Block.lean` | Total, executable block decoder (`readVarLen`, `copyLiterals`, `copyMatchBytes`, `decodeBlock`) |
-| `spec/Lz4/Proofs/` | Machine-checked proofs (`Monotonicity.lean`, `Properties.lean`) |
+| `spec/Lz4/Proofs/` | Machine-checked proofs (`Monotonicity.lean`, `Properties.lean`, `Partial.lean`) |
 | `spec/Theorems.lean` | Human-reviewed theorem statements (the contract) |
 | `spec/Tests/` | Unit tests (`BasicTest.lean`, `BlockTest.lean`) |
 | `spec/Lz4Decoder.lean` | Optimized (`-O3`) CLI executable for differential testing |

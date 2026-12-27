@@ -2,8 +2,8 @@
 # CLI executable for the verified LZ4 Block Format specification
 
 Usage:
-  Lz4Decoder <input.lz4b> <output.bin> [--max-out <N>] [--dict <dict.bin>] [--loose]
-  Lz4Decoder --check <input.lz4b> [--max-out <N>] [--dict <dict.bin>] [--loose]
+  Lz4Decoder <input.lz4b> <output.bin> [--target <N>] [--max-out <N>] [--dict <dict.bin>] [--loose]
+  Lz4Decoder --check <input.lz4b> [--target <N>] [--max-out <N>] [--dict <dict.bin>] [--loose]
 
 Exit codes:
   0  block decoded / validated successfully
@@ -17,11 +17,12 @@ open Lz4
 
 private def usage : String :=
   "Usage:\n" ++
-  "  Lz4Decoder <input.lz4b> <output.bin> [--max-out <N>] [--dict <dict.bin>] [--loose]\n" ++
-  "  Lz4Decoder --check <input.lz4b> [--max-out <N>] [--dict <dict.bin>] [--loose]\n" ++
+  "  Lz4Decoder <input.lz4b> <output.bin> [--target <N>] [--max-out <N>] [--dict <dict.bin>] [--loose]\n" ++
+  "  Lz4Decoder --check <input.lz4b> [--target <N>] [--max-out <N>] [--dict <dict.bin>] [--loose]\n" ++
   "\n" ++
   "Options:\n" ++
   "  --check          validate block without writing decoded output\n" ++
+  "  --target <N>     partial decode up to N output bytes (min with --max-out if given)\n" ++
   "  --max-out <N>    maximum allowed decoded output size in bytes\n" ++
   "  --dict <file>    prefix/dictionary bytes preceding the block\n" ++
   "  --loose          use loosestConfig (permissive reference upper bound)\n" ++
@@ -30,6 +31,7 @@ private def usage : String :=
 private structure CliArgs where
   inputPath : System.FilePath
   outputPath : Option System.FilePath := none
+  target : Option Nat := none
   maxOut : Option Nat := none
   dictPath : Option System.FilePath := none
   loose : Bool := false
@@ -37,6 +39,7 @@ private structure CliArgs where
 
 private def parseArgs (args : List String) : Except String CliArgs := do
   let mut pos : Array String := #[]
+  let mut target : Option Nat := none
   let mut maxOut : Option Nat := none
   let mut dictPath : Option System.FilePath := none
   let mut loose : Bool := false
@@ -46,6 +49,13 @@ private def parseArgs (args : List String) : Except String CliArgs := do
     match rest with
     | "-h" :: _ | "--help" :: _ =>
       return { inputPath := ⟨""⟩, showHelp := true }
+    | "--target" :: nStr :: tl =>
+      match nStr.toNat? with
+      | some n => target := some n
+      | none => throw s!"invalid --target value: {nStr}"
+      rest := tl
+    | "--target" :: [] =>
+      throw "missing value for --target"
     | "--max-out" :: nStr :: tl =>
       match nStr.toNat? with
       | some n => maxOut := some n
@@ -74,11 +84,11 @@ private def parseArgs (args : List String) : Except String CliArgs := do
   if checkOnly then
     if pos.size != 1 then
       throw "expected exactly 1 positional argument with --check: <input>"
-    pure { inputPath := ⟨pos[0]!⟩, outputPath := none, maxOut, dictPath, loose }
+    pure { inputPath := ⟨pos[0]!⟩, outputPath := none, target, maxOut, dictPath, loose }
   else
     if pos.size != 2 then
       throw "expected 2 positional arguments: <input> <output> (or use --check <input>)"
-    pure { inputPath := ⟨pos[0]!⟩, outputPath := some ⟨pos[1]!⟩, maxOut, dictPath, loose }
+    pure { inputPath := ⟨pos[0]!⟩, outputPath := some ⟨pos[1]!⟩, target, maxOut, dictPath, loose }
 
 def main (args : List String) : IO UInt32 := do
   match parseArgs args with
@@ -96,7 +106,15 @@ def main (args : List String) : IO UInt32 := do
         | some p => IO.FS.readBinFile p
         | none => pure ByteArray.empty
       let cfg := if cli.loose then loosestConfig else strictestConfig
-      match decodeBlock cfg dict cli.maxOut input with
+      let res := match cli.target with
+        | some t =>
+          let effTarget := match cli.maxOut with
+            | some cap => min t cap
+            | none => t
+          decodeBlockPartial cfg dict effTarget input
+        | none =>
+          decodeBlock cfg dict cli.maxOut input
+      match res with
       | .ok out =>
         match cli.outputPath with
         | some outPath => IO.FS.writeBinFile outPath (ByteArray.mk out)

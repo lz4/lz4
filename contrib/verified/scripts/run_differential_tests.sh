@@ -99,6 +99,69 @@ def check_differential(block_path, max_out, dict_path=None, expect_valid_bytes=N
             raise AssertionError(f"[{label}] byte mismatch between C and loose")
 
 
+def check_differential_partial(block_path, target_out, max_out, dict_path=None,
+                               expect_valid_bytes=None, prefix=False, label=""):
+    """Verify strict <= C <= loose for partial decoding (LZ4_decompress_safe_partial)."""
+    base_dir = block_path.parent
+    out_c = base_dir / "out_c.bin"
+    out_strict = base_dir / "out_strict.bin"
+    out_loose = base_dir / "out_loose.bin"
+    for p in (out_c, out_strict, out_loose):
+        if p.exists():
+            p.unlink()
+
+    dict_args = ["--dict", str(dict_path)] if dict_path is not None else []
+    c_prefix_args = ["--prefix"] if (dict_path is not None and prefix) else []
+
+    rc_c = run([REF_TOOL, "decompress-partial", str(block_path), str(out_c),
+                "--target", str(target_out), "--max-out", str(max_out)]
+               + dict_args + c_prefix_args).returncode
+    rc_s = run([DECODER, str(block_path), str(out_strict),
+                "--target", str(target_out), "--max-out", str(max_out)]
+               + dict_args).returncode
+    rc_l = run([DECODER, str(block_path), str(out_loose),
+                "--target", str(target_out), "--max-out", str(max_out),
+                "--loose"] + dict_args).returncode
+
+    if rc_c not in (0, 1) or rc_s not in (0, 1) or rc_l not in (0, 1):
+        raise AssertionError(
+            f"[{label}] unexpected exit code: C={rc_c} strict={rc_s} loose={rc_l}"
+        )
+
+    if expect_valid_bytes is not None:
+        eff = min(target_out, max_out)
+        expected = expect_valid_bytes[:eff]
+        if rc_s != 0 or rc_c != 0 or rc_l != 0:
+            raise AssertionError(
+                f"[{label}] valid block partial rejected: C={rc_c} strict={rc_s} loose={rc_l}"
+            )
+        b_c = out_c.read_bytes()
+        b_s = out_strict.read_bytes()
+        b_l = out_loose.read_bytes()
+        if b_s != expected or b_c != expected or b_l != expected:
+            raise AssertionError(
+                f"[{label}] partial byte mismatch: "
+                f"expect={len(expected)} C={len(b_c)} strict={len(b_s)} loose={len(b_l)}"
+            )
+        return
+
+    if rc_s == 0 and rc_l != 0:
+        raise AssertionError(f"[{label}] strict partial accepted while loose rejected")
+
+    if rc_s == 0:
+        if rc_c != 0:
+            raise AssertionError(f"[{label}] strict partial accepted but C rejected")
+        if out_c.read_bytes() != out_strict.read_bytes():
+            raise AssertionError(f"[{label}] partial byte mismatch between C and strict")
+
+    if rc_l != 0 and rc_c == 0:
+        raise AssertionError(f"[{label}] loose partial rejected but C accepted")
+
+    if rc_c == 0 and rc_l == 0:
+        if out_c.read_bytes() != out_loose.read_bytes():
+            raise AssertionError(f"[{label}] partial byte mismatch between C and loose")
+
+
 with tempfile.TemporaryDirectory(prefix="lz4-verified-diff-") as tmp:
     tmp = pathlib.Path(tmp)
     total = 0
@@ -256,15 +319,72 @@ with tempfile.TemporaryDirectory(prefix="lz4-verified-diff-") as tmp:
                                label=f"mut/{i}/prefix64k/kind{kind}/cap{cap}")
             total += 1
 
-    # 5. CLI contract checks for Lz4Decoder (--check, --help, exit code 2 on CLI/I/O error)
-    print("== 4. Lz4Decoder CLI contract checks ==")
+    # 5. Partial decoding differential tests (noDict, usingExtDict, prefix64k, mutated)
+    print("== 4. Partial decoding differential tests ==")
+    # 5a. Valid blocks across diverse target sizes (0, 1, mid-block, exact, > size, target > maxOut)
+    for name, data in [("empty", b""), ("5B", b"ABCDE"), ("rle-64B", b"X" * 64),
+                       ("period-3", b"ABC" * 500), ("long-lit-300", bytes((i * 73 + 19) & 0xFF for i in range(300)))]:
+        blk = tmp / f"partial_{name}.lz4b"
+        raw = tmp / f"partial_{name}.raw"
+        raw.write_bytes(data)
+        assert run([REF_TOOL, "compress", str(raw), str(blk)]).returncode == 0
+        targets = sorted(set([0, 1, len(data) // 3, len(data) // 2,
+                              max(0, len(data) - 5), len(data), len(data) + 64]))
+        for t in targets:
+            cap = max(t, len(data))
+            check_differential_partial(blk, t, cap, expect_valid_bytes=data,
+                                       label=f"partial/{name}/t{t}/cap{cap}")
+            total += 1
+        if len(data) >= 10:
+            # target > maxOut: effective output limit is min(target, maxOut)
+            check_differential_partial(blk, len(data), len(data) // 2,
+                                       expect_valid_bytes=data,
+                                       label=f"partial/{name}/t_gt_cap")
+            total += 1
+
+    # 5b. Partial decoding with external dictionary and contiguous prefix (small + 64 KB)
+    for dict_sz in (256, 65536, 98304):
+        dict_path = tmp / f"dict_{dict_sz}.bin"
+        raw = tmp / f"dpay_{dict_sz}.raw"
+        blk = tmp / f"dpay_{dict_sz}.lz4b"
+        payload = raw.read_bytes()
+        for t in (0, 1, 17, len(payload) // 2, len(payload), len(payload) + 32):
+            cap = max(t, len(payload))
+            check_differential_partial(blk, t, cap, dict_path=dict_path,
+                                       expect_valid_bytes=payload, prefix=False,
+                                       label=f"partial/dict{dict_sz}/ext/t{t}")
+            check_differential_partial(blk, t, cap, dict_path=dict_path,
+                                       expect_valid_bytes=payload, prefix=True,
+                                       label=f"partial/dict{dict_sz}/prefix/t{t}")
+            total += 2
+
+    # 5c. Crafted & mutated blocks under partial decoding (noDict + prefix64k)
+    for name, _, cap in crafted:
+        blk = tmp / f"crafted_{name}.lz4b"
+        for t in (0, min(5, cap), cap):
+            check_differential_partial(blk, t, cap, label=f"partial/crafted/{name}/t{t}")
+            total += 1
+
+    for i in range(0, 150, 3):
+        mpath = tmp / f"mut_{i}.lz4b"
+        t = rng.choice([0, 1, 5, 16, 64, 512, 4096])
+        cap = rng.choice([t, t + 64, max(0, t // 2)])
+        check_differential_partial(mpath, t, cap, label=f"partial/mut/{i}/t{t}/cap{cap}")
+        check_differential_partial(mpath, t, cap, dict_path=prefix64k_path, prefix=True,
+                                   label=f"partial/mut/{i}/prefix64k/t{t}/cap{cap}")
+        total += 2
+
+    # 6. CLI contract checks for Lz4Decoder (--check, --target, --help, exit code 2 on CLI/I/O error)
+    print("== 5. Lz4Decoder CLI contract checks ==")
     assert run([DECODER, "--help"]).returncode == 0
     assert run([DECODER, "--check", str(blk_p)]).returncode == 0
+    assert run([DECODER, "--check", str(blk_p), "--target", "64"]).returncode == 0
     assert run([DECODER, "--check", str(tmp / "crafted_bad-offset.lz4b")]).returncode == 1
     assert run([DECODER, "--check", str(tmp / "nonexistent.lz4b")]).returncode == 2
     assert run([DECODER, "--check", str(blk_p), "--max-out"]).returncode == 2
+    assert run([DECODER, "--check", str(blk_p), "--target"]).returncode == 2
     assert run([DECODER, "--check", str(blk_p), "--dict"]).returncode == 2
-    total += 6
+    total += 8
 
     print(f"DIFFERENTIAL TESTS PASSED ({total} checks, 0 disagreements)")
 PY
