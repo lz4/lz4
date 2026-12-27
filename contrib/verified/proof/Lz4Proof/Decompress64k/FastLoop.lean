@@ -1,19 +1,20 @@
 import Lz4Proof.Decompress64k.SafeDecode
 
 /-!
-# Fast decode loop (`sFastWhile`) verification for `LZ4_decompress_generic` (`withPrefix64k`)
+# Fast decode loop (`sFastDoWhile`) verification for `LZ4_decompress_generic` (`withPrefix64k`)
 
-Verifies the `LZ4_FAST_DEC_LOOP=1` hot loop (`sFastLoopBody`, 22 steps) on **all inputs**
-including malicious ones (`offset = 0`, huge lengths, truncated input, etc.):
-- `fastMatchCopy_triple`: steps 14..21 (`LZ4_copy18` shortcut, `LZ4_memcpy_using_offset` for
-  both `offset = 0` and `1 ≤ offset < 16`, `LZ4_wildCopy64_overlap` for `offset ≥ 64`,
-  `LZ4_wildCopy32_overlap` for `16 ≤ offset < 64`).
-- `fastAfterOffset_triple`: steps 11..21 (`ml = token & 15`, `if (ml == 15)` via
-  `read_variable_length(&ip, iend - 6)`, `ml += 4`, `goto safe_match_copy`, delegation to
-  `fastMatchCopy_triple`).
-- `fastLoopBody_triple` & `fastWhile_triple`: full fast-loop `while (1)` transitioning cleanly
-  to `SafeEntryInv` on `break`, `SafeMatchCopyInv` on `goto safe_match_copy`, or `ErrInv` on
-  `goto _output_error`.
+Verifies the `LZ4_FAST_DEC_LOOP=1` hot loop (`sFastLoopBody`, `do ... while ((ip < fastIend) & (op < fastOend))`)
+on **all inputs** including malicious ones (`offset = 0`, huge lengths, truncated input, etc.):
+- `fastMatchCopy_triple`: steps 11..17 (`LZ4_memcpy_using_offset` for both `offset = 0` and
+  `1 ≤ offset < 16`, `LZ4_wildCopy64_overlap` for `offset ≥ 64`, `LZ4_wildCopy32_overlap` for
+  `16 ≤ offset < 64`).
+- `fastAfterOffset_triple`: steps 8..17 (`ml = token & 15`, `if (likely(ml != 15))` with inline
+  `LZ4_copy18` shortcut, `else` with 1-byte extension fast path `2 × LZ4_memcpy(..., 32)` for
+  `s ≤ 45 && offset ≥ 32` and `read_variable_length(&ip, iend - 6)` for `s == 255`,
+  `goto safe_match_copy`, delegation to `fastMatchCopy_triple`).
+- `fastLoopBody_triple` & `fastDoWhile_triple`: full fast-loop `do ... while` transitioning cleanly
+  to `SafeEntryInv` on loop exit / `break`, `SafeMatchCopyInv` on `goto safe_match_copy`, or
+  `ErrInv` on `goto _output_error`.
 -/
 
 namespace Lz4Proof
@@ -21,20 +22,197 @@ namespace Decompress64k
 
 open CompCert SafeCompCert SafeCompCert.CsemDirect Lz4Proof.Program.Lz4Src WP
 
-/-! ## Steps 14..21 of `sFastLoopBody`: match copy far from `oend` (`op + ml < fastOend`) -/
+/-! ## Auxiliary arithmetic and match-copy lemmas for the streamlined fast loop -/
+
+private theorem sem_u32_ne_i32 (ce : CompositeEnv) {a k : Nat}
+    (ha : a < 2 ^ 32) (hk : k < 2 ^ 31) (m : Mem) :
+    semBinaryOperation ce .One (.Vint (Wrd.repr 32 a)) T0 (.Vint (Wrd.repr 32 k)) T17 m =
+      some (Val.ofBool (decide (a ≠ k))) := by
+  unfold semBinaryOperation semCmp
+  rw [show classifyCmp T0 T17 = CmpCase.default from rfl]
+  unfold semBinarith
+  rw [show classifyBinarith T0 T17 = BinarithCase.i .Unsigned from rfl]
+  dsimp only [binarithType]
+  have hc1 : semCast (.Vint (Wrd.repr 32 a)) T0 (.Tint .I32 .Unsigned noattr) m =
+      some (.Vint (Wrd.repr 32 a)) := rfl
+  have hc2 : semCast (.Vint (Wrd.repr 32 k)) T17 (.Tint .I32 .Unsigned noattr) m =
+      some (.Vint (Wrd.repr 32 k)) := rfl
+  rw [hc1, hc2]; dsimp only
+  congr 1
+  show Val.ofBool (Wrd.cmpu .Cne (Wrd.repr 32 a) (Wrd.repr 32 k)) = Val.ofBool (decide (a ≠ k))
+  congr 1
+  simp only [Wrd.cmpu, Wrd.eq, Wrd.repr]
+  by_cases h : a = k
+  · simp [h]
+  · simp only [h, ne_eq, not_false_eq_true, decide_true, Bool.not_eq_true', beq_eq_false_iff_ne]
+    intro heq
+    have ht := congrArg BitVec.toNat heq
+    simp only [BitVec.toNat_ofInt] at ht
+    omega
+
+private theorem sem_u32_le_i32 (ce : CompositeEnv) {a k : Nat}
+    (ha : a < 2 ^ 32) (hk : k < 2 ^ 31) (m : Mem) :
+    semBinaryOperation ce .Ole (.Vint (Wrd.repr 32 a)) T0 (.Vint (Wrd.repr 32 k)) T17 m =
+      some (Val.ofBool (decide (a ≤ k))) := by
+  unfold semBinaryOperation semCmp
+  rw [show classifyCmp T0 T17 = CmpCase.default from rfl]
+  unfold semBinarith
+  rw [show classifyBinarith T0 T17 = BinarithCase.i .Unsigned from rfl]
+  dsimp only [binarithType]
+  have hc1 : semCast (.Vint (Wrd.repr 32 a)) T0 (.Tint .I32 .Unsigned noattr) m =
+      some (.Vint (Wrd.repr 32 a)) := rfl
+  have hc2 : semCast (.Vint (Wrd.repr 32 k)) T17 (.Tint .I32 .Unsigned noattr) m =
+      some (.Vint (Wrd.repr 32 k)) := rfl
+  rw [hc1, hc2]; dsimp only
+  congr 1
+  show Val.ofBool (Wrd.cmpu .Cle (Wrd.repr 32 a) (Wrd.repr 32 k)) = Val.ofBool (decide (a ≤ k))
+  congr 1
+  simp only [Wrd.cmpu, Wrd.ltu, Wrd.unsigned, Wrd.repr, BitVec.toNat_ofInt]
+  have ha' : ((a : Int) % (2 ^ 32 : Int)).toNat = a := by omega
+  have hk' : ((k : Int) % (2 ^ 32 : Int)).toNat = k := by omega
+  change (!decide ((((k : Int) % (2 ^ 32 : Int)).toNat : Int) < (((a : Int) % (2 ^ 32 : Int)).toNat : Int))) =
+    decide (a ≤ k)
+  rw [ha', hk']
+  by_cases h : a ≤ k <;> simp [h] <;> omega
+
+private theorem sem_u64_lt (ce : CompositeEnv) {a b : Nat}
+    (ha : a < 2 ^ 64) (hb : b < 2 ^ 64) (m : Mem) :
+    semBinaryOperation ce .Olt (.Vlong (Wrd.repr 64 a)) T8 (.Vlong (Wrd.repr 64 b)) T8 m =
+      some (Val.ofBool (decide (a < b))) := by
+  unfold semBinaryOperation semCmp
+  rw [show classifyCmp T8 T8 = CmpCase.default from rfl]
+  unfold semBinarith
+  rw [show classifyBinarith T8 T8 = BinarithCase.l .Unsigned from rfl]
+  dsimp only [binarithType]
+  have hc1 : semCast (.Vlong (Wrd.repr 64 a)) T8 (.Tlong .Unsigned noattr) m =
+      some (.Vlong (Wrd.repr 64 a)) := rfl
+  have hc2 : semCast (.Vlong (Wrd.repr 64 b)) T8 (.Tlong .Unsigned noattr) m =
+      some (.Vlong (Wrd.repr 64 b)) := rfl
+  rw [hc1, hc2]; dsimp only
+  congr 1
+  show Val.ofBool (Wrd.cmpu .Clt (Wrd.repr 64 a) (Wrd.repr 64 b)) = Val.ofBool (decide (a < b))
+  congr 1
+  simp only [Wrd.cmpu, Wrd.ltu,
+    LibMem.unsigned_repr64 (by omega : (0 : Int) ≤ a) (by omega : (a : Int) < 2 ^ 64),
+    LibMem.unsigned_repr64 (by omega : (0 : Int) ≤ b) (by omega : (b : Int) < 2 ^ 64)]
+  by_cases h : a < b <;> simp [h] <;> omega
+
+private theorem sem_u64_sub_neg1_u32 (ce : CompositeEnv) {k : Nat} (hk : k < 2 ^ 32) (m : Mem) :
+    semBinaryOperation ce .Osub (.Vlong (Wrd.repr 64 (-1))) T8 (.Vint (Wrd.repr 32 k)) T0 m =
+      some (.Vlong (Wrd.repr 64 ((rvlErrorVal - k : Nat) : Int))) := by
+  unfold semBinaryOperation semSub
+  rw [show classifySub T8 T0 = SubCase.default from rfl]
+  unfold semBinarith
+  rw [show classifyBinarith T8 T0 = BinarithCase.l .Unsigned from rfl]
+  dsimp only [binarithType]
+  have hc1 : semCast (.Vlong (Wrd.repr 64 (-1))) T8 (.Tlong .Unsigned noattr) m =
+      some (.Vlong (Wrd.repr 64 (-1))) := rfl
+  have hc2 : semCast (.Vint (Wrd.repr 32 k)) T0 (.Tlong .Unsigned noattr) m =
+      some (.Vlong (Wrd.repr 64 k)) := semCast_u32_to_u64 k hk m
+  rw [hc1, hc2]; dsimp only
+  apply congrArg (fun w => some (Val.Vlong w))
+  show Wrd.sub (Wrd.repr 64 (-1)) (Wrd.repr 64 k) = Wrd.repr 64 ((rvlErrorVal - k : Nat) : Int)
+  rw [sub_repr]
+  apply BitVec.eq_of_toNat_eq
+  simp only [Wrd.repr, BitVec.toNat_ofInt]
+  unfold rvlErrorVal
+  omega
+
+private theorem sem_u32_add_u32 (ce : CompositeEnv) {a b : Nat} (m : Mem) :
+    semBinaryOperation ce .Oadd (.Vint (Wrd.repr 32 a)) T0 (.Vint (Wrd.repr 32 b)) T0 m =
+      some (.Vint (Wrd.repr 32 (a + b))) := by
+  unfold semBinaryOperation semAdd
+  rw [show classifyAdd T0 T0 = AddCase.default from rfl]
+  unfold semBinarith
+  rw [show classifyBinarith T0 T0 = BinarithCase.i .Unsigned from rfl]
+  dsimp only [binarithType]
+  have hc1 : semCast (.Vint (Wrd.repr 32 a)) T0 (.Tint .I32 .Unsigned noattr) m =
+      some (.Vint (Wrd.repr 32 a)) := rfl
+  have hc2 : semCast (.Vint (Wrd.repr 32 b)) T0 (.Tint .I32 .Unsigned noattr) m =
+      some (.Vint (Wrd.repr 32 b)) := rfl
+  rw [hc1, hc2]; dsimp only
+  apply congrArg (fun w => some (Val.Vint w))
+  show Wrd.add (Wrd.repr 32 a) (Wrd.repr 32 b) = Wrd.repr 32 (a + b)
+  rw [add_repr]
+
+private theorem readVarLenSpec_cons_255_local {b : UInt8} {rest : List UInt8}
+    (hb : b.toNat = 255) :
+    readVarLenSpec (b :: rest) = (readVarLenSpec rest).map fun (v, c) => (v + 255, c + 1) := by
+  rw [readVarLenSpec.eq_def]
+  simp only [hb, ite_true]
+  cases readVarLenSpec rest with
+  | none => rfl
+  | some p => simp [Nat.add_comm]
+
+/-- Two consecutive non-overlapping 32-byte copies (`LZ4_memcpy(op, match, 32)` followed by
+    `LZ4_memcpy(op + 32, match + 32, 32)`) produce the exact 64-byte match output whenever
+    `32 ≤ offset ≤ hist.length`, including overlapping matches (`32 ≤ offset < 64`). -/
+private theorem memcpy32_twice_eq_applyMatch (hist : List UInt8) {offset ml : Nat}
+    (hoff32 : 32 ≤ offset) (hoff_le : offset ≤ hist.length) (hml64 : ml ≤ 64) :
+    let blk1 := (hist.drop (hist.length - offset)).take 32
+    let blk2 := ((hist ++ blk1).drop (hist.length - offset + 32)).take 32
+    (blk1 ++ blk2).take ml = applyMatch hist offset ml := by
+  intro blk1 blk2
+  have hblk1_len : blk1.length = 32 := by simp [blk1]; omega
+  have hblk2_len : blk2.length = 32 := by simp [blk2, hblk1_len]; omega
+  have hp_len : (hist.drop (hist.length - offset)).length = offset := by simp; omega
+  have h64 : blk1 ++ blk2 = applyMatch hist offset 64 := by
+    unfold applyMatch
+    rw [ite_eq_right (by omega : offset ≠ 0)]
+    let p := hist.drop (hist.length - offset)
+    have hp_pos : 0 < p.length := by simp [p]; omega
+    have hcm_eq : copyMatchOut p 64 = (periodicList p (p.length + 64)).drop p.length := by
+      unfold copyMatchOut; rw [copyMatchAcc_eq_periodic p hp_pos 64]
+    rw [hcm_eq]
+    apply List.ext_getElem
+    · rw [List.length_append, hblk1_len, hblk2_len, List.length_drop, periodicList_length]; omega
+    · intro i hi1 hi2
+      have hi64 : i < 64 := by rw [List.length_append, hblk1_len, hblk2_len] at hi1; omega
+      have hget_rhs : ((periodicList p (p.length + 64)).drop p.length)[i]'hi2 =
+          p[i % p.length]'(Nat.mod_lt _ hp_pos) := by
+        simp only [List.getElem_drop, periodicList, List.getElem_map, List.getElem_range]
+        rw [show (p.length + i) % p.length = i % p.length by rw [Nat.add_mod_left]]
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (Nat.mod_lt _ hp_pos)]
+        rfl
+      rw [hget_rhs]
+      by_cases hi32 : i < 32
+      · rw [List.getElem_append_left (by omega)]
+        simp only [blk1, List.getElem_take, List.getElem_drop, p]
+        congr 1
+        have hmod : i % offset = i := Nat.mod_eq_of_lt (by omega)
+        simp [hp_len, hmod]
+      · rw [List.getElem_append_right (by omega)]
+        simp only [blk2, List.getElem_take, List.getElem_drop, hblk1_len]
+        by_cases hioff : i < offset
+        · have hlt : hist.length - offset + 32 + (i - 32) < hist.length := by omega
+          rw [List.getElem_append_left hlt]
+          simp only [p, List.getElem_drop]
+          congr 1
+          have hmod : i % offset = i := Nat.mod_eq_of_lt hioff
+          simp [hp_len, hmod]; omega
+        · have hge : hist.length ≤ hist.length - offset + 32 + (i - 32) := by omega
+          rw [List.getElem_append_right hge]
+          simp only [blk1, List.getElem_take, List.getElem_drop, p]
+          congr 1
+          have hmod : i % offset = i - offset := by
+            have := Nat.mod_eq_sub_mod (by omega : offset ≤ i)
+            rw [this, Nat.mod_eq_of_lt (by omega)]
+          simp [hp_len, hmod]; omega
+  rw [h64, applyMatch_take hoff_le hml64]
+
+/-! ## Steps 11..17 of `sFastLoopBody`: match copy far from `oend` (`op + ml < fastOend`) -/
 
 set_option maxHeartbeats 600000 in
-/-- Steps 14..21 of `sFastLoopBody` (`op + ml < oend - 64`), handling `LZ4_copy18`,
+/-- Steps 11..17 of `sFastLoopBody` (`op + ml < oend - 64`), handling
     `LZ4_memcpy_using_offset` (`offset = 0` and `1 ≤ offset < 16`), `LZ4_wildCopy64` (`offset ≥ 64`),
-    and `LZ4_wildCopy32` (`16 ≤ offset < 64`), returning to `FastLoopInv`. -/
+    and `LZ4_wildCopy32` (`16 ≤ offset < 64`), ending in `FastLoopEndInv`. -/
 theorem fastMatchCopy_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc S)
     (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem)
     (hValid : Decompress64kValid m₀ x) (hsrcPos : 0 < x.srcSize) (houtPos : 0 < x.outputSize)
-    (hsrc18 : 18 ≤ x.srcBytes.length) (hout64 : 64 ≤ outCap x)
-    {ipBefore ipAfter : Nat} {mid lits : List UInt8} {tok : UInt8} {offset ml : Nat}
+    (hsrc23 : 23 ≤ x.srcBytes.length) (hout64 : 64 ≤ outCap x)
+    {ipBefore ipAfter : Nat} {mid lits : List UInt8} {offset ml : Nat}
     (hip_lt : ipAfter < x.srcBytes.length)
     (hml4 : 4 ≤ ml)
-    (hml_tok : tok.toNat % 16 ≠ 15 → ml = tok.toNat % 16 + 4)
     (hfast_end : (mid ++ lits).length + ml + 64 < outCap x)
     (hoff_lt : offset < 65536)
     (hSteps : Lz4Steps x.prefix64k x.srcBytes 0 [] ipBefore mid)
@@ -43,7 +221,7 @@ theorem fastMatchCopy_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Li
     {k : Cont} {N : Nat}
     (hC_k : Conts (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v)
       fn_LZ4_decompress_generic e k N
-      (FastLoopInv x e m₀) (SafeEntryInv x e m₀) (FastLoopInv x e m₀))
+      (FastLoopEndInv x e m₀) (SafeEntryInv x e m₀) (FastLoopEndInv x e m₀))
     {m : Mem}
     (hHist : BytesIn m x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits))
     (hSrc : BytesIn m x.bSrc x.srcOff x.srcBytes)
@@ -51,17 +229,17 @@ theorem fastMatchCopy_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Li
     (hConsts : Lz4Consts m)
     (hK : PermsGe (fun _ _ => True) m₀ m)
     (hwf : Mem.Wf m)
-    (hnext : m₀.nextblock + 44 ≤ m.nextblock)
+    (hnext : m₀.nextblock + 46 ≤ m.nextblock)
     (hL : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m
-      ((frame64k x
+      (frame64k x
         (some (x.srcOff + ipAfter)) (some (x.srcOff + x.srcBytes.length))
         (some (x.dstOff + (mid ++ lits).length)) (some (x.dstOff + outCap x))
         none none none none
         (some (x.dstOff + (mid ++ lits).length - offset)) (some offset) (some ml)
-        (some (x.dstOff + outCap x - 64))).set
-        28 (some (.Vint (Wrd.repr 32 tok.toNat))))) :
+        (some (x.dstOff + outCap x - 64))
+        (some (x.srcOff + x.srcBytes.length - 23)))) :
     WpA (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) N E0
-      (.State fn_LZ4_decompress_generic (dropSeq 14 sFastLoopBody) k e m) := by
+      (.State fn_LZ4_decompress_generic (dropSeq 11 sFastLoopBody) k e m) := by
   obtain ⟨hConsts0, hbInc, hbDec, hbRvl, _, _, _, _, h64, hpre_len, hpre0,
     hsrc_valid, hout_valid, _, _, hdisj, _, _⟩ := hValid
   have hbDst_lt : x.bDst < m₀.nextblock := (block_of_bytesIn hL.wf₀ hpre0 (by omega)).2
@@ -75,6 +253,7 @@ theorem fastMatchCopy_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Li
   let opCur := x.dstOff + curOut.length
   let iendCur := x.srcOff + x.srcBytes.length
   let oendCur := x.dstOff + outCap x
+  let fastIend := iendCur - 23
   let fastOend := oendCur - 64
   let matchCur := opCur - offset
   have hfast_op : opCur + ml + 64 < oendCur := by dsimp [opCur, curOut, oendCur]; omega
@@ -93,214 +272,158 @@ theorem fastMatchCopy_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Li
     refine .step hSteps ?_
     simpa [newOut, curOut, List.append_assoc] using hStep
   intro n hn
-  -- Shared continuation for steps 15..21 (when the `LZ4_copy18` shortcut is not taken)
-  have hafter_c18 :
-      Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
-        (.State fn_LZ4_decompress_generic (dropSeq 15 sFastLoopBody) k e m) := by
-    -- Step 15: `(void)0` (`assert(op + ml < oend - 64)`)
-    refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
-    -- Step 16: `if ((dict == 2) ? ... : (checkOffset && ...)) goto _offset_error;`
-    refine wp_det det_seq (wp_det det_if ?_)
-    have hev_dict := ev_loc_of_getElem? hL (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
-    have hev_dict_ne2 : Cstrategy.EvalSimpleRvalue ge e m
-        (.Ebinop .Oeq (.Evalof (.Evar 24429709 T17) T17) (.Eval (.Vint (Wrd.repr 32 2)) T17) T17)
-        (.Vint (Wrd.repr 32 0)) :=
-      ev_binop hev_dict (.esr_val _ _) rfl
-    refine wp_condition_at (C := id) rfl hev_dict_ne2 (b := false) rfl ?_
-    have hev_chk := ev_loc_of_getElem? hL (x := 107481849862433072204) (ty := T17)
-      (by decide) rfl rfl rfl rfl rfl rfl
-    refine wp_seqand_at (C := fun r => .Eparen r T17 T17) rfl hev_chk (b := false) rfl ?_
-    refine wp_paren_at (C := id) rfl (.esr_val _ _) rfl ?_
-    refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-    -- Step 17: `if ((dict == 2) && (match < lowPrefix)) { ... }` -> `dict == 1 ≠ 2`, false!
-    refine wp_det det_seq (wp_det det_if ?_)
-    refine wp_seqand_at (C := id) rfl hev_dict_ne2 (b := false) rfl ?_
-    refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-    -- Step 18: `cpy = op + ml;` (slot 30, `403020`)
-    refine wp_det det_seq (wp_det det_do ?_)
-    have hev_op0 := ev_loc_of_getElem? hL (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-    have hev_ml0 := ev_loc_of_getElem? hL (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-    have hadd_cpy : semBinaryOperation ge.genvCenv .Oadd
-        (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 ml)) T8 m =
-        some (.Vptr x.bDst (Ptrofs.repr (opCur + ml))) := by
-      have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := ml) (by omega) m
-      have heq : (opCur : Int) + (ml : Int) = ((opCur + ml : Nat) : Int) := by omega
-      rwa [heq] at h
-    refine wp_set_loc_at' (C := id) rfl hL (x := 403020) (by decide) rfl rfl rfl rfl
-      (ev_binop hev_op0 hev_ml0 hadd_cpy) rfl rfl fun m1 hL1 hst1 => ?_
-    have hlink1 := local_store_link hst1
-    have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf hst1
-    have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hlink1
-    have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
-    have hConsts1 : Lz4Consts m1 :=
-      consts_of_local_store hL.wf₀ hConsts0 hConsts (Nat.le_trans (Nat.le_add_right _ _) hnext) hst1
-    have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes := hlink1.bytesIn hwf hSrc fun _ _ _ => hbSrc_lt
-    have hHist1 : BytesIn m1 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ curOut) :=
-      hlink1.bytesIn hwf hHist' fun _ _ _ => hbDst_lt
-    have hW1 : Mem.rangePerm m1 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-      hlink1.rangePerm hwf hW fun _ _ _ => trivial
-    refine wp_det det_val_do (wp_det det_skip_seq ?_)
-    -- Step 19: `(void)0` (`assert(op <= oend && oend - op >= 64)`)
-    refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
-    -- Shared epilogue after step 20 (match copy wrote `written` bytes covering `ml` bytes of `applyMatch`):
-    -- executes step 21 `op = cpy;` and returns via `hC_k.normal` with `FastLoopInv`!
-    have hafter_copy :
-        ∀ (m2 : Mem) (written : Nat),
-          ml ≤ written →
-          opCur + written ≤ oendCur →
-          Modif (rng x.bDst opCur (opCur + written)) m1 m2 →
-          BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) →
-          Mem.Wf m2 →
-          Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
-            (.State fn_LZ4_decompress_generic .Sskip
-              (.Kseq (dropSeq 21 sFastLoopBody) k) e m2) := by
-      intro m2 written hml_le_w hw_le_oend hmod2 hmatch_in2 hwf2
-      have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hmod2
-      have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hmod2.unch.nextblock
-      have hL2 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m2 _ :=
-        (loc_modifies hL1 hmod2.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
-          fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
-      have hConsts2 : Lz4Consts m2 := consts_of_modif_dst hwf1 hConsts1 hmod2 hbInc hbDec hbRvl
-      have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes :=
-        hmod2.bytesIn hwf1 hSrc1 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
-          rcases hdisj hsrcPos houtPos with hne | hle | hge
-          · exact hne hb
-          · omega
-          · omega
-      have hHistPrev2 : BytesIn m2 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ curOut) :=
-        hmod2.bytesIn hwf1 hHist1 fun i h1 h2 ⟨_, hlo, _⟩ => by
-          simp only [List.length_append, hpre_len] at h2; omega
-      have hHist2 : BytesIn m2 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
-        bytesIn_prefix_extend h64 hpre_len hHistPrev2 hmatch_in2
-      have hW2 : Mem.rangePerm m2 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-        hmod2.rangePerm hwf1 hW1 fun _ _ _ => trivial
-      refine wp_det det_skip_seq (wp_det det_do ?_)
-      -- Step 21: `op = cpy;`
-      have hev_cpy2 := ev_loc_of_getElem? hL2 (x := 403020) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-      refine wp_set_loc_at' (C := id) rfl hL2 (x := 5720) (by decide) rfl rfl rfl rfl
-        hev_cpy2 rfl rfl fun m3 hL3 hst3 => ?_
-      have hlink3 := local_store_link hst3
-      have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
-      have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-      have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
-      have hConsts3 : Lz4Consts m3 :=
-        consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
-      have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
-      have hHist3 : BytesIn m3 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
-        hlink3.bytesIn hwf2 hHist2 fun _ _ _ => hbDst_lt
-      have hW3 : Mem.rangePerm m3 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-        hlink3.rangePerm hwf2 hW2 fun _ _ _ => trivial
-      refine wp_det det_val_do ?_
-      have hL_fast : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m3
-          (frame64k x
-            (some (x.srcOff + ipAfter)) (some iendCur)
-            (some (x.dstOff + newOut.length)) (some oendCur)
-            none none none none none none none (some fastOend)) := by
-        refine loc_weaken_vals hL3 rfl fun i v hv => ?_
-        match i with
-        | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 26 => exact hv
-        | 13 =>
-          have hv' : v = .Vptr x.bDst (Ptrofs.repr (opCur + ml)) := by
-            have := Option.some.inj (Option.some.inj hv); rw [← hnewOp_eq] at this; exact this.symm
-          subst hv'; rfl
-        | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 27 | 28 | 29 | 30 | 31 | 32 | 33 |
-          34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-        | _ + 44 => cases hv
-      exact hC_k.normal E0 m3 ⟨rfl, hsrcPos, houtPos, hsrc18, hout64, ipAfter, newOut,
-        ⟨by omega, by omega, hsteps_new, hHist3, hSrc3, hW3, hConsts3, hK3, hwf3, hnext3⟩,
-        hip_lt, by omega, hL_fast⟩ n hn
-    -- Step 20: `if (offset < 16) LZ4_memcpy_using_offset(...) else if (offset >= 64) LZ4_wildCopy64(...) else LZ4_wildCopy32(...)`
-    refine wp_det det_seq (wp_det det_if ?_)
-    have hev_off1 := ev_loc_of_getElem? hL1 (x := 100100273112) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-    have hev_lt16 : Cstrategy.EvalSimpleRvalue ge e m1
-        (.Ebinop .One (.Ebinop .Olt (.Evalof (.Evar 100100273112 T8) T8)
-          (.Eval (.Vint (Wrd.repr 32 16)) T17) T17) (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
-        (Val.ofBool (decide (offset < 16))) :=
-      ev_binop (ev_binop hev_off1 (.esr_val _ _) (sem_u64_lt_i32 ge.genvCenv (by omega) (by decide) m1))
-        (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m1)
-    refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_lt16) ?_
-    by_cases hoff16 : offset < 16
-    · -- `offset < 16`: `LZ4_memcpy_using_offset(op, match, cpy, offset)`
-      rw [show decide (offset < 16) = true by simp [hoff16]]
-      refine wp_det (det_val_if (b := true) rfl) (wp_det det_do ?_)
-      obtain ⟨hb_ge, hb_le⟩ := baseWrittenLen_bounds opCur ml
-      by_cases hoff0 : offset = 0
-      · -- Malicious `offset = 0`: `LZ4_memcpy_using_offset_zero_ok`!
-        csp_call (LZ4_memcpy_using_offset_zero_ok S hS hC)
-        refine ⟨⟨x.bDst, opCur, opCur + ml⟩, ?_, ?_⟩
-        · spec_open
-          exact ⟨by simp [hoff0, opCur, curOut], hConsts1, hbInc, hbDec, hbRvl,
-            rangePerm_sub hW1 (by omega) (by omega),
-            weakValid_of_rangePerm_le hW1 (by omega) (by omega) (by omega),
-            by omega, by omega⟩
-        · intro t2 v2 m2 hpost2 _
-          apply wp_mem_wf; intro hwf2
-          dsimp only [memcpyUsingOffsetZeroSpec] at hpost2
-          rcases hpost2 with ⟨rfl, -, hcop2, hmod2⟩
-          refine wp_det det_val_do ?_
-          have hmatch2 : BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
-            have htk := bytesIn_window hcop2 0 ml (by simp; omega)
-            have heq : ((List.replicate (baseWrittenLen opCur (opCur + ml)) (0 : UInt8)).drop 0).take ml =
-                applyMatch (x.prefix64k ++ curOut) offset ml := by
-              rw [List.drop_zero, List.take_replicate, Nat.min_eq_left hb_ge]
-              unfold applyMatch; simp [hoff0]
-            rw [heq] at htk
-            have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
-            rwa [h0] at htk
-          exact hafter_copy m2 (baseWrittenLen opCur (opCur + ml)) hb_ge (by omega) hmod2 hmatch2 hwf2
-      · -- `1 ≤ offset < 16`: `LZ4_memcpy_using_offset_ok`!
-        let prefSlice := (x.prefix64k ++ curOut).drop ((x.prefix64k ++ curOut).length - offset)
-        have hpref_len : prefSlice.length = offset := by
-          simp only [prefSlice, List.length_drop, hhist_len]; omega
-        have hpref_in : BytesIn m1 x.bDst matchCur prefSlice := by
-          have hw := bytesIn_window hHist1 (65535 + curOut.length - offset) offset (by
-            rw [hhist_len]; omega)
-          have htake : ((x.prefix64k ++ curOut).drop (65535 + curOut.length - offset)).take offset =
-              prefSlice := by
-            simp only [prefSlice, hhist_len]
-            exact List.take_of_length_le (by simp [hhist_len]; omega)
-          rw [htake] at hw
-          have hoff_m : ((x.dstOff - 65535 : Nat) : Int) + ((65535 + curOut.length - offset : Nat) : Int) =
-              (matchCur : Int) := by omega
-          rwa [hoff_m] at hw
-        have hmu_le : memcpyUsingOffsetLen offset opCur (opCur + ml) ≤ baseWrittenLen opCur (opCur + ml) :=
-          memcpyUsingOffsetLen_le_base offset opCur (opCur + ml)
-        have hmu_cov : opCur + ml ≤ opCur + memcpyUsingOffsetLen offset opCur (opCur + ml) :=
-          memcpyUsingOffsetLen_covers offset opCur (opCur + ml)
-        csp_call (LZ4_memcpy_using_offset_ok S hS hC)
-        refine ⟨⟨x.bDst, opCur, matchCur, opCur + ml, offset, prefSlice⟩, ?_, ?_⟩
-        · spec_open
-          exact ⟨rfl, hConsts1, hbInc, hbDec, hbRvl, by omega, by omega, hpref_len, hpref_in,
-            rangePerm_sub hW1 (by omega) (by omega),
-            weakValid_of_rangePerm_le hW1 (by omega) (by omega) (by omega),
-            by omega, by omega⟩
-        · intro t2 v2 m2 hpost2 _
-          apply wp_mem_wf; intro hwf2
-          dsimp only [memcpyUsingOffsetSpec] at hpost2
-          rcases hpost2 with ⟨rfl, -, hcop2, hmod2⟩
-          refine wp_det det_val_do ?_
-          have hcop_am : BytesIn m2 x.bDst opCur
-              (applyMatch (x.prefix64k ++ curOut) offset (memcpyUsingOffsetLen offset opCur (opCur + ml))) := by
-            have hcm : copyMatchOut prefSlice (memcpyUsingOffsetLen offset opCur (opCur + ml)) =
-                applyMatch (x.prefix64k ++ curOut) offset (memcpyUsingOffsetLen offset opCur (opCur + ml)) := by
-              unfold applyMatch; simp [hoff0, prefSlice]
-            rw [← hcm]; exact hcop2
-          have hmatch2 : BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
-            have htk := bytesIn_window hcop_am 0 ml (by
-              rw [applyMatch_length (by rw [hhist_len]; omega)]; omega)
-            rw [List.drop_zero, applyMatch_take (by rw [hhist_len]; omega) (by omega)] at htk
-            have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
-            rwa [h0] at htk
-          exact hafter_copy m2 (memcpyUsingOffsetLen offset opCur (opCur + ml))
-            (by omega) (by omega) hmod2 hmatch2 hwf2
-    · -- `offset ≥ 16`: `else if (offset >= 64) LZ4_wildCopy64(...) else LZ4_wildCopy32(...)`
-      rw [show decide (offset < 16) = false by simp [hoff16]]
-      refine wp_det (det_val_if (b := false) rfl) (wp_det det_if ?_)
-      have hev_ge64 : Cstrategy.EvalSimpleRvalue ge e m1
-          (.Ebinop .Oge (.Evalof (.Evar 100100273112 T8) T8) (.Eval (.Vint (Wrd.repr 32 64)) T17) T17)
-          (Val.ofBool (decide (64 ≤ offset))) :=
-        ev_binop hev_off1 (.esr_val _ _) (sem_u64_ge_i32 ge.genvCenv (by omega) (by decide) m1)
-      refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ge64) ?_
+  -- Step 11: `(void)0` (`assert(op + ml < oend - 64)`)
+  refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
+  -- Step 12: `if ((dict == 2) ? ... : (checkOffset && ...)) goto _offset_error;`
+  refine wp_det det_seq (wp_det det_if ?_)
+  have hev_dict := ev_loc_of_getElem? hL (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_dict_ne2 : Cstrategy.EvalSimpleRvalue ge e m
+      (.Ebinop .Oeq (.Evalof (.Evar 24429709 T17) T17) (.Eval (.Vint (Wrd.repr 32 2)) T17) T17)
+      (.Vint (Wrd.repr 32 0)) :=
+    ev_binop hev_dict (.esr_val _ _) rfl
+  refine wp_condition_at (C := id) rfl hev_dict_ne2 (b := false) rfl ?_
+  have hev_chk := ev_loc_of_getElem? hL (x := 107481849862433072204) (ty := T17)
+    (by decide) rfl rfl rfl rfl rfl rfl
+  refine wp_seqand_at (C := fun r => .Eparen r T17 T17) rfl hev_chk (b := false) rfl ?_
+  refine wp_paren_at (C := id) rfl (.esr_val _ _) rfl ?_
+  refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+  -- Step 13: `if ((dict == 2) && (match < lowPrefix)) { ... }` -> `dict == 1 ≠ 2`, false!
+  refine wp_det det_seq (wp_det det_if ?_)
+  refine wp_seqand_at (C := id) rfl hev_dict_ne2 (b := false) rfl ?_
+  refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+  -- Step 14: `cpy = op + ml;` (slot 31, `403020`)
+  refine wp_det det_seq (wp_det det_do ?_)
+  have hev_op0 := ev_loc_of_getElem? hL (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_ml0 := ev_loc_of_getElem? hL (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+  have hadd_cpy : semBinaryOperation ge.genvCenv .Oadd
+      (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 ml)) T8 m =
+      some (.Vptr x.bDst (Ptrofs.repr (opCur + ml))) := by
+    have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := ml) (by omega) m
+    have heq : (opCur : Int) + (ml : Int) = ((opCur + ml : Nat) : Int) := by omega
+    rwa [heq] at h
+  refine wp_set_loc_at' (C := id) rfl hL (x := 403020) (by decide) rfl rfl rfl rfl
+    (ev_binop hev_op0 hev_ml0 hadd_cpy) rfl rfl fun m1 hL1 hst1 => ?_
+  have hlink1 := local_store_link hst1
+  have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf hst1
+  have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hlink1
+  have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
+  have hConsts1 : Lz4Consts m1 :=
+    consts_of_local_store hL.wf₀ hConsts0 hConsts (Nat.le_trans (Nat.le_add_right _ _) hnext) hst1
+  have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes := hlink1.bytesIn hwf hSrc fun _ _ _ => hbSrc_lt
+  have hHist1 : BytesIn m1 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ curOut) :=
+    hlink1.bytesIn hwf hHist' fun _ _ _ => hbDst_lt
+  have hW1 : Mem.rangePerm m1 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+    hlink1.rangePerm hwf hW fun _ _ _ => trivial
+  refine wp_det det_val_do (wp_det det_skip_seq ?_)
+  -- Step 15: `(void)0` (`assert(op <= oend && oend - op >= 64)`)
+  refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
+  -- Shared epilogue after step 16 (match copy wrote `written` bytes covering `ml` bytes of `applyMatch`):
+  -- executes step 17 `op = cpy;` and returns via `hC_k.normal` with `FastLoopEndInv`!
+  have hafter_copy :
+      ∀ (m2 : Mem) (written : Nat),
+        ml ≤ written →
+        opCur + written ≤ oendCur →
+        Modif (rng x.bDst opCur (opCur + written)) m1 m2 →
+        BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) →
+        Mem.Wf m2 →
+        Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
+          (.State fn_LZ4_decompress_generic .Sskip
+            (.Kseq (dropSeq 17 sFastLoopBody) k) e m2) := by
+    intro m2 written hml_le_w hw_le_oend hmod2 hmatch_in2 hwf2
+    have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hmod2
+    have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hmod2.unch.nextblock
+    have hL2 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m2 _ :=
+      (loc_modifies hL1 hmod2.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
+        fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
+    have hConsts2 : Lz4Consts m2 := consts_of_modif_dst hwf1 hConsts1 hmod2 hbInc hbDec hbRvl
+    have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes :=
+      hmod2.bytesIn hwf1 hSrc1 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
+        rcases hdisj hsrcPos houtPos with hne | hle | hge
+        · exact hne hb
+        · omega
+        · omega
+    have hHistPrev2 : BytesIn m2 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ curOut) :=
+      hmod2.bytesIn hwf1 hHist1 fun i h1 h2 ⟨_, hlo, _⟩ => by
+        simp only [List.length_append, hpre_len] at h2; omega
+    have hHist2 : BytesIn m2 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
+      bytesIn_prefix_extend h64 hpre_len hHistPrev2 hmatch_in2
+    have hW2 : Mem.rangePerm m2 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+      hmod2.rangePerm hwf1 hW1 fun _ _ _ => trivial
+    refine wp_det det_skip_seq (wp_det det_do ?_)
+    -- Step 17: `op = cpy;`
+    have hev_cpy2 := ev_loc_of_getElem? hL2 (x := 403020) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+    refine wp_set_loc_at' (C := id) rfl hL2 (x := 5720) (by decide) rfl rfl rfl rfl
+      hev_cpy2 rfl rfl fun m3 hL3 hst3 => ?_
+    have hlink3 := local_store_link hst3
+    have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
+    have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
+    have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+    have hConsts3 : Lz4Consts m3 :=
+      consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
+    have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
+    have hHist3 : BytesIn m3 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
+      hlink3.bytesIn hwf2 hHist2 fun _ _ _ => hbDst_lt
+    have hW3 : Mem.rangePerm m3 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+      hlink3.rangePerm hwf2 hW2 fun _ _ _ => trivial
+    refine wp_det det_val_do ?_
+    have hL_fast : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m3
+        (frame64k x
+          (some (x.srcOff + ipAfter)) (some iendCur)
+          (some (x.dstOff + newOut.length)) (some oendCur)
+          none none none none none none none (some fastOend) (some fastIend)) := by
+      refine loc_weaken_vals hL3 rfl fun i v hv => ?_
+      match i with
+      | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 26 | 27 => exact hv
+      | 13 =>
+        have hv' : v = .Vptr x.bDst (Ptrofs.repr (opCur + ml)) := by
+          have := Option.some.inj (Option.some.inj hv); rw [← hnewOp_eq] at this; exact this.symm
+        subst hv'; rfl
+      | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 |
+        34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+      | _ + 46 => cases hv
+    exact hC_k.normal E0 m3 ⟨rfl, hsrcPos, houtPos, hsrc23, hout64, ipAfter, newOut,
+      ⟨by omega, by omega, hsteps_new, hHist3, hSrc3, hW3, hConsts3, hK3, hwf3, hnext3⟩,
+      hip_lt, hL_fast⟩ n hn
+  -- Step 16: `if (offset < 16) LZ4_memcpy_using_offset(...) else if (offset >= 64) LZ4_wildCopy64(...) else LZ4_wildCopy32(...)`
+  refine wp_det det_seq (wp_det det_if ?_)
+  have hev_off1 := ev_loc_of_getElem? hL1 (x := 100100273112) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_lt16 : Cstrategy.EvalSimpleRvalue ge e m1
+      (.Ebinop .One (.Ebinop .Olt (.Evalof (.Evar 100100273112 T8) T8)
+        (.Eval (.Vint (Wrd.repr 32 16)) T17) T17) (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
+      (Val.ofBool (decide (offset < 16))) :=
+    ev_binop (ev_binop hev_off1 (.esr_val _ _) (sem_u64_lt_i32 ge.genvCenv (by omega) (by decide) m1))
+      (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m1)
+  refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_lt16) ?_
+  by_cases hoff16 : offset < 16
+  · -- `offset < 16`: `LZ4_memcpy_using_offset(op, match, cpy, offset)`
+    rw [show decide (offset < 16) = true by simp [hoff16]]
+    refine wp_det (det_val_if (b := true) rfl) (wp_det det_do ?_)
+    obtain ⟨hb_ge, hb_le⟩ := baseWrittenLen_bounds opCur ml
+    by_cases hoff0 : offset = 0
+    · -- Malicious `offset = 0`: `LZ4_memcpy_using_offset_zero_ok`!
+      csp_call (LZ4_memcpy_using_offset_zero_ok S hS hC)
+      refine ⟨⟨x.bDst, opCur, opCur + ml⟩, ?_, ?_⟩
+      · spec_open
+        exact ⟨by simp [hoff0, opCur, curOut], hConsts1, hbInc, hbDec, hbRvl,
+          rangePerm_sub hW1 (by omega) (by omega),
+          weakValid_of_rangePerm_le hW1 (by omega) (by omega) (by omega),
+          by omega, by omega⟩
+      · intro t2 v2 m2 hpost2 _
+        apply wp_mem_wf; intro hwf2
+        dsimp only [memcpyUsingOffsetZeroSpec] at hpost2
+        rcases hpost2 with ⟨rfl, -, hcop2, hmod2⟩
+        refine wp_det det_val_do ?_
+        have hmatch2 : BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
+          have htk := bytesIn_window hcop2 0 ml (by simp; omega)
+          have heq : ((List.replicate (baseWrittenLen opCur (opCur + ml)) (0 : UInt8)).drop 0).take ml =
+              applyMatch (x.prefix64k ++ curOut) offset ml := by
+            rw [List.drop_zero, List.take_replicate, Nat.min_eq_left hb_ge]
+            unfold applyMatch; simp [hoff0]
+          rw [heq] at htk
+          have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
+          rwa [h0] at htk
+        exact hafter_copy m2 (baseWrittenLen opCur (opCur + ml)) hb_ge (by omega) hmod2 hmatch2 hwf2
+    · -- `1 ≤ offset < 16`: `LZ4_memcpy_using_offset_ok`!
       let prefSlice := (x.prefix64k ++ curOut).drop ((x.prefix64k ++ curOut).length - offset)
       have hpref_len : prefSlice.length = offset := by
         simp only [prefSlice, List.length_drop, hhist_len]; omega
@@ -315,261 +438,132 @@ theorem fastMatchCopy_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Li
         have hoff_m : ((x.dstOff - 65535 : Nat) : Int) + ((65535 + curOut.length - offset : Nat) : Int) =
             (matchCur : Int) := by omega
         rwa [hoff_m] at hw
-      by_cases hoff64 : 64 ≤ offset
-      · -- `offset ≥ 64`: `LZ4_wildCopy64_overlap_ok`!
-        rw [show decide (64 ≤ offset) = true by simp [hoff64]]
-        refine wp_det (det_val_if (b := true) rfl) (wp_det det_do ?_)
-        obtain ⟨hwc_ge, hwc_le⟩ := wildCopyLen_bounds 64 (by decide) opCur ml
-        csp_call (LZ4_wildCopy64_overlap_ok S hS hC)
-        refine ⟨⟨x.bDst, opCur, matchCur, opCur + ml, prefSlice⟩, ?_, ?_⟩
-        · spec_open
-          exact ⟨rfl, by omega, by omega, hpref_in,
-            rangePerm_sub hW1 (by omega) (by omega),
-            weakValid_of_rangePerm_le hW1 (by omega) (by omega) (by omega),
-            by omega, by omega⟩
-        · intro t2 v2 m2 hpost2 _
-          apply wp_mem_wf; intro hwf2
-          dsimp only [wildCopyOverlapSpec] at hpost2
-          rcases hpost2 with ⟨rfl, -, hcop2, hmod2⟩
-          refine wp_det det_val_do ?_
-          have hcop_am : BytesIn m2 x.bDst opCur
-              (applyMatch (x.prefix64k ++ curOut) offset (wildCopyLen 64 opCur (opCur + ml))) := by
-            have hcm : copyMatchOut prefSlice (wildCopyLen 64 opCur (opCur + ml)) =
-                applyMatch (x.prefix64k ++ curOut) offset (wildCopyLen 64 opCur (opCur + ml)) := by
-              unfold applyMatch; simp [show offset ≠ 0 by omega, prefSlice]
-            rw [← hcm]; exact hcop2
-          have hmatch2 : BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
-            have htk := bytesIn_window hcop_am 0 ml (by
-              rw [applyMatch_length (by rw [hhist_len]; omega)]; omega)
-            rw [List.drop_zero, applyMatch_take (by rw [hhist_len]; omega) hwc_ge] at htk
-            have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
-            rwa [h0] at htk
-          exact hafter_copy m2 (wildCopyLen 64 opCur (opCur + ml)) hwc_ge (by omega) hmod2 hmatch2 hwf2
-      · -- `16 ≤ offset < 64`: `LZ4_wildCopy32_overlap_ok`!
-        rw [show decide (64 ≤ offset) = false by simp [hoff64]]
-        refine wp_det (det_val_if (b := false) rfl) (wp_det det_do ?_)
-        obtain ⟨hwc_ge, hwc_le⟩ := wildCopyLen_bounds 32 (by decide) opCur ml
-        csp_call (LZ4_wildCopy32_overlap_ok S hS hC)
-        refine ⟨⟨x.bDst, opCur, matchCur, opCur + ml, prefSlice⟩, ?_, ?_⟩
-        · spec_open
-          exact ⟨rfl, by omega, by omega, hpref_in,
-            rangePerm_sub hW1 (by omega) (by omega),
-            weakValid_of_rangePerm_le hW1 (by omega) (by omega) (by omega),
-            by omega, by omega⟩
-        · intro t2 v2 m2 hpost2 _
-          apply wp_mem_wf; intro hwf2
-          dsimp only [wildCopyOverlapSpec] at hpost2
-          rcases hpost2 with ⟨rfl, -, hcop2, hmod2⟩
-          refine wp_det det_val_do ?_
-          have hcop_am : BytesIn m2 x.bDst opCur
-              (applyMatch (x.prefix64k ++ curOut) offset (wildCopyLen 32 opCur (opCur + ml))) := by
-            have hcm : copyMatchOut prefSlice (wildCopyLen 32 opCur (opCur + ml)) =
-                applyMatch (x.prefix64k ++ curOut) offset (wildCopyLen 32 opCur (opCur + ml)) := by
-              unfold applyMatch; simp [show offset ≠ 0 by omega, prefSlice]
-            rw [← hcm]; exact hcop2
-          have hmatch2 : BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
-            have htk := bytesIn_window hcop_am 0 ml (by
-              rw [applyMatch_length (by rw [hhist_len]; omega)]; omega)
-            rw [List.drop_zero, applyMatch_take (by rw [hhist_len]; omega) hwc_ge] at htk
-            have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
-            rwa [h0] at htk
-          exact hafter_copy m2 (wildCopyLen 32 opCur (opCur + ml)) hwc_ge (by omega) hmod2 hmatch2 hwf2
-  -- Step 14: `if (((token & 15) != 15) && (offset >= 8))`
-  refine wp_det det_seq (wp_det det_if ?_)
-  have hev_tok0 := ev_loc_of_getElem? hL (x := 1463371293) (ty := T0) (by decide) rfl rfl rfl rfl rfl rfl
-  have hev_mask15 : Cstrategy.EvalSimpleRvalue ge e m
-      (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
-        (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
-      (.Vint (Wrd.repr 32 15)) :=
-    ev_binop (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) (.esr_val _ _) rfl
-  have hev_tok_and15 : Cstrategy.EvalSimpleRvalue ge e m
-      (.Ebinop .Oand (.Evalof (.Evar 1463371293 T0) T0)
-        (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
-          (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0) T0)
-      (.Vint (Wrd.repr 32 (tok.toNat % 16))) :=
-    ev_binop hev_tok0 hev_mask15 (sem_and15_u32 ge.genvCenv tok m)
-  have hml0_lt16 : tok.toNat % 16 < 16 := Nat.mod_lt _ (by decide)
-  have hev_ne15 : Cstrategy.EvalSimpleRvalue ge e m
-      (.Ebinop .One
-        (.Ebinop .Oand (.Evalof (.Evar 1463371293 T0) T0)
-          (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
-            (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0) T0)
-        (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
-          (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0) T17)
-      (Val.ofBool (decide (tok.toNat % 16 ≠ 15))) := by
-    refine ev_binop hev_tok_and15 hev_mask15 ?_
-    change semBinaryOperation ge.genvCenv .One
-      (.Vint (Wrd.repr 32 (tok.toNat % 16))) T0 (.Vint (Wrd.repr 32 15)) T0 m = _
-    unfold semBinaryOperation semCmp
-    rw [show classifyCmp T0 T0 = CmpCase.default from rfl]
-    unfold semBinarith
-    rw [show classifyBinarith T0 T0 = BinarithCase.i .Unsigned from rfl]
-    dsimp only [binarithType]
-    have hc1 : semCast (.Vint (Wrd.repr 32 (tok.toNat % 16))) T0 (.Tint .I32 .Unsigned noattr) m =
-        some (.Vint (Wrd.repr 32 (tok.toNat % 16))) := rfl
-    have hc2 : semCast (.Vint (Wrd.repr 32 15)) T0 (.Tint .I32 .Unsigned noattr) m =
-        some (.Vint (Wrd.repr 32 15)) := rfl
-    rw [hc1, hc2]; dsimp only
-    congr 1
-    show Val.ofBool (Wrd.cmpu .Cne (Wrd.repr 32 (tok.toNat % 16)) (Wrd.repr 32 15)) =
-      Val.ofBool (decide (tok.toNat % 16 ≠ 15))
-    congr 1
-    simp only [Wrd.cmpu, Wrd.eq, Wrd.repr]
-    by_cases h : tok.toNat % 16 = 15
-    · have hm : ((tok.toNat : Int) % 16) = 15 := by omega
-      simp [h, hm]
-    · simp only [h, ne_eq, not_false_eq_true, decide_true, Bool.not_eq_true', beq_eq_false_iff_ne]
-      intro heq
-      have ht := congrArg BitVec.toNat heq
-      simp only [BitVec.toNat_ofInt] at ht
-      omega
-  by_cases hml15 : tok.toNat % 16 = 15
-  · rw [show decide (tok.toNat % 16 ≠ 15) = false by simp [hml15]] at hev_ne15
-    refine wp_seqand_at (C := id) rfl hev_ne15 (b := false) rfl ?_
-    refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq hafter_c18)
-  · rw [show decide (tok.toNat % 16 ≠ 15) = true by simp [hml15]] at hev_ne15
-    refine wp_seqand_at (C := id) rfl hev_ne15 (b := true) rfl ?_
-    have hev_off0 := ev_loc_of_getElem? hL (x := 100100273112) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-    have hev_ge8 : Cstrategy.EvalSimpleRvalue ge e m
-        (.Ebinop .Oge (.Evalof (.Evar 100100273112 T8) T8) (.Eval (.Vint (Wrd.repr 32 8)) T17) T17)
-        (Val.ofBool (decide (8 ≤ offset))) :=
-      ev_binop hev_off0 (.esr_val _ _) (sem_u64_ge_i32 ge.genvCenv (by omega) (by decide) m)
-    by_cases hoff8 : 8 ≤ offset
-    · -- Shortcut triggers: `dict == 1`, `LZ4_copy18(op, match); op += ml; continue;`
-      have hml_le18 : ml ≤ 18 := by have := hml_tok hml15; omega
-      rw [show decide (8 ≤ offset) = true by simp [hoff8]] at hev_ge8
-      refine wp_paren_at (C := id) rfl hev_ge8 rfl ?_
-      refine wp_det (det_val_if (b := true) rfl) ?_
-      -- `if ((dict == 1) || ((dict == 0) && ...))` -> `dict == 1` is true!
-      refine wp_det det_seq (wp_det det_if ?_)
-      have hev_dict0 := ev_loc_of_getElem? hL (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
-      have hev_dict_eq1 : Cstrategy.EvalSimpleRvalue ge e m
-          (.Ebinop .Oeq (.Evalof (.Evar 24429709 T17) T17) (.Eval (.Vint (Wrd.repr 32 1)) T17) T17)
-          (.Vint (Wrd.repr 32 1)) :=
-        ev_binop hev_dict0 (.esr_val _ _) rfl
-      refine wp_seqor_at (C := id) rfl hev_dict_eq1 (b := true) rfl ?_
-      refine wp_det (det_val_if (b := true) rfl) ?_
-      -- Three `(void)0` asserts
-      refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
-      refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
-      refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
-      -- `LZ4_copy18(op, match);`
-      let prefSlice := (x.prefix64k ++ curOut).drop ((x.prefix64k ++ curOut).length - offset)
-      have hpref_len : prefSlice.length = offset := by
-        simp only [prefSlice, List.length_drop, hhist_len]; omega
-      have hpref_in : BytesIn m x.bDst matchCur prefSlice := by
-        have hw := bytesIn_window hHist' (65535 + curOut.length - offset) offset (by
-          rw [hhist_len]; omega)
-        have htake : ((x.prefix64k ++ curOut).drop (65535 + curOut.length - offset)).take offset =
-            prefSlice := by
-          simp only [prefSlice, hhist_len]
-          exact List.take_of_length_le (by simp [hhist_len]; omega)
-        rw [htake] at hw
-        have hoff_m : ((x.dstOff - 65535 : Nat) : Int) + ((65535 + curOut.length - offset : Nat) : Int) =
-            (matchCur : Int) := by omega
-        rwa [hoff_m] at hw
-      refine wp_det det_seq (wp_det det_do ?_)
-      csp_call (LZ4_copy18_overlap_ok S hS hC)
-      refine ⟨⟨x.bDst, opCur, matchCur, prefSlice⟩, ?_, ?_⟩
+      have hmu_le : memcpyUsingOffsetLen offset opCur (opCur + ml) ≤ baseWrittenLen opCur (opCur + ml) :=
+        memcpyUsingOffsetLen_le_base offset opCur (opCur + ml)
+      have hmu_cov : opCur + ml ≤ opCur + memcpyUsingOffsetLen offset opCur (opCur + ml) :=
+        memcpyUsingOffsetLen_covers offset opCur (opCur + ml)
+      csp_call (LZ4_memcpy_using_offset_ok S hS hC)
+      refine ⟨⟨x.bDst, opCur, matchCur, opCur + ml, offset, prefSlice⟩, ?_, ?_⟩
       · spec_open
-        exact ⟨rfl, by omega, by omega, hpref_in,
-          rangePerm_sub hW (by omega) (by omega), by omega⟩
-      · intro t1 v1 m1 hpost1 _
-        apply wp_mem_wf; intro hwf1
-        dsimp only [copy18OverlapSpec] at hpost1
-        rcases hpost1 with ⟨rfl, -, hcop18, hmod1⟩
-        have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hmod1
-        have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hmod1.unch.nextblock
-        have hL1 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m1 _ :=
-          (loc_modifies hL hmod1.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
-            fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
-        have hConsts1 : Lz4Consts m1 := consts_of_modif_dst hwf hConsts hmod1 hbInc hbDec hbRvl
-        have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes :=
-          hmod1.bytesIn hwf hSrc fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
-            rcases hdisj hsrcPos houtPos with hne | hle | hge
-            · exact hne hb
-            · omega
-            · omega
-        have hHistPrev1 : BytesIn m1 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ curOut) :=
-          hmod1.bytesIn hwf hHist' fun i h1 h2 ⟨_, hlo, _⟩ => by
-            simp only [List.length_append, hpre_len] at h2; omega
-        have hmatch1 : BytesIn m1 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
-          have hcop_am : BytesIn m1 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset 18) := by
-            have hcm : copyMatchOut prefSlice 18 = applyMatch (x.prefix64k ++ curOut) offset 18 := by
-              unfold applyMatch; simp [show offset ≠ 0 by omega, prefSlice]
-            rw [← hcm]; exact hcop18
+        exact ⟨rfl, hConsts1, hbInc, hbDec, hbRvl, by omega, by omega, hpref_len, hpref_in,
+          rangePerm_sub hW1 (by omega) (by omega),
+          weakValid_of_rangePerm_le hW1 (by omega) (by omega) (by omega),
+          by omega, by omega⟩
+      · intro t2 v2 m2 hpost2 _
+        apply wp_mem_wf; intro hwf2
+        dsimp only [memcpyUsingOffsetSpec] at hpost2
+        rcases hpost2 with ⟨rfl, -, hcop2, hmod2⟩
+        refine wp_det det_val_do ?_
+        have hcop_am : BytesIn m2 x.bDst opCur
+            (applyMatch (x.prefix64k ++ curOut) offset (memcpyUsingOffsetLen offset opCur (opCur + ml))) := by
+          have hcm : copyMatchOut prefSlice (memcpyUsingOffsetLen offset opCur (opCur + ml)) =
+              applyMatch (x.prefix64k ++ curOut) offset (memcpyUsingOffsetLen offset opCur (opCur + ml)) := by
+            unfold applyMatch; simp [hoff0, prefSlice]
+          rw [← hcm]; exact hcop2
+        have hmatch2 : BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
           have htk := bytesIn_window hcop_am 0 ml (by
             rw [applyMatch_length (by rw [hhist_len]; omega)]; omega)
-          rw [List.drop_zero, applyMatch_take (by rw [hhist_len]; omega) hml_le18] at htk
+          rw [List.drop_zero, applyMatch_take (by rw [hhist_len]; omega) (by omega)] at htk
           have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
           rwa [h0] at htk
-        have hHist1 : BytesIn m1 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
-          bytesIn_prefix_extend h64 hpre_len hHistPrev1 hmatch1
-        have hW1 : Mem.rangePerm m1 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-          hmod1.rangePerm hwf hW fun _ _ _ => trivial
-        refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- `op += ml;`
-        refine wp_det det_seq (wp_det det_do ?_)
-        have hev_ml1 := ev_loc_of_getElem? hL1 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-        have hadd_op1 : semBinaryOperation ge.genvCenv .Oadd
-            (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 ml)) T8 m1 =
-            some (.Vptr x.bDst (Ptrofs.repr (opCur + ml))) := by
-          have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := ml) (by omega) m1
-          have heq : (opCur : Int) + (ml : Int) = ((opCur + ml : Nat) : Int) := by omega
-          rwa [heq] at h
-        refine wp_assignop_loc_at' (C := id) rfl hL1 (x := 5720) (by decide) rfl rfl rfl rfl rfl
-          hev_ml1 hadd_op1 rfl fun m2 hL2 hst2 => ?_
-        have hlink2 := local_store_link hst2
-        have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
-        have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-        have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
-        have hConsts2 : Lz4Consts m2 :=
-          consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
-        have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
-        have hHist2 : BytesIn m2 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
-          hlink2.bytesIn hwf1 hHist1 fun _ _ _ => hbDst_lt
-        have hW2 : Mem.rangePerm m2 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-          hlink2.rangePerm hwf1 hW1 fun _ _ _ => trivial
-        refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- `continue;` propagates out of the 2 `Kseq` frames into `hC_k.cont`!
-        refine wp_det det_continue_seq (wp_det det_continue_seq ?_)
-        have hL_fast : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m2
-            (frame64k x
-              (some (x.srcOff + ipAfter)) (some iendCur)
-              (some (x.dstOff + newOut.length)) (some oendCur)
-              none none none none none none none (some fastOend)) := by
-          refine loc_weaken_vals hL2 rfl fun i v hv => ?_
-          match i with
-          | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 26 => exact hv
-          | 13 =>
-            have hv' : v = .Vptr x.bDst (Ptrofs.repr (opCur + ml)) := by
-              have := Option.some.inj (Option.some.inj hv); rw [← hnewOp_eq] at this; exact this.symm
-            subst hv'; rfl
-          | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 27 | 28 | 29 | 30 | 31 | 32 | 33 |
-            34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-          | _ + 44 => cases hv
-        exact hC_k.cont E0 m2 ⟨rfl, hsrcPos, houtPos, hsrc18, hout64, ipAfter, newOut,
-          ⟨by omega, by omega, hsteps_new, hHist2, hSrc2, hW2, hConsts2, hK2, hwf2, hnext2⟩,
-          hip_lt, by omega, hL_fast⟩ n hn
-    · -- `offset < 8`: skip `if` -> `hafter_c18`
-      rw [show decide (8 ≤ offset) = false by simp [hoff8]] at hev_ge8
-      refine wp_paren_at (C := id) rfl hev_ge8 rfl ?_
-      refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq hafter_c18)
+        exact hafter_copy m2 (memcpyUsingOffsetLen offset opCur (opCur + ml))
+          (by omega) (by omega) hmod2 hmatch2 hwf2
+  · -- `offset ≥ 16`: `else if (offset >= 64) LZ4_wildCopy64(...) else LZ4_wildCopy32(...)`
+    rw [show decide (offset < 16) = false by simp [hoff16]]
+    refine wp_det (det_val_if (b := false) rfl) (wp_det det_if ?_)
+    have hev_ge64 : Cstrategy.EvalSimpleRvalue ge e m1
+        (.Ebinop .Oge (.Evalof (.Evar 100100273112 T8) T8) (.Eval (.Vint (Wrd.repr 32 64)) T17) T17)
+        (Val.ofBool (decide (64 ≤ offset))) :=
+      ev_binop hev_off1 (.esr_val _ _) (sem_u64_ge_i32 ge.genvCenv (by omega) (by decide) m1)
+    refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ge64) ?_
+    let prefSlice := (x.prefix64k ++ curOut).drop ((x.prefix64k ++ curOut).length - offset)
+    have hpref_len : prefSlice.length = offset := by
+      simp only [prefSlice, List.length_drop, hhist_len]; omega
+    have hpref_in : BytesIn m1 x.bDst matchCur prefSlice := by
+      have hw := bytesIn_window hHist1 (65535 + curOut.length - offset) offset (by
+        rw [hhist_len]; omega)
+      have htake : ((x.prefix64k ++ curOut).drop (65535 + curOut.length - offset)).take offset =
+          prefSlice := by
+        simp only [prefSlice, hhist_len]
+        exact List.take_of_length_le (by simp [hhist_len]; omega)
+      rw [htake] at hw
+      have hoff_m : ((x.dstOff - 65535 : Nat) : Int) + ((65535 + curOut.length - offset : Nat) : Int) =
+          (matchCur : Int) := by omega
+      rwa [hoff_m] at hw
+    by_cases hoff64 : 64 ≤ offset
+    · -- `offset ≥ 64`: `LZ4_wildCopy64_overlap_ok`!
+      rw [show decide (64 ≤ offset) = true by simp [hoff64]]
+      refine wp_det (det_val_if (b := true) rfl) (wp_det det_do ?_)
+      obtain ⟨hwc_ge, hwc_le⟩ := wildCopyLen_bounds 64 (by decide) opCur ml
+      csp_call (LZ4_wildCopy64_overlap_ok S hS hC)
+      refine ⟨⟨x.bDst, opCur, matchCur, opCur + ml, prefSlice⟩, ?_, ?_⟩
+      · spec_open
+        exact ⟨rfl, by omega, by omega, hpref_in,
+          rangePerm_sub hW1 (by omega) (by omega),
+          weakValid_of_rangePerm_le hW1 (by omega) (by omega) (by omega),
+          by omega, by omega⟩
+      · intro t2 v2 m2 hpost2 _
+        apply wp_mem_wf; intro hwf2
+        dsimp only [wildCopyOverlapSpec] at hpost2
+        rcases hpost2 with ⟨rfl, -, hcop2, hmod2⟩
+        refine wp_det det_val_do ?_
+        have hcop_am : BytesIn m2 x.bDst opCur
+            (applyMatch (x.prefix64k ++ curOut) offset (wildCopyLen 64 opCur (opCur + ml))) := by
+          have hcm : copyMatchOut prefSlice (wildCopyLen 64 opCur (opCur + ml)) =
+              applyMatch (x.prefix64k ++ curOut) offset (wildCopyLen 64 opCur (opCur + ml)) := by
+            unfold applyMatch; simp [show offset ≠ 0 by omega, prefSlice]
+          rw [← hcm]; exact hcop2
+        have hmatch2 : BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
+          have htk := bytesIn_window hcop_am 0 ml (by
+            rw [applyMatch_length (by rw [hhist_len]; omega)]; omega)
+          rw [List.drop_zero, applyMatch_take (by rw [hhist_len]; omega) hwc_ge] at htk
+          have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
+          rwa [h0] at htk
+        exact hafter_copy m2 (wildCopyLen 64 opCur (opCur + ml)) hwc_ge (by omega) hmod2 hmatch2 hwf2
+    · -- `16 ≤ offset < 64`: `LZ4_wildCopy32_overlap_ok`!
+      rw [show decide (64 ≤ offset) = false by simp [hoff64]]
+      refine wp_det (det_val_if (b := false) rfl) (wp_det det_do ?_)
+      obtain ⟨hwc_ge, hwc_le⟩ := wildCopyLen_bounds 32 (by decide) opCur ml
+      csp_call (LZ4_wildCopy32_overlap_ok S hS hC)
+      refine ⟨⟨x.bDst, opCur, matchCur, opCur + ml, prefSlice⟩, ?_, ?_⟩
+      · spec_open
+        exact ⟨rfl, by omega, by omega, hpref_in,
+          rangePerm_sub hW1 (by omega) (by omega),
+          weakValid_of_rangePerm_le hW1 (by omega) (by omega) (by omega),
+          by omega, by omega⟩
+      · intro t2 v2 m2 hpost2 _
+        apply wp_mem_wf; intro hwf2
+        dsimp only [wildCopyOverlapSpec] at hpost2
+        rcases hpost2 with ⟨rfl, -, hcop2, hmod2⟩
+        refine wp_det det_val_do ?_
+        have hcop_am : BytesIn m2 x.bDst opCur
+            (applyMatch (x.prefix64k ++ curOut) offset (wildCopyLen 32 opCur (opCur + ml))) := by
+          have hcm : copyMatchOut prefSlice (wildCopyLen 32 opCur (opCur + ml)) =
+              applyMatch (x.prefix64k ++ curOut) offset (wildCopyLen 32 opCur (opCur + ml)) := by
+            unfold applyMatch; simp [show offset ≠ 0 by omega, prefSlice]
+          rw [← hcm]; exact hcop2
+        have hmatch2 : BytesIn m2 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset ml) := by
+          have htk := bytesIn_window hcop_am 0 ml (by
+            rw [applyMatch_length (by rw [hhist_len]; omega)]; omega)
+          rw [List.drop_zero, applyMatch_take (by rw [hhist_len]; omega) hwc_ge] at htk
+          have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
+          rwa [h0] at htk
+        exact hafter_copy m2 (wildCopyLen 32 opCur (opCur + ml)) hwc_ge (by omega) hmod2 hmatch2 hwf2
 
-/-! ## Steps 11..21 of `sFastLoopBody`: match length decoding + `safe_match_copy` handoff -/
+/-! ## Steps 8..17 of `sFastLoopBody`: match length decoding, `LZ4_copy18` / `2×memcpy32` shortcuts, and `safe_match_copy` handoff -/
 
-set_option maxHeartbeats 800000 in
-/-- Steps 11..21 of `sFastLoopBody` (`(void)0`, `ml = token & 15`, `if (ml == 15) ... else ...`,
-    and delegation to `fastMatchCopy_triple` or `goto safe_match_copy` / `_output_error`). -/
+set_option maxHeartbeats 1200000 in
+/-- Steps 8..17 of `sFastLoopBody` (`(void)0`, `ml = token & 15`, `if (likely(ml != 15)) ... else ...`,
+    and delegation to `fastMatchCopy_triple`, `continue`, `goto safe_match_copy`, or `goto _output_error`). -/
 theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc S)
     (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem)
     (hValid : Decompress64kValid m₀ x) (hsrcPos : 0 < x.srcSize) (houtPos : 0 < x.outputSize)
-    (hsrc18 : 18 ≤ x.srcBytes.length) (hout64 : 64 ≤ outCap x)
+    (hsrc23 : 23 ≤ x.srcBytes.length) (hout64 : 64 ≤ outCap x)
     {ipBefore ipAfterLL : Nat} {mid : List UInt8} {tok b0 b1 : UInt8} {ll : Nat}
     (hip_lt : ipBefore < x.srcBytes.length)
     (htok_eq : x.srcBytes[ipBefore]? = some tok)
     (hdecLL : DecodeLen x.srcBytes (tok.toNat / 16) (ipBefore + 1) ll ipAfterLL)
-    (hipOff_lt : ipAfterLL + ll + 2 < x.srcBytes.length)
+    (hipOff_margin : ipAfterLL + ll + 2 + 7 ≤ x.srcBytes.length)
     (hb0_eq : x.srcBytes[ipAfterLL + ll]? = some b0)
     (hb1_eq : x.srcBytes[ipAfterLL + ll + 1]? = some b1)
     (hcur_margin : (mid ++ (x.srcBytes.drop ipAfterLL).take ll).length + 50 ≤ outCap x)
@@ -580,7 +574,7 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
       fn_LZ4_decompress_generic e (labelInv x e m₀) N)
     (hC_k : Conts (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v)
       fn_LZ4_decompress_generic e k N
-      (FastLoopInv x e m₀) (SafeEntryInv x e m₀) (FastLoopInv x e m₀))
+      (FastLoopEndInv x e m₀) (SafeEntryInv x e m₀) (FastLoopEndInv x e m₀))
     {m : Mem}
     (hHist : BytesIn m x.bDst ((x.dstOff - 65535 : Nat) : Int)
       (x.prefix64k ++ mid ++ (x.srcBytes.drop ipAfterLL).take ll))
@@ -589,7 +583,7 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
     (hConsts : Lz4Consts m)
     (hK : PermsGe (fun _ _ => True) m₀ m)
     (hwf : Mem.Wf m)
-    (hnext : m₀.nextblock + 44 ≤ m.nextblock)
+    (hnext : m₀.nextblock + 46 ≤ m.nextblock)
     (hL : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m
       ((frame64k x
         (some (x.srcOff + (ipAfterLL + ll + 2))) (some (x.srcOff + x.srcBytes.length))
@@ -597,13 +591,14 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
         none none none none
         (some (x.dstOff + (mid ++ (x.srcBytes.drop ipAfterLL).take ll).length - readLE16Nat b0 b1))
         (some (readLE16Nat b0 b1)) none
-        (some (x.dstOff + outCap x - 64))).set
-        28 (some (.Vint (Wrd.repr 32 tok.toNat))))) :
+        (some (x.dstOff + outCap x - 64))
+        (some (x.srcOff + x.srcBytes.length - 23))).set
+        29 (some (.Vint (Wrd.repr 32 tok.toNat))))) :
     WpA (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) N E0
-      (.State fn_LZ4_decompress_generic (dropSeq 11 sFastLoopBody) k e m) := by
+      (.State fn_LZ4_decompress_generic (dropSeq 8 sFastLoopBody) k e m) := by
   have hValid0 := hValid
-  obtain ⟨hConsts0, _, _, _, _, _, _, _, h64, hpre_len, hpre0,
-    hsrc_valid, hout_valid, _, _, _, _, _⟩ := hValid
+  obtain ⟨hConsts0, hbInc, hbDec, hbRvl, _, _, _, _, h64, hpre_len, hpre0,
+    hsrc_valid, hout_valid, _, _, hdisj, _, _⟩ := hValid
   have hbDst_lt : x.bDst < m₀.nextblock := (block_of_bytesIn hL.wf₀ hpre0 (by omega)).2
   have hbSrc_lt : x.bSrc < m₀.nextblock := by
     obtain ⟨_, hbytes, _⟩ := hsrc_valid hsrcPos
@@ -623,6 +618,7 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
   let opCur := x.dstOff + curOut.length
   let iendCur := x.srcOff + x.srcBytes.length
   let oendCur := x.dstOff + outCap x
+  let fastIend := iendCur - 23
   let fastOend := oendCur - 64
   let matchCur := opCur - offset
   have hcur50 : curOut.length + 50 ≤ outCap x := hcur_margin
@@ -631,10 +627,11 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
   have hoend_lt : oendCur < 2 ^ 64 := hdstBound
   have hfo_add : fastOend + 64 = oendCur := by dsimp [fastOend, oendCur]; omega
   have hcur_op : opCur = x.dstOff + (mid ++ lits).length := rfl
+  have hhist_len : (x.prefix64k ++ curOut).length = 65535 + curOut.length := by simp [hpre_len]
   intro n hn
-  -- Step 11: `(void)0` (`assert(match <= op)`)
+  -- Step 8: `(void)0` (`assert(match <= op)`)
   refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
-  -- Step 12: `ml = token & 15;` (slot 23)
+  -- Step 9: `ml = token & 15;` (slot 23)
   refine wp_det det_seq (wp_det det_do ?_)
   have hev_tok0 := ev_loc_of_getElem? hL (x := 1463371293) (ty := T0) (by decide) rfl rfl rfl rfl rfl rfl
   have hev_mask15 : Cstrategy.EvalSimpleRvalue ge e m
@@ -653,7 +650,7 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
   have hlink1 := local_store_link hst1
   have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf hst1
   have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hlink1
-  have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
+  have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
   have hConsts1 : Lz4Consts m1 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts (Nat.le_trans (Nat.le_add_right _ _) hnext) hst1
   have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes := hlink1.bytesIn hwf hSrc fun _ _ _ => hbSrc_lt
@@ -662,21 +659,20 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
   have hW1 : Mem.rangePerm m1 x.bDst x.dstOff oendCur .Cur .Writable = true :=
     hlink1.rangePerm hwf hW fun _ _ _ => trivial
   have hL1 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m1
-      ((frame64k x
+      (frame64k x
         (some (x.srcOff + ipAfterOff)) (some iendCur)
         (some opCur) (some oendCur)
         none none none none
-        (some matchCur) (some offset) (some ml0) (some fastOend)).set
-        28 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
+        (some matchCur) (some offset) (some ml0) (some fastOend) (some fastIend)) := by
     refine loc_weaken_vals hL1_raw rfl fun i v hv => ?_
     match i with
     | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-      21 | 22 | 23 | 26 | 28 => exact hv
-    | 17 | 18 | 19 | 20 | 24 | 25 | 27 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
-      39 | 40 | 41 | 42 | 43 => cases hv
-    | _ + 44 => cases hv
+      21 | 22 | 23 | 26 | 27 => exact hv
+    | 17 | 18 | 19 | 20 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
+      39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+    | _ + 46 => cases hv
   refine wp_det det_val_do (wp_det det_skip_seq ?_)
-  -- Step 13: `if (ml == 15) { ... } else { ... }`
+  -- Step 10: `if (likely(ml != ML_MASK)) { ... } else { ... }`
   refine wp_det det_seq (wp_det det_if ?_)
   have hev_ml1 := ev_loc_of_getElem? hL1 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
   have hev_mask15_1 : Cstrategy.EvalSimpleRvalue ge e m1
@@ -684,363 +680,24 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
         (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
       (.Vint (Wrd.repr 32 15)) :=
     ev_binop (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) (.esr_val _ _) rfl
-  have hev_ml_eq15 : Cstrategy.EvalSimpleRvalue ge e m1
-      (.Ebinop .Oeq (.Evalof (.Evar 5462 T8) T8)
+  have hev_ml_ne15 : Cstrategy.EvalSimpleRvalue ge e m1
+      (.Ebinop .One (.Ebinop .One (.Evalof (.Evar 5462 T8) T8)
         (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
           (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0) T17)
-      (Val.ofBool (decide (ml0 = 15))) :=
-    ev_binop hev_ml1 hev_mask15_1 (sem_u64_eq_u32 ge.genvCenv (a := ml0) (u := 15) (by omega) (by decide) m1)
-  refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ml_eq15) ?_
-  cases hml_case : decide (ml0 = 15) with
+        (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
+      (Val.ofBool (decide (ml0 ≠ 15))) :=
+    ev_binop (ev_binop hev_ml1 hev_mask15_1
+        (sem_u64_ne_u32 ge.genvCenv (a := ml0) (u := 15) (by omega) (by decide) m1))
+      (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m1)
+  refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ml_ne15) ?_
+  cases hml_case : decide (ml0 ≠ 15) with
   | true =>
-    have hml15 : ml0 = 15 := of_decide_eq_true hml_case
+    -- Short match (`ml != ML_MASK`, so `4 ≤ ml ≤ 18`)
+    have hml_lt15 : ml0 < 15 := by have : ml0 ≠ 15 := of_decide_eq_true hml_case; omega
     refine wp_det (det_val_if (b := true) rfl) ?_
-    -- `size_t const addl = read_variable_length(&ip, iend - (1 + 5));` (slot 33, `4534383727434`)
-    refine wp_det det_seq (wp_det det_do ?_)
-    obtain ⟨hip_ld, hip_va⟩ := ip_cell_of_loc hL1 rfl
-    let ilim := iendCur - 6
-    let rvlSlice := (x.srcBytes.drop ipAfterOff).take (ilim - (x.srcOff + ipAfterOff))
-    have hrvl_len : rvlSlice.length = ilim - (x.srcOff + ipAfterOff) := by
-      simp only [rvlSlice, List.length_take, List.length_drop]; omega
-    have hrvl_in : BytesIn m1 x.bSrc ((x.srcOff + ipAfterOff : Nat) : Int) rvlSlice := by
-      have hw := bytesIn_window hSrc1 ipAfterOff (ilim - (x.srcOff + ipAfterOff)) (by omega)
-      have hoff : (x.srcOff : Int) + (ipAfterOff : Int) = ((x.srcOff + ipAfterOff : Nat) : Int) := by omega
-      rwa [hoff] at hw
-    have hw_ip : Mem.weakValidPointer m1 x.bSrc (x.srcOff + ipAfterOff) = true :=
-      weakValid_of_bytesIn hSrc1 (by omega) (by omega) (by omega)
-    have hw_ilim : Mem.weakValidPointer m1 x.bSrc ilim = true :=
-      weakValid_of_bytesIn hSrc1 (by omega) (by omega) (by omega)
-    have hrvl_blk_ne : m₀.nextblock + 11 ≠ rvl_error_blk := by
-      obtain ⟨_, _, hRvl_lt⟩ := hConsts0.blocks hL.wf₀; bomega
-    have hrvl_src_ne : m₀.nextblock + 11 ≠ x.bSrc := by bomega
-    have hrvl_bound : 255 * rvlSlice.length < rvlErrorVal := by
-      rw [hrvl_len]; have hsz := (hsrc_valid hsrcPos).1; unfold rvlErrorVal; omega
-    -- Evaluate `iend - (1 + 5)` cleanly for `csp_call`!
-    have hev_iend1 := ev_loc_of_getElem? hL1 (x := 20280210) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-    have hev_6 : Cstrategy.EvalSimpleRvalue ge e m1
-        (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 1)) T17) (.Eval (.Vint (Wrd.repr 32 5)) T17) T17)
-        (.Vint (Wrd.repr 32 6)) :=
-      ev_binop (.esr_val _ _) (.esr_val _ _) rfl
-    have hev_ilim : Cstrategy.EvalSimpleRvalue ge e m1
-        (.Ebinop .Osub (.Evalof (.Evar 20280210 T3) T3)
-          (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 1)) T17) (.Eval (.Vint (Wrd.repr 32 5)) T17) T17) T3)
-        (.Vptr x.bSrc (Ptrofs.repr ilim)) := by
-      refine ev_binop hev_iend1 hev_6 ?_
-      have h := semSub_T3_int ge.genvCenv (b := x.bSrc) (s := iendCur) (d := 6) ⟨by omega, by omega⟩ m1
-      have heq : (iendCur : Int) - 6 = (ilim : Int) := by dsimp [ilim]; omega
-      rwa [heq] at h
-    csp_call (read_variable_length_ok S hS)
-    refine ⟨⟨m₀.nextblock + 11, 0, x.bSrc, x.srcOff + ipAfterOff, ilim, rvlSlice⟩, ?_, ?_⟩
-    · spec_open
-      exact ⟨rfl, hip_ld, hip_va, hrvl_src_ne, hrvl_blk_ne, hConsts1.rvlErr, hrvl_in, hrvl_len,
-        hw_ip, hw_ilim, by omega, by omega, by omega, hrvl_bound⟩
-    · intro t2 v2 m2 hpost2 _
-      apply wp_mem_wf; intro hwf2
-      dsimp only [readVarLenSpecC] at hpost2
-      rcases hpost2 with ⟨rfl, hmod2, hres2⟩
-      have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hmod2
-      have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hmod2.unch.nextblock
-      have hConsts2 : Lz4Consts m2 := by
-        obtain ⟨hInc_lt, hDec_lt, hRvl_lt⟩ := hConsts0.blocks hL.wf₀
-        refine ⟨fun i hi => ?_, fun i hi => ?_, ?_⟩
-        · exact load_unchanged hmod2.unch (by simp [Mem.validBlock]; bomega)
-            (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) (hConsts1.inc32 i hi)
-        · exact load_unchanged hmod2.unch (by simp [Mem.validBlock]; bomega)
-            (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) (hConsts1.dec64 i hi)
-        · exact load_unchanged hmod2.unch (by simp [Mem.validBlock]; bomega)
-            (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) hConsts1.rvlErr
-      have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes :=
-        hmod2.bytesIn hwf1 hSrc1 fun _ _ _ ⟨hEq, _, _⟩ => by bomega
-      have hHist2 : BytesIn m2 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
-        hmod2.bytesIn hwf1 hHist1 fun _ _ _ ⟨hEq, _, _⟩ => by bomega
-      have hW2 : Mem.rangePerm m2 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-        hmod2.rangePerm hwf1 hW1 fun _ _ _ => trivial
-      cases hrvl_spec : readVarLenSpec rvlSlice with
-      | none =>
-        rw [hrvl_spec] at hres2
-        rcases hres2 with ⟨rfl, hip_ld2⟩
-        have hip_ld2' : Mem.load .Mptr m2 (m₀.nextblock + 11) 0 =
-            some (.Vptr x.bSrc (Ptrofs.repr ((max (x.srcOff + ipAfterOff) ilim : Nat) : Int))) := by
-          have h0 : ((0 : Nat) : Int) = 0 := rfl
-          rw [h0] at hip_ld2
-          have hm : max ((x.srcOff : Int) + (ipAfterOff : Int)) (ilim : Int) =
-              ((max (x.srcOff + ipAfterOff) ilim : Nat) : Int) := by omega
-          rw [← hm]; exact hip_ld2
-        have hL2 := loc_of_rvl_ip hL1 hmod2 hip_ld2'
-        refine wp_set_loc_at' (C := id) rfl hL2 (x := 4534383727434) (by decide) rfl rfl rfl rfl
-          (.esr_val _ _) rfl rfl fun m3 hL3 hst3 => ?_
-        have hlink3 := local_store_link hst3
-        have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
-        have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-        have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
-        have hConsts3 : Lz4Consts m3 :=
-          consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
-        refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        refine wp_det det_seq (wp_det det_if ?_)
-        have hev_a1 := ev_loc_of_getElem? hL3 (x := 4534383727434) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-        have hev_rvl_g : Cstrategy.EvalSimpleRvalue ge e m3
-            (.Evalof (.Evar 25721660665059291 T8) T8) (.Vlong (Wrd.repr 64 rvlErrorVal)) :=
-          ev_load (ty := T8) (.esl_var_global 25721660665059291 T8 rvl_error_blk
-            (Loc.get_none hL3 (by decide)) symb_rvl_error) rfl rfl rfl (by
-              show Mem.load .Mint64 m3 rvl_error_blk Ptrofs.zero.unsigned = _
-              rw [show Ptrofs.zero.unsigned = 0 from rfl]; exact hConsts3.rvlErr)
-        have hev_eq_err : Cstrategy.EvalSimpleRvalue ge e m3
-            (.Ebinop .Oeq (.Evalof (.Evar 4534383727434 T8) T8)
-              (.Evalof (.Evar 25721660665059291 T8) T8) T17) (Val.ofBool true) := by
-          have h := sem_u64_eq ge.genvCenv (a := rvlErrorVal) (b := rvlErrorVal)
-            (by unfold rvlErrorVal; omega) (by unfold rvlErrorVal; omega) m3
-          simpa using ev_binop hev_a1 hev_rvl_g h
-        refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_eq_err) ?_
-        refine wp_det (det_val_if (b := true) rfl) ?_
-        exact wp_goto_lbl (lbl := lblOutputError) (by simpa [callCont] using hk) hn hLbl
-          findLabel_outputError
-          (by
-            simp only [labelInv, show lblOutputError ≠ lblSafeDecode by decide,
-              show lblOutputError ≠ lblSafeMatchCopy by decide,
-              show lblOutputError ≠ lblSafeMatchCopyBody by decide, ite_false, ite_true]
-            exact ⟨rfl, _, hL3, rfl, hK3, hwf3, hnext3⟩)
-      | some p =>
-        rcases p with ⟨addl, consumed⟩
-        rw [hrvl_spec] at hres2
-        rcases hres2 with ⟨rfl, hip_ld2⟩
-        obtain ⟨hc1, hcle, haddl_lt⟩ := readVarLenSpec_bounds hrvl_spec
-        have hipML_lt : ipAfterOff + consumed < x.srcBytes.length := by rw [hrvl_len] at hcle; omega
-        have haddl_bound : addl < rvlErrorVal := by rw [hrvl_len] at hcle; omega
-        have hip_ld2' : Mem.load .Mptr m2 (m₀.nextblock + 11) 0 =
-            some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterOff + consumed)))) := by
-          have h0 : ((0 : Nat) : Int) = 0 := rfl
-          rw [h0] at hip_ld2
-          simpa [Int.add_assoc] using hip_ld2
-        have hL2 := loc_of_rvl_ip hL1 hmod2 hip_ld2'
-        refine wp_set_loc_at' (C := id) rfl hL2 (x := 4534383727434) (by decide) rfl rfl rfl rfl
-          (.esr_val _ _) rfl rfl fun m3 hL3 hst3 => ?_
-        have hlink3 := local_store_link hst3
-        have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
-        have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-        have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
-        have hConsts3 : Lz4Consts m3 :=
-          consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
-        have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
-        have hHist3 : BytesIn m3 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
-          hlink3.bytesIn hwf2 hHist2 fun _ _ _ => hbDst_lt
-        have hW3 : Mem.rangePerm m3 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-          hlink3.rangePerm hwf2 hW2 fun _ _ _ => trivial
-        refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- `if (addl__1 == rvl_error)` -> false
-        refine wp_det det_seq (wp_det det_if ?_)
-        have hev_a1 := ev_loc_of_getElem? hL3 (x := 4534383727434) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-        have hev_rvl_g : Cstrategy.EvalSimpleRvalue ge e m3
-            (.Evalof (.Evar 25721660665059291 T8) T8) (.Vlong (Wrd.repr 64 rvlErrorVal)) :=
-          ev_load (ty := T8) (.esl_var_global 25721660665059291 T8 rvl_error_blk
-            (Loc.get_none hL3 (by decide)) symb_rvl_error) rfl rfl rfl (by
-              show Mem.load .Mint64 m3 rvl_error_blk Ptrofs.zero.unsigned = _
-              rw [show Ptrofs.zero.unsigned = 0 from rfl]; exact hConsts3.rvlErr)
-        have hev_ne_err : Cstrategy.EvalSimpleRvalue ge e m3
-            (.Ebinop .Oeq (.Evalof (.Evar 4534383727434 T8) T8)
-              (.Evalof (.Evar 25721660665059291 T8) T8) T17) (Val.ofBool false) := by
-          have h := sem_u64_eq ge.genvCenv (a := addl) (b := rvlErrorVal)
-            (by unfold rvlErrorVal at haddl_bound; omega) (by unfold rvlErrorVal; omega) m3
-          have hne : decide (addl = rvlErrorVal) = false := by simp; omega
-          rw [hne] at h
-          exact ev_binop hev_a1 hev_rvl_g h
-        refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ne_err) ?_
-        refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-        -- `ml += addl__1;` (slot 23)
-        refine wp_det det_seq (wp_det det_do ?_)
-        have hev_a1_2 := ev_loc_of_getElem? hL3 (x := 4534383727434) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-        refine wp_assignop_loc_at' (C := id) rfl hL3 (x := 5462) (by decide) rfl rfl rfl rfl rfl
-          hev_a1_2 (sem_u64_add ge.genvCenv m3) rfl fun m4 hL4 hst4 => ?_
-        have hlink4 := local_store_link hst4
-        have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
-        have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
-        have hnext4 : m₀.nextblock + 44 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
-        have hConsts4 : Lz4Consts m4 :=
-          consts_of_local_store hL.wf₀ hConsts0 hConsts3 (Nat.le_trans (Nat.le_add_right _ _) hnext3) hst4
-        have hSrc4 : BytesIn m4 x.bSrc x.srcOff x.srcBytes := hlink4.bytesIn hwf3 hSrc3 fun _ _ _ => hbSrc_lt
-        have hHist4 : BytesIn m4 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
-          hlink4.bytesIn hwf3 hHist3 fun _ _ _ => hbDst_lt
-        have hW4 : Mem.rangePerm m4 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-          hlink4.rangePerm hwf3 hW3 fun _ _ _ => trivial
-        refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- `if ((ml > -1 - 16) != 0) goto _output_error;` -> false!
-        have hml_sum_small : ml0 + addl < rvlErrorVal - 16 := by
-          have hsz := (hsrc_valid hsrcPos).1
-          rw [hrvl_len] at hcle
-          unfold rvlErrorVal; omega
-        refine wp_det det_seq (wp_det det_if ?_)
-        have hev_ml4 := ev_loc_of_getElem? hL4 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-        have hev_16_4 : Cstrategy.EvalSimpleRvalue ge e m4
-            (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 4)) T17)
-              (.Ebinop .Osub (.Ebinop .Omul (.Eval (.Vint (Wrd.repr 32 2)) T17)
-                (.Eval (.Vint (Wrd.repr 32 8)) T17) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T17)
-            (.Vint (Wrd.repr 32 16)) :=
-          ev_binop (.esr_val _ _)
-            (ev_binop (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) (.esr_val _ _) rfl) rfl
-        have hev_max16 : Cstrategy.EvalSimpleRvalue ge e m4
-            (.Ebinop .Osub (.Ecast (.Eunop .Oneg (.Eval (.Vint (Wrd.repr 32 1)) T17) T17) T8)
-              (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 4)) T17)
-                (.Ebinop .Osub (.Ebinop .Omul (.Eval (.Vint (Wrd.repr 32 2)) T17)
-                  (.Eval (.Vint (Wrd.repr 32 8)) T17) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T17) T8)
-            (.Vlong (Wrd.repr 64 ((rvlErrorVal - 16 : Nat) : Int))) :=
-          ev_binop (ev_cast (ev_unop (.esr_val _ _) rfl) rfl) hev_16_4
-            (sem_u64_sub_neg1 ge.genvCenv (k := 16) (by decide) m4)
-        have hev_ovf : Cstrategy.EvalSimpleRvalue ge e m4
-            (.Ebinop .One (.Ebinop .Ogt (.Evalof (.Evar 5462 T8) T8)
-              (.Ebinop .Osub (.Ecast (.Eunop .Oneg (.Eval (.Vint (Wrd.repr 32 1)) T17) T17) T8)
-                (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 4)) T17)
-                  (.Ebinop .Osub (.Ebinop .Omul (.Eval (.Vint (Wrd.repr 32 2)) T17)
-                    (.Eval (.Vint (Wrd.repr 32 8)) T17) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T17) T8) T17)
-              (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
-            (.Vint (Wrd.repr 32 0)) := by
-          have hgt := semGt_u64 ge.genvCenv (a := ml0 + addl) (b := rvlErrorVal - 16)
-            (by unfold rvlErrorVal at hml_sum_small; omega)
-            (by unfold rvlErrorVal; omega) m4
-          have hf : decide (rvlErrorVal - 16 < ml0 + addl) = false := by simp; omega
-          rw [hf] at hgt
-          exact ev_binop (ev_binop hev_ml4 hev_max16 hgt) (.esr_val _ _) rfl
-        refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ovf) ?_
-        refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-        -- `ml += 4;` (slot 23)
-        let mlFull := ml0 + addl + 4
-        have hmlFull_bound : mlFull + 12 < 2 ^ 64 := by unfold rvlErrorVal at hml_sum_small; omega
-        refine wp_det det_seq (wp_det det_do ?_)
-        have hml_add4 : semBinaryOperation ge.genvCenv .Oadd
-            (.Vlong (Wrd.repr 64 (ml0 + addl))) T8 (.Vint (Wrd.repr 32 4)) T17 m4 =
-            some (.Vlong (Wrd.repr 64 mlFull)) :=
-          semAdd_u64_i32 ge.genvCenv (a := ml0 + addl) (k := 4) (by omega) (by omega) m4
-        refine wp_assignop_loc_at' (C := id) rfl hL4 (x := 5462) (by decide) rfl rfl rfl rfl rfl
-          (.esr_val _ _) hml_add4 rfl fun m5 hL5_raw hst5 => ?_
-        have hlink5 := local_store_link hst5
-        have hwf5 : Mem.Wf m5 := Mem.wf_store_of_success hwf4 hst5
-        have hK5 : PermsGe (fun _ _ => True) m₀ m5 := pk_link hK4 hlink5
-        have hnext5 : m₀.nextblock + 44 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
-        have hConsts5 : Lz4Consts m5 :=
-          consts_of_local_store hL.wf₀ hConsts0 hConsts4 (Nat.le_trans (Nat.le_add_right _ _) hnext4) hst5
-        have hSrc5 : BytesIn m5 x.bSrc x.srcOff x.srcBytes := hlink5.bytesIn hwf4 hSrc4 fun _ _ _ => hbSrc_lt
-        have hHist5 : BytesIn m5 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
-          hlink5.bytesIn hwf4 hHist4 fun _ _ _ => hbDst_lt
-        have hW5 : Mem.rangePerm m5 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-          hlink5.rangePerm hwf4 hW4 fun _ _ _ => trivial
-        have hL5 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m5
-            ((frame64k x
-              (some (x.srcOff + (ipAfterOff + consumed))) (some iendCur)
-              (some opCur) (some oendCur)
-              none none none none
-              (some matchCur) (some offset) (some mlFull) (some fastOend)).set
-              28 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
-          refine loc_weaken_vals hL5_raw rfl fun i v hv => ?_
-          match i with
-          | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-            21 | 22 | 23 | 26 | 28 => exact hv
-          | 17 | 18 | 19 | 20 | 24 | 25 | 27 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
-            39 | 40 | 41 | 42 | 43 => cases hv
-          | _ + 44 => cases hv
-        refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- Build `Lz4SeqStep` once (used by both `goto safe_match_copy` and `fastMatchCopy_triple`!)
-        have hdecML : DecodeLen x.srcBytes ml0 ipAfterOff (mlFull - 4) (ipAfterOff + consumed) := by
-          unfold DecodeLen
-          simp only [hml15, show ¬ ((15 : Nat) < 15) by decide, ite_false]
-          exact ⟨addl, consumed, readVarLenSpec_of_take hrvl_spec, by omega, rfl⟩
-        have hStep5 : Lz4SeqStep x.prefix64k x.srcBytes ipBefore mid (ipAfterOff + consumed)
-            (mid ++ lits ++ applyMatch (x.prefix64k ++ mid ++ lits) offset mlFull) :=
-          ⟨tok, ll, ipAfterLL, b0, b1, mlFull, ipAfterOff + consumed,
-            hip_lt, htok_eq, hdecLL, by omega, hb0_eq, hb1_eq, hdecML, by omega, by omega,
-            by simp only [List.length_append, hpre_len]; omega, rfl, rfl⟩
-        -- Shared `goto safe_match_copy` proof
-        have hgoto_smc :
-            Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
-              (.State fn_LZ4_decompress_generic (.Sgoto lblSafeMatchCopy)
-                (.Kseq (dropSeq 14 sFastLoopBody) k) e m5) := by
-          have hL5_smc : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m5
-              (frame64k x
-                (some (x.srcOff + (ipAfterOff + consumed))) (some iendCur)
-                (some opCur) (some oendCur)
-                none none none none
-                (some matchCur) (some offset) (some mlFull) (some fastOend)) := by
-            refine loc_weaken_vals hL5 rfl fun i v hv => ?_
-            match i with
-            | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-              21 | 22 | 23 | 26 => exact hv
-            | 17 | 18 | 19 | 20 | 24 | 25 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 |
-              37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-            | _ + 44 => cases hv
-          exact wp_goto_lbl (lbl := lblSafeMatchCopy) (by simpa [callCont] using hk) hn hLbl
-            findLabel_safeMatchCopy
-            (by
-              simp only [labelInv, show lblSafeMatchCopy ≠ lblSafeDecode by decide, ite_false, ite_true]
-              exact ⟨rfl, hsrcPos, houtPos, hsrc18, hout64,
-                ipBefore, ipAfterOff + consumed, mid, lits, offset, mlFull,
-                hipML_lt, by omega, by omega, hmlFull_bound, hoff_lt,
-                hSteps, hStep5, hHist5, hSrc5, hW5, hConsts5, hK5, hwf5, hnext5, hL5_smc⟩)
-        -- `if ((op >= fastOend) || (ml >= (size_t)(fastOend - op))) goto safe_match_copy;`
-        refine wp_det det_if ?_
-        have hev_op5 := ev_loc_of_getElem? hL5 (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-        have hev_fo5 := ev_loc_of_getElem? hL5 (x := 340246008283791) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-        have hw_op5 : Mem.weakValidPointer m5 x.bDst opCur = true :=
-          weakValid_of_rangePerm_le hW5 (by omega) (by omega) (by omega)
-        have hw_fo5 : Mem.weakValidPointer m5 x.bDst fastOend = true :=
-          weakValid_of_rangePerm_le hW5 (by omega) (by omega) (by omega)
-        have hev_ge_fo : Cstrategy.EvalSimpleRvalue ge e m5
-            (.Ebinop .Oge (.Evalof (.Evar 5720 T3) T3) (.Evalof (.Evar 340246008283791 T3) T3) T17)
-            (Val.ofBool (decide ((fastOend : Int) ≤ (opCur : Int)))) :=
-          ev_binop hev_op5 hev_fo5 (semGe_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_op5 hw_fo5)
-        by_cases hop_ge_fo : fastOend ≤ opCur
-        · rw [show decide ((fastOend : Int) ≤ (opCur : Int)) = true by simp; omega] at hev_ge_fo
-          refine wp_seqor_at (C := id) rfl hev_ge_fo (b := true) rfl ?_
-          refine wp_det (det_val_if (b := true) rfl) hgoto_smc
-        · rw [show decide ((fastOend : Int) ≤ (opCur : Int)) = false by simp; omega] at hev_ge_fo
-          refine wp_seqor_at (C := id) rfl hev_ge_fo (b := false) rfl ?_
-          have hev_ml5 := ev_loc_of_getElem? hL5 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-          let remFO := fastOend - opCur
-          have hremFO_eq : (fastOend : Int) - (opCur : Int) = (remFO : Int) := by omega
-          have hev_remFO : Cstrategy.EvalSimpleRvalue ge e m5
-              (.Ecast (.Ebinop .Osub (.Evalof (.Evar 340246008283791 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8)
-              (.Vlong (Wrd.repr 64 remFO)) := by
-            have hsub := semSub_T3 ge.genvCenv m5 x.bDst fastOend opCur
-            rw [hremFO_eq] at hsub
-            exact ev_cast (ev_binop hev_fo5 hev_op5 hsub) rfl
-          have hev_ml_ge : Cstrategy.EvalSimpleRvalue ge e m5
-              (.Ebinop .Oge (.Evalof (.Evar 5462 T8) T8)
-                (.Ecast (.Ebinop .Osub (.Evalof (.Evar 340246008283791 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8) T17)
-              (Val.ofBool (decide (remFO ≤ mlFull))) := by
-            refine ev_binop hev_ml5 hev_remFO ?_
-            change semBinaryOperation ge.genvCenv .Oge
-              (.Vlong (Wrd.repr 64 mlFull)) T8 (.Vlong (Wrd.repr 64 remFO)) T8 m5 = _
-            unfold semBinaryOperation semCmp
-            rw [show classifyCmp T8 T8 = CmpCase.default from rfl]
-            unfold semBinarith
-            rw [show classifyBinarith T8 T8 = BinarithCase.l .Unsigned from rfl]
-            dsimp only [binarithType]
-            have hc1 : semCast (.Vlong (Wrd.repr 64 mlFull)) T8 (.Tlong .Unsigned noattr) m5 =
-                some (.Vlong (Wrd.repr 64 mlFull)) := rfl
-            have hc2 : semCast (.Vlong (Wrd.repr 64 remFO)) T8 (.Tlong .Unsigned noattr) m5 =
-                some (.Vlong (Wrd.repr 64 remFO)) := rfl
-            rw [hc1, hc2]; dsimp only
-            congr 1
-            show Val.ofBool (Wrd.cmpu .Cge (Wrd.repr 64 mlFull) (Wrd.repr 64 remFO)) =
-              Val.ofBool (decide (remFO ≤ mlFull))
-            congr 1
-            simp only [Wrd.cmpu, Wrd.ltu,
-              LibMem.unsigned_repr64 (by omega : (0 : Int) ≤ mlFull) (by omega : (mlFull : Int) < 2 ^ 64),
-              LibMem.unsigned_repr64 (by omega : (0 : Int) ≤ remFO) (by omega : (remFO : Int) < 2 ^ 64)]
-            by_cases h : remFO ≤ mlFull
-            · simp [h, show ¬ ((mlFull : Int) < (remFO : Int)) by omega]
-            · simp [h, show (mlFull : Int) < (remFO : Int) by omega]
-          by_cases hml_ge : remFO ≤ mlFull
-          · rw [show decide (remFO ≤ mlFull) = true by simp [hml_ge]] at hev_ml_ge
-            refine wp_paren_at (C := id) rfl hev_ml_ge rfl ?_
-            refine wp_det (det_val_if (b := true) rfl) hgoto_smc
-          · rw [show decide (remFO ≤ mlFull) = false by simp [hml_ge]] at hev_ml_ge
-            refine wp_paren_at (C := id) rfl hev_ml_ge rfl ?_
-            refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-            exact fastMatchCopy_triple S hS hC x e m₀ hValid0 hsrcPos houtPos hsrc18 hout64
-              hipML_lt (by omega) (fun h => absurd hml15 h) (by omega) hoff_lt hSteps hStep5 hC_k
-              hHist5 hSrc5 hW5 hConsts5 hK5 hwf5 hnext5 hL5 n hn
-  | false =>
-    have hml_lt15 : ml0 < 15 := by have : ml0 ≠ 15 := of_decide_eq_false hml_case; omega
-    refine wp_det (det_val_if (b := false) rfl) ?_
     -- `ml += 4;` (slot 23)
     let mlFull := ml0 + 4
+    have hml_le18 : mlFull ≤ 18 := by dsimp [mlFull]; omega
     refine wp_det det_seq (wp_det det_do ?_)
     have hml_add4 : semBinaryOperation ge.genvCenv .Oadd
         (.Vlong (Wrd.repr 64 ml0)) T8 (.Vint (Wrd.repr 32 4)) T17 m1 =
@@ -1051,7 +708,7 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
     have hlink2 := local_store_link hst2
     have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
     have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-    have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+    have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
     have hConsts2 : Lz4Consts m2 :=
       consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
     have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -1060,19 +717,18 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
     have hW2 : Mem.rangePerm m2 x.bDst x.dstOff oendCur .Cur .Writable = true :=
       hlink2.rangePerm hwf1 hW1 fun _ _ _ => trivial
     have hL2 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m2
-        ((frame64k x
+        (frame64k x
           (some (x.srcOff + ipAfterOff)) (some iendCur)
           (some opCur) (some oendCur)
           none none none none
-          (some matchCur) (some offset) (some mlFull) (some fastOend)).set
-          28 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
+          (some matchCur) (some offset) (some mlFull) (some fastOend) (some fastIend)) := by
       refine loc_weaken_vals hL2_raw rfl fun i v hv => ?_
       match i with
       | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-        21 | 22 | 23 | 26 | 28 => exact hv
-      | 17 | 18 | 19 | 20 | 24 | 25 | 27 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
-        39 | 40 | 41 | 42 | 43 => cases hv
-      | _ + 44 => cases hv
+        21 | 22 | 23 | 26 | 27 => exact hv
+      | 17 | 18 | 19 | 20 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
+        39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+      | _ + 46 => cases hv
     refine wp_det det_val_do (wp_det det_skip_seq ?_)
     have hdecML : DecodeLen x.srcBytes ml0 ipAfterOff (mlFull - 4) ipAfterOff := by
       unfold DecodeLen; simp [mlFull, hml_lt15]
@@ -1081,73 +737,990 @@ theorem fastAfterOffset_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : 
       ⟨tok, ll, ipAfterLL, b0, b1, mlFull, ipAfterOff,
         hip_lt, htok_eq, hdecLL, by omega, hb0_eq, hb1_eq, hdecML, by omega, by omega,
         by simp only [List.length_append, hpre_len]; omega, rfl, rfl⟩
-    -- `if ((op + ml >= fastOend) != 0) goto safe_match_copy;`
-    refine wp_det det_if ?_
-    have hev_op2 := ev_loc_of_getElem? hL2 (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-    have hev_ml2 := ev_loc_of_getElem? hL2 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-    have hev_fo2 := ev_loc_of_getElem? hL2 (x := 340246008283791) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-    have hadd_opml : semBinaryOperation ge.genvCenv .Oadd
-        (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 mlFull)) T8 m2 =
-        some (.Vptr x.bDst (Ptrofs.repr (opCur + mlFull))) := by
-      have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := mlFull) (by omega) m2
-      have heq : (opCur : Int) + (mlFull : Int) = ((opCur + mlFull : Nat) : Int) := by omega
-      rwa [heq] at h
-    have hw_opml : Mem.weakValidPointer m2 x.bDst (opCur + mlFull) = true :=
-      weakValid_of_rangePerm_le hW2 (by omega) (by omega) (by omega)
-    have hw_fo2 : Mem.weakValidPointer m2 x.bDst fastOend = true :=
-      weakValid_of_rangePerm_le hW2 (by omega) (by omega) (by omega)
-    have hev_ge_fo : Cstrategy.EvalSimpleRvalue ge e m2
-        (.Ebinop .One (.Ebinop .Oge (.Ebinop .Oadd (.Evalof (.Evar 5720 T3) T3)
-          (.Evalof (.Evar 5462 T8) T8) T3) (.Evalof (.Evar 340246008283791 T3) T3) T17)
-          (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
-        (Val.ofBool (decide ((fastOend : Int) ≤ ((opCur + mlFull : Nat) : Int)))) :=
-      ev_binop (ev_binop (ev_binop hev_op2 hev_ml2 hadd_opml) hev_fo2
-          (semGe_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_opml hw_fo2))
+    -- `if (likely(offset >= 8)) { if (dict == 1 || ...) { LZ4_copy18; op += ml; continue; } ... }`
+    refine wp_det det_seq (wp_det det_if ?_)
+    have hev_off2 := ev_loc_of_getElem? hL2 (x := 100100273112) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_ge8 : Cstrategy.EvalSimpleRvalue ge e m2
+        (.Ebinop .One (.Ebinop .Oge (.Evalof (.Evar 100100273112 T8) T8)
+          (.Eval (.Vint (Wrd.repr 32 8)) T17) T17) (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
+        (Val.ofBool (decide (8 ≤ offset))) :=
+      ev_binop (ev_binop hev_off2 (.esr_val _ _) (sem_u64_ge_i32 ge.genvCenv (by omega) (by decide) m2))
         (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m2)
-    refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ge_fo) ?_
-    by_cases hge : fastOend ≤ opCur + mlFull
-    · rw [show decide ((fastOend : Int) ≤ ((opCur + mlFull : Nat) : Int)) = true by simp; omega]
+    refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ge8) ?_
+    by_cases hoff8 : 8 ≤ offset
+    · -- Fast `LZ4_copy18` path!
+      rw [show decide (8 ≤ offset) = true by simp [hoff8]]
       refine wp_det (det_val_if (b := true) rfl) ?_
-      have hL2_smc : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m2
+      refine wp_det det_seq (wp_det det_if ?_)
+      have hev_dict2 := ev_loc_of_getElem? hL2 (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_dict_eq1 : Cstrategy.EvalSimpleRvalue ge e m2
+          (.Ebinop .Oeq (.Evalof (.Evar 24429709 T17) T17) (.Eval (.Vint (Wrd.repr 32 1)) T17) T17)
+          (.Vint (Wrd.repr 32 1)) :=
+        ev_binop hev_dict2 (.esr_val _ _) rfl
+      refine wp_seqor_at (C := id) rfl hev_dict_eq1 (b := true) rfl ?_
+      refine wp_det (det_val_if (b := true) rfl) ?_
+      -- Three `(void)0` asserts
+      refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
+      refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
+      refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
+      -- `LZ4_copy18(op, match);`
+      have hHist2' : BytesIn m2 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ curOut) := by
+        simpa [curOut, List.append_assoc] using hHist2
+      let prefSlice := (x.prefix64k ++ curOut).drop ((x.prefix64k ++ curOut).length - offset)
+      have hpref_len : prefSlice.length = offset := by
+        simp only [prefSlice, List.length_drop, hhist_len]; omega
+      have hpref_in : BytesIn m2 x.bDst matchCur prefSlice := by
+        have hw := bytesIn_window hHist2' (65535 + curOut.length - offset) offset (by
+          rw [hhist_len]; omega)
+        have htake : ((x.prefix64k ++ curOut).drop (65535 + curOut.length - offset)).take offset =
+            prefSlice := by
+          simp only [prefSlice, hhist_len]
+          exact List.take_of_length_le (by simp [hhist_len]; omega)
+        rw [htake] at hw
+        have hoff_m : ((x.dstOff - 65535 : Nat) : Int) + ((65535 + curOut.length - offset : Nat) : Int) =
+            (matchCur : Int) := by dsimp [matchCur, opCur]; omega
+        rwa [hoff_m] at hw
+      refine wp_det det_seq (wp_det det_do ?_)
+      csp_call (LZ4_copy18_overlap_ok S hS hC)
+      refine ⟨⟨x.bDst, opCur, matchCur, prefSlice⟩, ?_, ?_⟩
+      · spec_open
+        exact ⟨rfl, by omega, by omega, hpref_in,
+          rangePerm_sub hW2 (by omega) (by omega), by omega⟩
+      · intro t3 v3 m3 hpost3 _
+        apply wp_mem_wf; intro hwf3
+        dsimp only [copy18OverlapSpec] at hpost3
+        rcases hpost3 with ⟨rfl, -, hcop18, hmod3⟩
+        have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hmod3
+        have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hmod3.unch.nextblock
+        have hL3 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m3 _ :=
+          (loc_modifies hL2 hmod3.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
+            fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
+        have hConsts3 : Lz4Consts m3 := consts_of_modif_dst hwf2 hConsts2 hmod3 hbInc hbDec hbRvl
+        have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes :=
+          hmod3.bytesIn hwf2 hSrc2 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
+            rcases hdisj hsrcPos houtPos with hne | hle | hge
+            · exact hne hb
+            · omega
+            · omega
+        have hHistPrev3 : BytesIn m3 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ curOut) :=
+          hmod3.bytesIn hwf2 hHist2' fun i h1 h2 ⟨_, hlo, _⟩ => by
+            simp only [List.length_append, hpre_len] at h2; omega
+        let newOut := curOut ++ applyMatch (x.prefix64k ++ curOut) offset mlFull
+        have hnewOut_len : newOut.length = curOut.length + mlFull := by
+          dsimp only [newOut]
+          rw [List.length_append, applyMatch_length (by rw [hhist_len]; omega)]
+        have hnewOp_eq : opCur + mlFull = x.dstOff + newOut.length := by rw [hnewOut_len]; omega
+        have hsteps_new : Lz4Steps x.prefix64k x.srcBytes 0 [] ipAfterOff newOut := by
+          refine .step hSteps ?_
+          simpa [newOut, curOut, List.append_assoc] using hStep2
+        have hmatch3 : BytesIn m3 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset mlFull) := by
+          have hcop_am : BytesIn m3 x.bDst opCur (applyMatch (x.prefix64k ++ curOut) offset 18) := by
+            have hcm : copyMatchOut prefSlice 18 = applyMatch (x.prefix64k ++ curOut) offset 18 := by
+              unfold applyMatch; simp [show offset ≠ 0 by omega, prefSlice]
+            rw [← hcm]; exact hcop18
+          have htk := bytesIn_window hcop_am 0 mlFull (by
+            rw [applyMatch_length (by rw [hhist_len]; omega)]; omega)
+          rw [List.drop_zero, applyMatch_take (by rw [hhist_len]; omega) hml_le18] at htk
+          have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
+          rwa [h0] at htk
+        have hHist3 : BytesIn m3 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
+          bytesIn_prefix_extend h64 hpre_len hHistPrev3 hmatch3
+        have hW3 : Mem.rangePerm m3 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+          hmod3.rangePerm hwf2 hW2 fun _ _ _ => trivial
+        refine wp_det det_val_do (wp_det det_skip_seq ?_)
+        -- `op += ml;`
+        refine wp_det det_seq (wp_det det_do ?_)
+        have hev_ml3 := ev_loc_of_getElem? hL3 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        have hadd_op3 : semBinaryOperation ge.genvCenv .Oadd
+            (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 mlFull)) T8 m3 =
+            some (.Vptr x.bDst (Ptrofs.repr (opCur + mlFull))) := by
+          have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := mlFull) (by omega) m3
+          have heq : (opCur : Int) + (mlFull : Int) = ((opCur + mlFull : Nat) : Int) := by omega
+          rwa [heq] at h
+        refine wp_assignop_loc_at' (C := id) rfl hL3 (x := 5720) (by decide) rfl rfl rfl rfl rfl
+          hev_ml3 hadd_op3 rfl fun m4 hL4 hst4 => ?_
+        have hlink4 := local_store_link hst4
+        have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
+        have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
+        have hnext4 : m₀.nextblock + 46 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+        have hConsts4 : Lz4Consts m4 :=
+          consts_of_local_store hL.wf₀ hConsts0 hConsts3 (Nat.le_trans (Nat.le_add_right _ _) hnext3) hst4
+        have hSrc4 : BytesIn m4 x.bSrc x.srcOff x.srcBytes := hlink4.bytesIn hwf3 hSrc3 fun _ _ _ => hbSrc_lt
+        have hHist4 : BytesIn m4 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
+          hlink4.bytesIn hwf3 hHist3 fun _ _ _ => hbDst_lt
+        have hW4 : Mem.rangePerm m4 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+          hlink4.rangePerm hwf3 hW3 fun _ _ _ => trivial
+        refine wp_det det_val_do (wp_det det_skip_seq ?_)
+        -- `continue;` propagates out of the 3 enclosing `Kseq` frames into `hC_k.cont`!
+        refine wp_det det_continue_seq (wp_det det_continue_seq (wp_det det_continue_seq ?_))
+        have hL_fast : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m4
+            (frame64k x
+              (some (x.srcOff + ipAfterOff)) (some iendCur)
+              (some (x.dstOff + newOut.length)) (some oendCur)
+              none none none none none none none (some fastOend) (some fastIend)) := by
+          refine loc_weaken_vals hL4 rfl fun i v hv => ?_
+          match i with
+          | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 26 | 27 => exact hv
+          | 13 =>
+            have hv' : v = .Vptr x.bDst (Ptrofs.repr (opCur + mlFull)) := by
+              have := Option.some.inj (Option.some.inj hv); rw [← hnewOp_eq] at this; exact this.symm
+            subst hv'; rfl
+          | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 |
+            34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+          | _ + 46 => cases hv
+        exact hC_k.cont E0 m4 ⟨rfl, hsrcPos, houtPos, hsrc23, hout64, ipAfterOff, newOut,
+          ⟨by omega, by omega, hsteps_new, hHist4, hSrc4, hW4, hConsts4, hK4, hwf4, hnext4⟩,
+          by omega, hL_fast⟩ n hn
+    · -- `offset < 8`: check `if (unlikely(op + ml >= fastOend)) goto safe_match_copy;`
+      rw [show decide (8 ≤ offset) = false by simp [hoff8]]
+      refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+      refine wp_det det_if ?_
+      have hev_op2 := ev_loc_of_getElem? hL2 (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_ml2 := ev_loc_of_getElem? hL2 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_fo2 := ev_loc_of_getElem? hL2 (x := 340246008283791) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+      have hadd_opml : semBinaryOperation ge.genvCenv .Oadd
+          (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 mlFull)) T8 m2 =
+          some (.Vptr x.bDst (Ptrofs.repr (opCur + mlFull))) := by
+        have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := mlFull) (by omega) m2
+        have heq : (opCur : Int) + (mlFull : Int) = ((opCur + mlFull : Nat) : Int) := by omega
+        rwa [heq] at h
+      have hw_opml : Mem.weakValidPointer m2 x.bDst (opCur + mlFull) = true :=
+        weakValid_of_rangePerm_le hW2 (by omega) (by omega) (by omega)
+      have hw_fo2 : Mem.weakValidPointer m2 x.bDst fastOend = true :=
+        weakValid_of_rangePerm_le hW2 (by omega) (by omega) (by omega)
+      have hev_ge_fo : Cstrategy.EvalSimpleRvalue ge e m2
+          (.Ebinop .One (.Ebinop .Oge (.Ebinop .Oadd (.Evalof (.Evar 5720 T3) T3)
+            (.Evalof (.Evar 5462 T8) T8) T3) (.Evalof (.Evar 340246008283791 T3) T3) T17)
+            (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
+          (Val.ofBool (decide ((fastOend : Int) ≤ ((opCur + mlFull : Nat) : Int)))) :=
+        ev_binop (ev_binop (ev_binop hev_op2 hev_ml2 hadd_opml) hev_fo2
+            (semGe_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_opml hw_fo2))
+          (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m2)
+      refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ge_fo) ?_
+      by_cases hge : fastOend ≤ opCur + mlFull
+      · rw [show decide ((fastOend : Int) ≤ ((opCur + mlFull : Nat) : Int)) = true by simp; omega]
+        refine wp_det (det_val_if (b := true) rfl) ?_
+        exact wp_goto_lbl (lbl := lblSafeMatchCopy) (by simpa [callCont] using hk) hn hLbl
+          findLabel_safeMatchCopy
+          (by
+            simp only [labelInv, show lblSafeMatchCopy ≠ lblSafeDecode by decide, ite_false, ite_true]
+            exact ⟨rfl, hsrcPos, houtPos, hsrc23, hout64, ipBefore, ipAfterOff, mid, lits, offset, mlFull,
+              by omega, by omega, by omega, by omega, hoff_lt, hSteps, hStep2,
+              hHist2, hSrc2, hW2, hConsts2, hK2, hwf2, hnext2, hL2⟩)
+      · rw [show decide ((fastOend : Int) ≤ ((opCur + mlFull : Nat) : Int)) = false by simp; omega]
+        refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+        exact fastMatchCopy_triple S hS hC x e m₀ hValid0 hsrcPos houtPos hsrc23 hout64
+          (by omega) (by omega) (by omega) hoff_lt hSteps hStep2 hC_k
+          hHist2 hSrc2 hW2 hConsts2 hK2 hwf2 hnext2 hL2 n hn
+  | false =>
+    -- Long match (`ml == ML_MASK == 15`): inline 1-byte extension fast path!
+    have hml15 : ml0 = 15 := by have : ¬ (ml0 ≠ 15) := of_decide_eq_false hml_case; omega
+    refine wp_det (det_val_if (b := false) rfl) ?_
+    -- 1. `unsigned const s = *ip++;` (slot 36, `92`)
+    have hipS_lt : ipAfterOff < x.srcBytes.length := by omega
+    let sByte := x.srcBytes[ipAfterOff]'hipS_lt
+    let ipAfterS := ipAfterOff + 1
+    refine wp_det det_seq ?_
+    refine step_read_token rfl hL1 hwf1 hbSrc_lt hSrc1 hipS_lt hsrcBound rfl
+      (tokVar := 92) (by decide) rfl rfl fun m2 m3 hst2 hst3 hL3 => ?_
+    have hlink2 := local_store_link hst2
+    have hlink3 := local_store_link hst3
+    have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
+    have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
+    have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
+    have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
+    have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+    have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+    have hConsts2 : Lz4Consts m2 :=
+      consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
+    have hConsts3 : Lz4Consts m3 :=
+      consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
+    have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
+    have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
+    have hHist2 : BytesIn m2 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+      hlink2.bytesIn hwf1 hHist1 fun _ _ _ => hbDst_lt
+    have hHist3 : BytesIn m3 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+      hlink3.bytesIn hwf2 hHist2 fun _ _ _ => hbDst_lt
+    have hW2 : Mem.rangePerm m2 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+      hlink2.rangePerm hwf1 hW1 fun _ _ _ => trivial
+    have hW3 : Mem.rangePerm m3 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+      hlink3.rangePerm hwf2 hW2 fun _ _ _ => trivial
+    refine wp_det det_skip_seq ?_
+    -- 2. `(void)0` (`assert(ip <= iend - (1 + LASTLITERALS))`)
+    refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
+    -- 3. `ml = ML_MASK + MINMATCH + s;` (`15 + 4 + sByte.toNat`, slot 23)
+    let ml1 := 19 + sByte.toNat
+    have hs_lt256 : sByte.toNat < 256 := sByte.toNat_lt
+    refine wp_det det_seq (wp_det det_do ?_)
+    have hev_s3 := ev_loc_of_getElem? hL3 (x := 92) (ty := T0) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_19 : Cstrategy.EvalSimpleRvalue ge e m3
+        (.Ebinop .Oadd (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
+          (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
+          (.Eval (.Vint (Wrd.repr 32 4)) T17) T0)
+        (.Vint (Wrd.repr 32 19)) :=
+      ev_binop (ev_binop (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) (.esr_val _ _) rfl)
+        (.esr_val _ _) rfl
+    have hev_ml1 : Cstrategy.EvalSimpleRvalue ge e m3
+        (.Ebinop .Oadd (.Ebinop .Oadd (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
+          (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
+          (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Evalof (.Evar 92 T0) T0) T0)
+        (.Vint (Wrd.repr 32 ml1)) :=
+      ev_binop hev_19 hev_s3 (sem_u32_add_u32 ge.genvCenv (a := 19) (b := sByte.toNat) m3)
+    refine wp_set_loc_at' (C := id) rfl hL3 (x := 5462) (by decide) rfl rfl rfl rfl
+      hev_ml1 (semCast_u32_to_u64 ml1 (by dsimp [ml1]; omega) m3) rfl fun m4 hL4_raw hst4 => ?_
+    have hlink4 := local_store_link hst4
+    have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
+    have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
+    have hnext4 : m₀.nextblock + 46 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+    have hConsts4 : Lz4Consts m4 :=
+      consts_of_local_store hL.wf₀ hConsts0 hConsts3 (Nat.le_trans (Nat.le_add_right _ _) hnext3) hst4
+    have hSrc4 : BytesIn m4 x.bSrc x.srcOff x.srcBytes := hlink4.bytesIn hwf3 hSrc3 fun _ _ _ => hbSrc_lt
+    have hHist4 : BytesIn m4 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+      hlink4.bytesIn hwf3 hHist3 fun _ _ _ => hbDst_lt
+    have hW4 : Mem.rangePerm m4 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+      hlink4.rangePerm hwf3 hW3 fun _ _ _ => trivial
+    have hL4 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m4
+        ((frame64k x
+          (some (x.srcOff + ipAfterS)) (some iendCur)
+          (some opCur) (some oendCur)
+          none none none none
+          (some matchCur) (some offset) (some ml1) (some fastOend) (some fastIend)).set
+          36 (some (.Vint (Wrd.repr 32 sByte.toNat)))) := by
+      refine loc_weaken_vals hL4_raw rfl fun i v hv => ?_
+      match i with
+      | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
+        21 | 22 | 23 | 26 | 27 | 36 => exact hv
+      | 17 | 18 | 19 | 20 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 37 | 38 |
+        39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+      | _ + 46 => cases hv
+    refine wp_det det_val_do (wp_det det_skip_seq ?_)
+    -- Shared continuation after `if (likely(s != 255)) { ... } else { ... }`:
+    -- executes `if ((op >= fastOend) || (ml >= (size_t)(fastOend - op))) goto safe_match_copy;`
+    -- then delegates to `fastMatchCopy_triple`!
+    have hcheck_long :
+        ∀ (m5 : Mem) (ipML mlFull : Nat),
+          ipML < x.srcBytes.length →
+          4 ≤ mlFull →
+          mlFull + 12 < 2 ^ 64 →
+          Lz4SeqStep x.prefix64k x.srcBytes ipBefore mid ipML
+            (mid ++ lits ++ applyMatch (x.prefix64k ++ mid ++ lits) offset mlFull) →
+          BytesIn m5 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) →
+          BytesIn m5 x.bSrc x.srcOff x.srcBytes →
+          Mem.rangePerm m5 x.bDst x.dstOff oendCur .Cur .Writable = true →
+          Lz4Consts m5 →
+          PermsGe (fun _ _ => True) m₀ m5 →
+          Mem.Wf m5 →
+          m₀.nextblock + 46 ≤ m5.nextblock →
+          Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m5
+            (frame64k x
+              (some (x.srcOff + ipML)) (some iendCur)
+              (some opCur) (some oendCur)
+              none none none none
+              (some matchCur) (some offset) (some mlFull) (some fastOend) (some fastIend)) →
+          Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
+            (.State fn_LZ4_decompress_generic
+              (dropSeq 1 (dropSeq 3 (match headSeq 10 sFastLoopBody with
+                | .Sifthenelse _ _ sElse => sElse | s => s)))
+              (.Kseq (dropSeq 11 sFastLoopBody) k) e m5) := by
+      intro m5 ipML mlFull hipML_lt hml4' hml_bound hStep5 hHist5 hSrc5 hW5 hConsts5 hK5 hwf5 hnext5 hL5
+      have hgoto_smc :
+          Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
+            (.State fn_LZ4_decompress_generic (.Sgoto lblSafeMatchCopy)
+              (.Kseq (dropSeq 11 sFastLoopBody) k) e m5) :=
+        wp_goto_lbl (lbl := lblSafeMatchCopy) (by simpa [callCont] using hk) hn hLbl
+          findLabel_safeMatchCopy
+          (by
+            simp only [labelInv, show lblSafeMatchCopy ≠ lblSafeDecode by decide, ite_false, ite_true]
+            exact ⟨rfl, hsrcPos, houtPos, hsrc23, hout64, ipBefore, ipML, mid, lits, offset, mlFull,
+              hipML_lt, by omega, hml4', hml_bound, hoff_lt, hSteps, hStep5,
+              hHist5, hSrc5, hW5, hConsts5, hK5, hwf5, hnext5, hL5⟩)
+      refine wp_det det_if ?_
+      have hev_op5 := ev_loc_of_getElem? hL5 (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_fo5 := ev_loc_of_getElem? hL5 (x := 340246008283791) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+      have hw_op5 : Mem.weakValidPointer m5 x.bDst opCur = true :=
+        weakValid_of_rangePerm_le hW5 (by omega) (by omega) (by omega)
+      have hw_fo5 : Mem.weakValidPointer m5 x.bDst fastOend = true :=
+        weakValid_of_rangePerm_le hW5 (by omega) (by omega) (by omega)
+      have hev_ge_fo : Cstrategy.EvalSimpleRvalue ge e m5
+          (.Ebinop .Oge (.Evalof (.Evar 5720 T3) T3) (.Evalof (.Evar 340246008283791 T3) T3) T17)
+          (Val.ofBool (decide ((fastOend : Int) ≤ (opCur : Int)))) :=
+        ev_binop hev_op5 hev_fo5 (semGe_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_op5 hw_fo5)
+      by_cases hop_ge_fo : fastOend ≤ opCur
+      · rw [show decide ((fastOend : Int) ≤ (opCur : Int)) = true by simp; omega] at hev_ge_fo
+        refine wp_seqor_at (C := id) rfl hev_ge_fo (b := true) rfl ?_
+        refine wp_det (det_val_if (b := true) rfl) hgoto_smc
+      · rw [show decide ((fastOend : Int) ≤ (opCur : Int)) = false by simp; omega] at hev_ge_fo
+        refine wp_seqor_at (C := id) rfl hev_ge_fo (b := false) rfl ?_
+        have hev_ml5 := ev_loc_of_getElem? hL5 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        let remFO := fastOend - opCur
+        have hremFO_eq : (fastOend : Int) - (opCur : Int) = (remFO : Int) := by omega
+        have hev_remFO : Cstrategy.EvalSimpleRvalue ge e m5
+            (.Ecast (.Ebinop .Osub (.Evalof (.Evar 340246008283791 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8)
+            (.Vlong (Wrd.repr 64 remFO)) := by
+          have hsub := semSub_T3 ge.genvCenv m5 x.bDst fastOend opCur
+          rw [hremFO_eq] at hsub
+          exact ev_cast (ev_binop hev_fo5 hev_op5 hsub) rfl
+        have hev_ml_ge : Cstrategy.EvalSimpleRvalue ge e m5
+            (.Ebinop .Oge (.Evalof (.Evar 5462 T8) T8)
+              (.Ecast (.Ebinop .Osub (.Evalof (.Evar 340246008283791 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8) T17)
+            (Val.ofBool (decide (remFO ≤ mlFull))) := by
+          refine ev_binop hev_ml5 hev_remFO ?_
+          change semBinaryOperation ge.genvCenv .Oge
+            (.Vlong (Wrd.repr 64 mlFull)) T8 (.Vlong (Wrd.repr 64 remFO)) T8 m5 = _
+          unfold semBinaryOperation semCmp
+          rw [show classifyCmp T8 T8 = CmpCase.default from rfl]
+          unfold semBinarith
+          rw [show classifyBinarith T8 T8 = BinarithCase.l .Unsigned from rfl]
+          dsimp only [binarithType]
+          have hc1 : semCast (.Vlong (Wrd.repr 64 mlFull)) T8 (.Tlong .Unsigned noattr) m5 =
+              some (.Vlong (Wrd.repr 64 mlFull)) := rfl
+          have hc2 : semCast (.Vlong (Wrd.repr 64 remFO)) T8 (.Tlong .Unsigned noattr) m5 =
+              some (.Vlong (Wrd.repr 64 remFO)) := rfl
+          rw [hc1, hc2]; dsimp only
+          congr 1
+          show Val.ofBool (Wrd.cmpu .Cge (Wrd.repr 64 mlFull) (Wrd.repr 64 remFO)) =
+            Val.ofBool (decide (remFO ≤ mlFull))
+          congr 1
+          simp only [Wrd.cmpu, Wrd.ltu,
+            LibMem.unsigned_repr64 (by omega : (0 : Int) ≤ mlFull) (by omega : (mlFull : Int) < 2 ^ 64),
+            LibMem.unsigned_repr64 (by omega : (0 : Int) ≤ remFO) (by omega : (remFO : Int) < 2 ^ 64)]
+          by_cases h : remFO ≤ mlFull
+          · simp [h, show ¬ ((mlFull : Int) < (remFO : Int)) by omega]
+          · simp [h, show (mlFull : Int) < (remFO : Int) by omega]
+        by_cases hml_ge : remFO ≤ mlFull
+        · rw [show decide (remFO ≤ mlFull) = true by simp [hml_ge]] at hev_ml_ge
+          refine wp_paren_at (C := id) rfl hev_ml_ge rfl ?_
+          refine wp_det (det_val_if (b := true) rfl) hgoto_smc
+        · rw [show decide (remFO ≤ mlFull) = false by simp [hml_ge]] at hev_ml_ge
+          refine wp_paren_at (C := id) rfl hev_ml_ge rfl ?_
+          refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+          exact fastMatchCopy_triple S hS hC x e m₀ hValid0 hsrcPos houtPos hsrc23 hout64
+            hipML_lt hml4' (by omega) hoff_lt hSteps hStep5 hC_k
+            hHist5 hSrc5 hW5 hConsts5 hK5 hwf5 hnext5 hL5 n hn
+    -- 4. `if (likely(s != 255)) { ... } else { read_variable_length ... }`
+    refine wp_det det_seq (wp_det det_if ?_)
+    have hev_s4 := ev_loc_of_getElem? hL4 (x := 92) (ty := T0) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_s_ne255 : Cstrategy.EvalSimpleRvalue ge e m4
+        (.Ebinop .One (.Ebinop .One (.Evalof (.Evar 92 T0) T0) (.Eval (.Vint (Wrd.repr 32 255)) T17) T17)
+          (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
+        (Val.ofBool (decide (sByte.toNat ≠ 255))) :=
+      ev_binop (ev_binop hev_s4 (.esr_val _ _) (sem_u32_ne_i32 ge.genvCenv (by omega) (by decide) m4))
+        (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m4)
+    refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_s_ne255) ?_
+    by_cases hs255 : sByte.toNat = 255
+    · -- `s == 255`: call `read_variable_length(&ip, iend - 6)`!
+      rw [show decide (sByte.toNat ≠ 255) = false by simp [hs255]]
+      refine wp_det (det_val_if (b := false) rfl) ?_
+      -- `size_t const addl = read_variable_length(&ip, iend - (1 + 5));` (slot 37, `4534383727434`)
+      refine wp_det det_seq (wp_det det_do ?_)
+      obtain ⟨hip_ld, hip_va⟩ := ip_cell_of_loc hL4 rfl
+      let ilim := iendCur - 6
+      let rvlSlice := (x.srcBytes.drop ipAfterS).take (ilim - (x.srcOff + ipAfterS))
+      have hrvl_len : rvlSlice.length = ilim - (x.srcOff + ipAfterS) := by
+        simp only [rvlSlice, List.length_take, List.length_drop]; omega
+      have hrvl_in : BytesIn m4 x.bSrc ((x.srcOff + ipAfterS : Nat) : Int) rvlSlice := by
+        have hw := bytesIn_window hSrc4 ipAfterS (ilim - (x.srcOff + ipAfterS)) (by omega)
+        have hoff : (x.srcOff : Int) + (ipAfterS : Int) = ((x.srcOff + ipAfterS : Nat) : Int) := by omega
+        rwa [hoff] at hw
+      have hw_ip : Mem.weakValidPointer m4 x.bSrc (x.srcOff + ipAfterS) = true :=
+        weakValid_of_bytesIn hSrc4 (by omega) (by omega) (by omega)
+      have hw_ilim : Mem.weakValidPointer m4 x.bSrc ilim = true :=
+        weakValid_of_bytesIn hSrc4 (by omega) (by omega) (by omega)
+      have hrvl_blk_ne : m₀.nextblock + 11 ≠ rvl_error_blk := by
+        obtain ⟨_, _, hRvl_lt⟩ := hConsts0.blocks hL.wf₀; bomega
+      have hrvl_src_ne : m₀.nextblock + 11 ≠ x.bSrc := by bomega
+      have hrvl_bound : 255 * rvlSlice.length < rvlErrorVal := by
+        rw [hrvl_len]; have hsz := (hsrc_valid hsrcPos).1; unfold rvlErrorVal; omega
+      have hev_iend4 := ev_loc_of_getElem? hL4 (x := 20280210) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_6 : Cstrategy.EvalSimpleRvalue ge e m4
+          (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 1)) T17) (.Eval (.Vint (Wrd.repr 32 5)) T17) T17)
+          (.Vint (Wrd.repr 32 6)) :=
+        ev_binop (.esr_val _ _) (.esr_val _ _) rfl
+      have hev_ilim : Cstrategy.EvalSimpleRvalue ge e m4
+          (.Ebinop .Osub (.Evalof (.Evar 20280210 T3) T3)
+            (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 1)) T17) (.Eval (.Vint (Wrd.repr 32 5)) T17) T17) T3)
+          (.Vptr x.bSrc (Ptrofs.repr ilim)) := by
+        refine ev_binop hev_iend4 hev_6 ?_
+        have h := semSub_T3_int ge.genvCenv (b := x.bSrc) (s := iendCur) (d := 6) ⟨by omega, by omega⟩ m4
+        have heq : (iendCur : Int) - 6 = (ilim : Int) := by dsimp [ilim]; omega
+        rwa [heq] at h
+      csp_call (read_variable_length_ok S hS)
+      refine ⟨⟨m₀.nextblock + 11, 0, x.bSrc, x.srcOff + ipAfterS, ilim, rvlSlice⟩, ?_, ?_⟩
+      · spec_open
+        exact ⟨rfl, hip_ld, hip_va, hrvl_src_ne, hrvl_blk_ne, hConsts4.rvlErr, hrvl_in, hrvl_len,
+          hw_ip, hw_ilim, by omega, by omega, by omega, hrvl_bound⟩
+      · intro t5 v5 m5 hpost5 _
+        apply wp_mem_wf; intro hwf5
+        dsimp only [readVarLenSpecC] at hpost5
+        rcases hpost5 with ⟨rfl, hmod5, hres5⟩
+        have hK5 : PermsGe (fun _ _ => True) m₀ m5 := pk_link hK4 hmod5
+        have hnext5 : m₀.nextblock + 46 ≤ m5.nextblock := Nat.le_trans hnext4 hmod5.unch.nextblock
+        have hConsts5 : Lz4Consts m5 := by
+          obtain ⟨hInc_lt, hDec_lt, hRvl_lt⟩ := hConsts0.blocks hL.wf₀
+          refine ⟨fun i hi => ?_, fun i hi => ?_, ?_⟩
+          · exact load_unchanged hmod5.unch (by simp [Mem.validBlock]; bomega)
+              (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) (hConsts4.inc32 i hi)
+          · exact load_unchanged hmod5.unch (by simp [Mem.validBlock]; bomega)
+              (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) (hConsts4.dec64 i hi)
+          · exact load_unchanged hmod5.unch (by simp [Mem.validBlock]; bomega)
+              (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) hConsts4.rvlErr
+        have hSrc5 : BytesIn m5 x.bSrc x.srcOff x.srcBytes :=
+          hmod5.bytesIn hwf4 hSrc4 fun _ _ _ ⟨hEq, _, _⟩ => by bomega
+        have hHist5 : BytesIn m5 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+          hmod5.bytesIn hwf4 hHist4 fun _ _ _ ⟨hEq, _, _⟩ => by bomega
+        have hW5 : Mem.rangePerm m5 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+          hmod5.rangePerm hwf4 hW4 fun _ _ _ => trivial
+        cases hrvl_spec : readVarLenSpec rvlSlice with
+        | none =>
+          rw [hrvl_spec] at hres5
+          rcases hres5 with ⟨rfl, hip_ld5⟩
+          have hip_ld5' : Mem.load .Mptr m5 (m₀.nextblock + 11) 0 =
+              some (.Vptr x.bSrc (Ptrofs.repr ((max (x.srcOff + ipAfterS) ilim : Nat) : Int))) := by
+            have h0 : ((0 : Nat) : Int) = 0 := rfl
+            rw [h0] at hip_ld5
+            have hm : max ((x.srcOff : Int) + (ipAfterS : Int)) (ilim : Int) =
+                ((max (x.srcOff + ipAfterS) ilim : Nat) : Int) := by omega
+            rw [← hm]; exact hip_ld5
+          have hL5 := loc_of_rvl_ip hL4 hmod5 hip_ld5'
+          refine wp_set_loc_at' (C := id) rfl hL5 (x := 4534383727434) (by decide) rfl rfl rfl rfl
+            (.esr_val _ _) rfl rfl fun m6 hL6 hst6 => ?_
+          have hlink6 := local_store_link hst6
+          have hwf6 : Mem.Wf m6 := Mem.wf_store_of_success hwf5 hst6
+          have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hlink6
+          have hnext6 : m₀.nextblock + 46 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
+          have hConsts6 : Lz4Consts m6 :=
+            consts_of_local_store hL.wf₀ hConsts0 hConsts5 (Nat.le_trans (Nat.le_add_right _ _) hnext5) hst6
+          refine wp_det det_val_do (wp_det det_skip_seq ?_)
+          refine wp_det det_seq (wp_det det_if ?_)
+          have hev_a1 := ev_loc_of_getElem? hL6 (x := 4534383727434) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_rvl_g : Cstrategy.EvalSimpleRvalue ge e m6
+              (.Evalof (.Evar 25721660665059291 T8) T8) (.Vlong (Wrd.repr 64 rvlErrorVal)) :=
+            ev_load (ty := T8) (.esl_var_global 25721660665059291 T8 rvl_error_blk
+              (Loc.get_none hL6 (by decide)) symb_rvl_error) rfl rfl rfl (by
+                show Mem.load .Mint64 m6 rvl_error_blk Ptrofs.zero.unsigned = _
+                rw [show Ptrofs.zero.unsigned = 0 from rfl]; exact hConsts6.rvlErr)
+          have hev_eq_err : Cstrategy.EvalSimpleRvalue ge e m6
+              (.Ebinop .Oeq (.Evalof (.Evar 4534383727434 T8) T8)
+                (.Evalof (.Evar 25721660665059291 T8) T8) T17) (Val.ofBool true) := by
+            have h := sem_u64_eq ge.genvCenv (a := rvlErrorVal) (b := rvlErrorVal)
+              (by unfold rvlErrorVal; omega) (by unfold rvlErrorVal; omega) m6
+            simpa using ev_binop hev_a1 hev_rvl_g h
+          refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_eq_err) ?_
+          refine wp_det (det_val_if (b := true) rfl) ?_
+          exact wp_goto_lbl (lbl := lblOutputError) (by simpa [callCont] using hk) hn hLbl
+            findLabel_outputError
+            (by
+              simp only [labelInv, show lblOutputError ≠ lblSafeDecode by decide,
+                show lblOutputError ≠ lblSafeMatchCopy by decide,
+                show lblOutputError ≠ lblSafeMatchCopyBody by decide, ite_false, ite_true]
+              exact ⟨rfl, _, hL6, rfl, hK6, hwf6, hnext6⟩)
+        | some p =>
+          rcases p with ⟨addl, consumed⟩
+          rw [hrvl_spec] at hres5
+          rcases hres5 with ⟨rfl, hip_ld5⟩
+          obtain ⟨hc1, hcle, haddl_lt⟩ := readVarLenSpec_bounds hrvl_spec
+          have hipML_lt : ipAfterS + consumed < x.srcBytes.length := by rw [hrvl_len] at hcle; omega
+          have haddl_bound : addl < rvlErrorVal := by rw [hrvl_len] at hcle; omega
+          have hip_ld5' : Mem.load .Mptr m5 (m₀.nextblock + 11) 0 =
+              some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterS + consumed)))) := by
+            have h0 : ((0 : Nat) : Int) = 0 := rfl
+            rw [h0] at hip_ld5
+            simpa [Int.add_assoc] using hip_ld5
+          have hL5 := loc_of_rvl_ip hL4 hmod5 hip_ld5'
+          refine wp_set_loc_at' (C := id) rfl hL5 (x := 4534383727434) (by decide) rfl rfl rfl rfl
+            (.esr_val _ _) rfl rfl fun m6 hL6 hst6 => ?_
+          have hlink6 := local_store_link hst6
+          have hwf6 : Mem.Wf m6 := Mem.wf_store_of_success hwf5 hst6
+          have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hlink6
+          have hnext6 : m₀.nextblock + 46 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
+          have hConsts6 : Lz4Consts m6 :=
+            consts_of_local_store hL.wf₀ hConsts0 hConsts5 (Nat.le_trans (Nat.le_add_right _ _) hnext5) hst6
+          have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes := hlink6.bytesIn hwf5 hSrc5 fun _ _ _ => hbSrc_lt
+          have hHist6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+            hlink6.bytesIn hwf5 hHist5 fun _ _ _ => hbDst_lt
+          have hW6 : Mem.rangePerm m6 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+            hlink6.rangePerm hwf5 hW5 fun _ _ _ => trivial
+          refine wp_det det_val_do (wp_det det_skip_seq ?_)
+          -- `if (addl == rvl_error)` -> false
+          refine wp_det det_seq (wp_det det_if ?_)
+          have hev_a1 := ev_loc_of_getElem? hL6 (x := 4534383727434) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_rvl_g : Cstrategy.EvalSimpleRvalue ge e m6
+              (.Evalof (.Evar 25721660665059291 T8) T8) (.Vlong (Wrd.repr 64 rvlErrorVal)) :=
+            ev_load (ty := T8) (.esl_var_global 25721660665059291 T8 rvl_error_blk
+              (Loc.get_none hL6 (by decide)) symb_rvl_error) rfl rfl rfl (by
+                show Mem.load .Mint64 m6 rvl_error_blk Ptrofs.zero.unsigned = _
+                rw [show Ptrofs.zero.unsigned = 0 from rfl]; exact hConsts6.rvlErr)
+          have hev_ne_err : Cstrategy.EvalSimpleRvalue ge e m6
+              (.Ebinop .Oeq (.Evalof (.Evar 4534383727434 T8) T8)
+                (.Evalof (.Evar 25721660665059291 T8) T8) T17) (Val.ofBool false) := by
+            have h := sem_u64_eq ge.genvCenv (a := addl) (b := rvlErrorVal)
+              (by unfold rvlErrorVal at haddl_bound; omega) (by unfold rvlErrorVal; omega) m6
+            have hne : decide (addl = rvlErrorVal) = false := by simp; omega
+            rw [hne] at h
+            exact ev_binop hev_a1 hev_rvl_g h
+          refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ne_err) ?_
+          refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+          -- `if (unlikely(addl > (size_t)(-1) - (15 + 4 + 255 + 12)))` -> false!
+          have haddl_small : addl < rvlErrorVal - 286 := by
+            have hsz := (hsrc_valid hsrcPos).1
+            rw [hrvl_len] at hcle
+            unfold rvlErrorVal; omega
+          refine wp_det det_seq (wp_det det_if ?_)
+          have hev_a1_2 := ev_loc_of_getElem? hL6 (x := 4534383727434) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_286 : Cstrategy.EvalSimpleRvalue ge e m6
+              (.Ebinop .Oadd (.Ebinop .Oadd (.Ebinop .Oadd (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
+                (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
+                (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 255)) T17) T0)
+                (.Ebinop .Osub (.Ebinop .Omul (.Eval (.Vint (Wrd.repr 32 2)) T17)
+                  (.Eval (.Vint (Wrd.repr 32 8)) T17) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T0)
+              (.Vint (Wrd.repr 32 286)) :=
+            ev_binop (ev_binop (ev_binop (ev_binop (ev_binop (.esr_val _ _) (.esr_val _ _) rfl)
+              (.esr_val _ _) rfl) (.esr_val _ _) rfl) (.esr_val _ _) rfl)
+              (ev_binop (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) (.esr_val _ _) rfl) rfl
+          have hev_max286 : Cstrategy.EvalSimpleRvalue ge e m6
+              (.Ebinop .Osub (.Ecast (.Eunop .Oneg (.Eval (.Vint (Wrd.repr 32 1)) T17) T17) T8)
+                (.Ebinop .Oadd (.Ebinop .Oadd (.Ebinop .Oadd (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
+                  (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
+                  (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 255)) T17) T0)
+                  (.Ebinop .Osub (.Ebinop .Omul (.Eval (.Vint (Wrd.repr 32 2)) T17)
+                    (.Eval (.Vint (Wrd.repr 32 8)) T17) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T0) T8)
+              (.Vlong (Wrd.repr 64 ((rvlErrorVal - 286 : Nat) : Int))) :=
+            ev_binop (ev_cast (ev_unop (.esr_val _ _) rfl) rfl) hev_286
+              (sem_u64_sub_neg1_u32 ge.genvCenv (k := 286) (by decide) m6)
+          have hev_ovf : Cstrategy.EvalSimpleRvalue ge e m6
+              (.Ebinop .One (.Ebinop .Ogt (.Evalof (.Evar 4534383727434 T8) T8)
+                (.Ebinop .Osub (.Ecast (.Eunop .Oneg (.Eval (.Vint (Wrd.repr 32 1)) T17) T17) T8)
+                  (.Ebinop .Oadd (.Ebinop .Oadd (.Ebinop .Oadd (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
+                    (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
+                    (.Eval (.Vint (Wrd.repr 32 4)) T17) T0) (.Eval (.Vint (Wrd.repr 32 255)) T17) T0)
+                    (.Ebinop .Osub (.Ebinop .Omul (.Eval (.Vint (Wrd.repr 32 2)) T17)
+                      (.Eval (.Vint (Wrd.repr 32 8)) T17) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T0) T8) T17)
+                (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
+              (.Vint (Wrd.repr 32 0)) := by
+            have hgt := semGt_u64 ge.genvCenv (a := addl) (b := rvlErrorVal - 286)
+              (by unfold rvlErrorVal at haddl_small; omega)
+              (by unfold rvlErrorVal; omega) m6
+            have hf : decide (rvlErrorVal - 286 < addl) = false := by simp; omega
+            rw [hf] at hgt
+            exact ev_binop (ev_binop hev_a1_2 hev_max286 hgt) (.esr_val _ _) rfl
+          refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ovf) ?_
+          refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+          -- `ml += addl;` (slot 23)
+          let mlFull := ml1 + addl
+          have hmlFull_bound : mlFull + 12 < 2 ^ 64 := by unfold rvlErrorVal at haddl_small; omega
+          refine wp_det det_do ?_
+          have hev_a1_3 := ev_loc_of_getElem? hL6 (x := 4534383727434) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+          refine wp_assignop_loc_at' (C := id) rfl hL6 (x := 5462) (by decide) rfl rfl rfl rfl rfl
+            hev_a1_3 (sem_u64_add ge.genvCenv m6) rfl fun m7 hL7_raw hst7 => ?_
+          have hlink7 := local_store_link hst7
+          have hwf7 : Mem.Wf m7 := Mem.wf_store_of_success hwf6 hst7
+          have hK7 : PermsGe (fun _ _ => True) m₀ m7 := pk_link hK6 hlink7
+          have hnext7 : m₀.nextblock + 46 ≤ m7.nextblock := Nat.le_trans hnext6 hlink7.unch.nextblock
+          have hConsts7 : Lz4Consts m7 :=
+            consts_of_local_store hL.wf₀ hConsts0 hConsts6 (Nat.le_trans (Nat.le_add_right _ _) hnext6) hst7
+          have hSrc7 : BytesIn m7 x.bSrc x.srcOff x.srcBytes := hlink7.bytesIn hwf6 hSrc6 fun _ _ _ => hbSrc_lt
+          have hHist7 : BytesIn m7 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+            hlink7.bytesIn hwf6 hHist6 fun _ _ _ => hbDst_lt
+          have hW7 : Mem.rangePerm m7 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+            hlink7.rangePerm hwf6 hW6 fun _ _ _ => trivial
+          have hL7 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m7
+              (frame64k x
+                (some (x.srcOff + (ipAfterS + consumed))) (some iendCur)
+                (some opCur) (some oendCur)
+                none none none none
+                (some matchCur) (some offset) (some mlFull) (some fastOend) (some fastIend)) := by
+            refine loc_weaken_vals hL7_raw rfl fun i v hv => ?_
+            match i with
+            | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
+              21 | 22 | 23 | 26 | 27 => exact hv
+            | 17 | 18 | 19 | 20 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
+              39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+            | _ + 46 => cases hv
+          refine wp_det det_val_do (wp_det det_skip_seq ?_)
+          -- Assemble `DecodeLen` for `sByte (= 255) :: rvlSlice`
+          have hrvl_full : readVarLenSpec (x.srcBytes.drop ipAfterOff) =
+              some (addl + 255, consumed + 1) := by
+            have hdrop_cons : x.srcBytes.drop ipAfterOff = sByte :: x.srcBytes.drop ipAfterS :=
+              List.drop_eq_getElem_cons hipS_lt
+            rw [hdrop_cons, readVarLenSpec_cons_255_local hs255,
+              readVarLenSpec_of_take hrvl_spec]
+            rfl
+          have hdecML : DecodeLen x.srcBytes ml0 ipAfterOff (mlFull - 4) (ipAfterS + consumed) := by
+            unfold DecodeLen
+            simp only [hml15, show ¬ ((15 : Nat) < 15) by decide, ite_false]
+            exact ⟨addl + 255, consumed + 1, hrvl_full, by omega, by dsimp [ipAfterS]; omega⟩
+          have hStep7 : Lz4SeqStep x.prefix64k x.srcBytes ipBefore mid (ipAfterS + consumed)
+              (mid ++ lits ++ applyMatch (x.prefix64k ++ mid ++ lits) offset mlFull) :=
+            ⟨tok, ll, ipAfterLL, b0, b1, mlFull, ipAfterS + consumed,
+              hip_lt, htok_eq, hdecLL, by omega, hb0_eq, hb1_eq, hdecML, by omega, by omega,
+              by simp only [List.length_append, hpre_len]; omega, rfl, rfl⟩
+          exact hcheck_long m7 (ipAfterS + consumed) mlFull hipML_lt (by omega) hmlFull_bound
+            hStep7 hHist7 hSrc7 hW7 hConsts7 hK7 hwf7 hnext7 hL7
+    · -- `s != 255`: 1-byte match-length extension!
+      rw [show decide (sByte.toNat ≠ 255) = true by simp [hs255]]
+      refine wp_det (det_val_if (b := true) rfl) ?_
+      have hrvl_1 : readVarLenSpec (x.srcBytes.drop ipAfterOff) = some (sByte.toNat, 1) := by
+        have hdrop_cons : x.srcBytes.drop ipAfterOff = sByte :: x.srcBytes.drop ipAfterS :=
+          List.drop_eq_getElem_cons hipS_lt
+        rw [hdrop_cons]; unfold readVarLenSpec; simp [hs255]
+      have hdecML1 : DecodeLen x.srcBytes ml0 ipAfterOff (ml1 - 4) ipAfterS := by
+        unfold DecodeLen
+        simp only [hml15, show ¬ ((15 : Nat) < 15) by decide, ite_false]
+        exact ⟨sByte.toNat, 1, hrvl_1, by omega, rfl⟩
+      have hStep4 : Lz4SeqStep x.prefix64k x.srcBytes ipBefore mid ipAfterS
+          (mid ++ lits ++ applyMatch (x.prefix64k ++ mid ++ lits) offset ml1) :=
+        ⟨tok, ll, ipAfterLL, b0, b1, ml1, ipAfterS,
+          hip_lt, htok_eq, hdecLL, by omega, hb0_eq, hb1_eq, hdecML1, by omega, by omega,
+          by simp only [List.length_append, hpre_len]; omega, rfl, rfl⟩
+      have hL4_clean : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m4
           (frame64k x
-            (some (x.srcOff + ipAfterOff)) (some iendCur)
+            (some (x.srcOff + ipAfterS)) (some iendCur)
             (some opCur) (some oendCur)
             none none none none
-            (some matchCur) (some offset) (some mlFull) (some fastOend)) := by
-        refine loc_weaken_vals hL2 rfl fun i v hv => ?_
+            (some matchCur) (some offset) (some ml1) (some fastOend) (some fastIend)) := by
+        refine loc_weaken_vals hL4 rfl fun i v hv => ?_
         match i with
         | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-          21 | 22 | 23 | 26 => exact hv
-        | 17 | 18 | 19 | 20 | 24 | 25 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 |
-          37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-        | _ + 44 => cases hv
-      exact wp_goto_lbl (lbl := lblSafeMatchCopy) (by simpa [callCont] using hk) hn hLbl
-        findLabel_safeMatchCopy
-        (by
-          simp only [labelInv, show lblSafeMatchCopy ≠ lblSafeDecode by decide, ite_false, ite_true]
-          exact ⟨rfl, hsrcPos, houtPos, hsrc18, hout64,
-            ipBefore, ipAfterOff, mid, lits, offset, mlFull,
-            hipOff_lt, by omega, by omega, by omega, hoff_lt,
-            hSteps, hStep2, hHist2, hSrc2, hW2, hConsts2, hK2, hwf2, hnext2, hL2_smc⟩)
-    · rw [show decide ((fastOend : Int) ≤ ((opCur + mlFull : Nat) : Int)) = false by simp; omega]
-      refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-      exact fastMatchCopy_triple S hS hC x e m₀ hValid0 hsrcPos houtPos hsrc18 hout64
-        hipOff_lt (by omega) (fun _ => rfl) (by omega) hoff_lt hSteps hStep2 hC_k
-        hHist2 hSrc2 hW2 hConsts2 hK2 hwf2 hnext2 hL2 n hn
-
-/-! ## Full fast-loop body (`sFastLoopBody`) and `while (1)` (`sFastWhile`) -/
-
-set_option maxHeartbeats 800000 in
-/-- `TripleG` for the entire 22-step fast-loop body `sFastLoopBody`. -/
+          21 | 22 | 23 | 26 | 27 => exact hv
+        | 17 | 18 | 19 | 20 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
+          39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+        | _ + 46 => cases hv
+      have hfall_long :
+          Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
+            (.State fn_LZ4_decompress_generic .Sskip
+              (.Kseq (dropSeq 1 (dropSeq 3 (match headSeq 10 sFastLoopBody with
+                | .Sifthenelse _ _ sElse => sElse | s => s)))
+                (.Kseq (dropSeq 11 sFastLoopBody) k)) e m4) :=
+        wp_det det_skip_seq (hcheck_long m4 ipAfterS ml1 (by omega) (by omega) (by omega)
+          hStep4 hHist4 hSrc4 hW4 hConsts4 hK4 hwf4 hnext4 hL4_clean)
+      -- Evaluate `if ((dict != 2) && likely((s <= 45) && (offset >= 32)) && ((dict == 1) || ...) && likely((op < fastOend) && (ml < (size_t)(fastOend - op))))`
+      refine wp_det det_if ?_
+      have hev_dict4 := ev_loc_of_getElem? hL4 (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_dict_ne2 : Cstrategy.EvalSimpleRvalue ge e m4
+          (.Ebinop .One (.Evalof (.Evar 24429709 T17) T17) (.Eval (.Vint (Wrd.repr 32 2)) T17) T17)
+          (.Vint (Wrd.repr 32 1)) :=
+        ev_binop hev_dict4 (.esr_val _ _) rfl
+      refine wp_seqand_at (C := fun r => .Eseqand (.Eseqand r _ T17) _ T17)
+        rfl hev_dict_ne2 (b := true) rfl ?_
+      -- Evaluate `(s <= 45) && (offset >= 32)` inside `likely(...)` (`!= 0`)
+      have hev_s4' := ev_loc_of_getElem? hL4 (x := 92) (ty := T0) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_s_le45 : Cstrategy.EvalSimpleRvalue ge e m4
+          (.Ebinop .Ole (.Evalof (.Evar 92 T0) T0) (.Eval (.Vint (Wrd.repr 32 45)) T17) T17)
+          (Val.ofBool (decide (sByte.toNat ≤ 45))) :=
+        ev_binop hev_s4' (.esr_val _ _) (sem_u32_le_i32 ge.genvCenv (by omega) (by decide) m4)
+      by_cases hs45 : sByte.toNat ≤ 45
+      · rw [show decide (sByte.toNat ≤ 45) = true by simp [hs45]] at hev_s_le45
+        refine wp_seqand_at
+          (C := fun r => .Eseqand (.Eseqand (.Eparen (.Ebinop .One r (.Eval (.Vint (Wrd.repr 32 0)) T17) T17) typeBool T17) _ T17) _ T17)
+          rfl hev_s_le45 (b := true) rfl ?_
+        have hev_off4 := ev_loc_of_getElem? hL4 (x := 100100273112) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_off_ge32 : Cstrategy.EvalSimpleRvalue ge e m4
+            (.Ebinop .Oge (.Evalof (.Evar 100100273112 T8) T8) (.Eval (.Vint (Wrd.repr 32 32)) T17) T17)
+            (Val.ofBool (decide (32 ≤ offset))) :=
+          ev_binop hev_off4 (.esr_val _ _) (sem_u64_ge_i32 ge.genvCenv (by omega) (by decide) m4)
+        by_cases hoff32 : 32 ≤ offset
+        · rw [show decide (32 ≤ offset) = true by simp [hoff32]] at hev_off_ge32
+          refine wp_paren_at
+            (C := fun r => .Eseqand (.Eseqand (.Eparen (.Ebinop .One r (.Eval (.Vint (Wrd.repr 32 0)) T17) T17) typeBool T17) _ T17) _ T17)
+            rfl hev_off_ge32 rfl ?_
+          refine wp_paren_at (C := fun r => .Eseqand (.Eseqand r _ T17) _ T17)
+            rfl (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl ?_
+          -- `(dict == 1) || ...` -> `dict == 1` is true!
+          have hev_dict_eq1 : Cstrategy.EvalSimpleRvalue ge e m4
+              (.Ebinop .Oeq (.Evalof (.Evar 24429709 T17) T17) (.Eval (.Vint (Wrd.repr 32 1)) T17) T17)
+              (.Vint (Wrd.repr 32 1)) :=
+            ev_binop hev_dict4 (.esr_val _ _) rfl
+          refine wp_seqand_at (C := fun r => .Eseqand r _ T17) rfl (.esr_val _ _) (b := true) rfl ?_
+          refine wp_seqor_at (C := fun r => .Eseqand (.Eparen r typeBool T17) _ T17)
+            rfl hev_dict_eq1 (b := true) rfl ?_
+          refine wp_paren_at (C := fun r => .Eseqand r _ T17) rfl (.esr_val _ _) rfl ?_
+          refine wp_seqand_at (C := id) rfl (.esr_val _ _) (b := true) rfl ?_
+          -- Evaluate `likely((op < fastOend) && (ml < (size_t)(fastOend - op)))`
+          have hev_op4 := ev_loc_of_getElem? hL4 (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_fo4 := ev_loc_of_getElem? hL4 (x := 340246008283791) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          have hw_op4 : Mem.weakValidPointer m4 x.bDst opCur = true :=
+            weakValid_of_rangePerm_le hW4 (by omega) (by omega) (by omega)
+          have hw_fo4 : Mem.weakValidPointer m4 x.bDst fastOend = true :=
+            weakValid_of_rangePerm_le hW4 (by omega) (by omega) (by omega)
+          have hev_op_lt_fo : Cstrategy.EvalSimpleRvalue ge e m4
+              (.Ebinop .Olt (.Evalof (.Evar 5720 T3) T3) (.Evalof (.Evar 340246008283791 T3) T3) T17)
+              (Val.ofBool (decide ((opCur : Int) < (fastOend : Int)))) :=
+            ev_binop hev_op4 hev_fo4 (semLt_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_op4 hw_fo4)
+          by_cases hop_lt_fo : opCur < fastOend
+          · rw [show decide ((opCur : Int) < (fastOend : Int)) = true by simp; omega] at hev_op_lt_fo
+            refine wp_seqand_at
+              (C := fun r => .Eparen (.Ebinop .One r (.Eval (.Vint (Wrd.repr 32 0)) T17) T17) typeBool T17)
+              rfl hev_op_lt_fo (b := true) rfl ?_
+            have hev_ml4 := ev_loc_of_getElem? hL4 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+            let remFO := fastOend - opCur
+            have hremFO_eq : (fastOend : Int) - (opCur : Int) = (remFO : Int) := by omega
+            have hev_remFO : Cstrategy.EvalSimpleRvalue ge e m4
+                (.Ecast (.Ebinop .Osub (.Evalof (.Evar 340246008283791 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8)
+                (.Vlong (Wrd.repr 64 remFO)) := by
+              have hsub := semSub_T3 ge.genvCenv m4 x.bDst fastOend opCur
+              rw [hremFO_eq] at hsub
+              exact ev_cast (ev_binop hev_fo4 hev_op4 hsub) rfl
+            have hev_ml_lt : Cstrategy.EvalSimpleRvalue ge e m4
+                (.Ebinop .Olt (.Evalof (.Evar 5462 T8) T8)
+                  (.Ecast (.Ebinop .Osub (.Evalof (.Evar 340246008283791 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8) T17)
+                (Val.ofBool (decide (ml1 < remFO))) :=
+              ev_binop hev_ml4 hev_remFO (sem_u64_lt ge.genvCenv (by omega) (by omega) m4)
+            by_cases hml_lt_rem : ml1 < remFO
+            · -- Fast 1-byte long match path (`19 ≤ ml1 ≤ 64`, `32 ≤ offset`, `op + 64 ≤ oend`):
+              -- `LZ4_memcpy(op, match, 32); LZ4_memcpy(op + 32, match + 32, 32); op += ml; continue;`
+              rw [show decide (ml1 < remFO) = true by simp [hml_lt_rem]] at hev_ml_lt
+              refine wp_paren_at
+                (C := fun r => .Eparen (.Ebinop .One r (.Eval (.Vint (Wrd.repr 32 0)) T17) T17) typeBool T17)
+                rfl hev_ml_lt rfl ?_
+              refine wp_paren_at (C := id) rfl (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl ?_
+              refine wp_det (det_val_if (b := true) rfl) ?_
+              -- `(void)0` (`assert(op + 64 <= oend)`)
+              refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
+              -- 1st `LZ4_memcpy(op, match, 32)`
+              let hist := x.prefix64k ++ curOut
+              have hHist4' : BytesIn m4 x.bDst ((x.dstOff - 65535 : Nat) : Int) hist := by
+                simpa [hist, curOut, List.append_assoc] using hHist4
+              let blk1 := (hist.drop (hist.length - offset)).take 32
+              have hblk1_len : blk1.length = 32 := by simp [blk1, hist, hhist_len]; omega
+              have hblk1_in : BytesIn m4 x.bDst matchCur blk1 := by
+                have hw := bytesIn_window hHist4' (hist.length - offset) 32 (by simp [hist, hhist_len]; omega)
+                have hoff_m : ((x.dstOff - 65535 : Nat) : Int) + ((hist.length - offset : Nat) : Int) =
+                    (matchCur : Int) := by dsimp [matchCur, opCur, hist]; rw [hhist_len]; omega
+                rwa [hoff_m] at hw
+              refine wp_det det_seq (wp_det det_do ?_)
+              csp_call (memcpy_ok S hC)
+              refine ⟨⟨x.bDst, opCur, x.bDst, matchCur, blk1⟩, ?_, ?_⟩
+              · spec_open
+                have hwv_m4 : Mem.weakValidPointer m4 x.bDst matchCur = true := by
+                  have hlo : ((x.dstOff - 65535 : Nat) : Int) ≤ (matchCur : Int) := by
+                    dsimp [matchCur, opCur]; omega
+                  have hhi : (matchCur : Int) ≤ ((x.dstOff - 65535 : Nat) : Int) + (hist.length : Int) := by
+                    rw [show hist.length = 65535 + curOut.length from hhist_len]
+                    dsimp [matchCur, opCur]; omega
+                  have hpos : 0 < hist.length := by rw [show hist.length = 65535 + curOut.length from hhist_len]; omega
+                  exact weakValid_of_bytesIn hHist4' hlo hhi hpos
+                exact ⟨by rw [hblk1_len]; step_val, hblk1_in,
+                  rangePerm_sub hW4 (by omega) (by rw [hblk1_len]; omega),
+                  weakValid_of_rangePerm_le hW4 (by omega) (by omega) (by omega),
+                  hwv_m4,
+                  Or.inr (Or.inl (by rw [hblk1_len]; dsimp [matchCur, opCur]; omega)),
+                  by rw [hblk1_len]; dsimp [opCur, fastOend, oendCur] at hop_lt_fo hoend_lt ⊢; omega,
+                  by rw [hblk1_len]; dsimp [matchCur, opCur, fastOend, oendCur] at hop_lt_fo hoend_lt ⊢; omega⟩
+              · intro t5 v5 m5 hpost5 _
+                apply wp_mem_wf; intro hwf5
+                dsimp only [memcpySpec] at hpost5
+                rcases hpost5 with ⟨rfl, -, hcop5, hmod5⟩
+                rw [hblk1_len] at hmod5
+                have hK5 : PermsGe (fun _ _ => True) m₀ m5 := pk_link hK4 hmod5
+                have hnext5 : m₀.nextblock + 46 ≤ m5.nextblock := Nat.le_trans hnext4 hmod5.unch.nextblock
+                have hL5 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m5 _ :=
+                  (loc_modifies hL4 hmod5.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
+                    fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
+                have hConsts5 : Lz4Consts m5 := consts_of_modif_dst hwf4 hConsts4 hmod5 hbInc hbDec hbRvl
+                have hSrc5 : BytesIn m5 x.bSrc x.srcOff x.srcBytes :=
+                  hmod5.bytesIn hwf4 hSrc4 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
+                    rcases hdisj hsrcPos houtPos with hne | hle | hge
+                    · exact hne hb
+                    · omega
+                    · omega
+                have hHistPrev5 : BytesIn m5 x.bDst ((x.dstOff - 65535 : Nat) : Int) hist :=
+                  hmod5.bytesIn hwf4 hHist4' fun i h1 h2 ⟨_, hlo, _⟩ => by
+                    simp only [hist, List.length_append, hpre_len] at h2; omega
+                have hHist5 : BytesIn m5 x.bDst ((x.dstOff - 65535 : Nat) : Int) (hist ++ blk1) := by
+                  simpa [hist, List.append_assoc] using bytesIn_prefix_extend h64 hpre_len hHistPrev5 hcop5
+                have hW5 : Mem.rangePerm m5 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                  hmod5.rangePerm hwf4 hW4 fun _ _ _ => trivial
+                refine wp_det det_val_do (wp_det det_skip_seq ?_)
+                -- 2nd `LZ4_memcpy(op + 32, match + 32, 32)`
+                let blk2 := ((hist ++ blk1).drop (hist.length - offset + 32)).take 32
+                have hblk2_len : blk2.length = 32 := by simp [blk2, hist, hhist_len, hblk1_len]; omega
+                have hblk2_in : BytesIn m5 x.bDst (matchCur + 32) blk2 := by
+                  have hw := bytesIn_window hHist5 (hist.length - offset + 32) 32
+                    (by simp [hist, hhist_len, hblk1_len]; omega)
+                  have hoff_m : ((x.dstOff - 65535 : Nat) : Int) + ((hist.length - offset + 32 : Nat) : Int) =
+                      ((matchCur + 32 : Nat) : Int) := by dsimp [matchCur, opCur, hist]; rw [hhist_len]; omega
+                  rwa [hoff_m] at hw
+                refine wp_det det_seq (wp_det det_do ?_)
+                have hev_op5 := ev_loc_of_getElem? hL5 (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+                have hev_m5 := ev_loc_of_getElem? hL5 (x := 1362219670) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+                have hev_op32 : Cstrategy.EvalSimpleRvalue ge e m5
+                    (.Ebinop .Oadd (.Evalof (.Evar 5720 T3) T3) (.Eval (.Vint (Wrd.repr 32 32)) T17) T3)
+                    (.Vptr x.bDst (Ptrofs.repr (opCur + 32))) := by
+                  refine ev_binop hev_op5 (.esr_val _ _) ?_
+                  have h := semAdd_T3_int ge.genvCenv (b := x.bDst) (s := opCur) (d := 32) ⟨by omega, by omega⟩ m5
+                  have heq : (opCur : Int) + 32 = ((opCur + 32 : Nat) : Int) := by omega
+                  rwa [heq] at h
+                have hev_m32 : Cstrategy.EvalSimpleRvalue ge e m5
+                    (.Ebinop .Oadd (.Evalof (.Evar 1362219670 T3) T3) (.Eval (.Vint (Wrd.repr 32 32)) T17) T3)
+                    (.Vptr x.bDst (Ptrofs.repr (matchCur + 32))) := by
+                  refine ev_binop hev_m5 (.esr_val _ _) ?_
+                  have h := semAdd_T3_int ge.genvCenv (b := x.bDst) (s := matchCur) (d := 32) ⟨by omega, by omega⟩ m5
+                  have heq : (matchCur : Int) + 32 = ((matchCur + 32 : Nat) : Int) := by omega
+                  rwa [heq] at h
+                csp_call (memcpy_ok S hC)
+                refine ⟨⟨x.bDst, opCur + 32, x.bDst, matchCur + 32, blk2⟩, ?_, ?_⟩
+                · spec_open
+                  have hwv_m5 : Mem.weakValidPointer m5 x.bDst (matchCur + 32) = true := by
+                    have hlen5 : (hist ++ blk1).length = 65535 + curOut.length + 32 := by
+                      rw [List.length_append, hhist_len, hblk1_len]
+                    have hlo : ((x.dstOff - 65535 : Nat) : Int) ≤ ((matchCur + 32 : Nat) : Int) := by
+                      dsimp [matchCur, opCur]; omega
+                    have hhi : ((matchCur + 32 : Nat) : Int) ≤
+                        ((x.dstOff - 65535 : Nat) : Int) + ((hist ++ blk1).length : Int) := by
+                      rw [hlen5]; dsimp [matchCur, opCur]; omega
+                    have hpos : 0 < (hist ++ blk1).length := by rw [hlen5]; omega
+                    exact weakValid_of_bytesIn hHist5 hlo hhi hpos
+                  exact ⟨by rw [hblk2_len]; step_val, hblk2_in,
+                    rangePerm_sub hW5 (by omega) (by rw [hblk2_len]; omega),
+                    weakValid_of_rangePerm_le hW5 (by omega) (by omega) (by omega),
+                    hwv_m5,
+                    Or.inr (Or.inl (by rw [hblk2_len]; dsimp [matchCur, opCur]; omega)),
+                    by rw [hblk2_len]; dsimp [opCur, fastOend, oendCur] at hop_lt_fo hoend_lt ⊢; omega,
+                    by rw [hblk2_len]; dsimp [matchCur, opCur, fastOend, oendCur] at hop_lt_fo hoend_lt ⊢; omega⟩
+                · intro t6 v6 m6 hpost6 _
+                  apply wp_mem_wf; intro hwf6
+                  dsimp only [memcpySpec] at hpost6
+                  rcases hpost6 with ⟨rfl, -, hcop6, hmod6⟩
+                  rw [hblk2_len] at hmod6
+                  have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hmod6
+                  have hnext6 : m₀.nextblock + 46 ≤ m6.nextblock := Nat.le_trans hnext5 hmod6.unch.nextblock
+                  have hL6 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m6 _ :=
+                    (loc_modifies hL5 hmod6.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
+                      fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
+                  have hConsts6 : Lz4Consts m6 := consts_of_modif_dst hwf5 hConsts5 hmod6 hbInc hbDec hbRvl
+                  have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes :=
+                    hmod6.bytesIn hwf5 hSrc5 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
+                      rcases hdisj hsrcPos houtPos with hne | hle | hge
+                      · exact hne hb
+                      · omega
+                      · omega
+                  have hHistPrev6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (hist ++ blk1) :=
+                    hmod6.bytesIn hwf5 hHist5 fun i h1 h2 ⟨_, hlo, _⟩ => by
+                      simp only [List.length_append, hist, hpre_len, hblk1_len] at h2; omega
+                  have hHist64 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (hist ++ (blk1 ++ blk2)) := by
+                    have hcop6' : BytesIn m6 x.bDst
+                        (((x.dstOff - 65535 : Nat) : Int) + ((hist ++ blk1).length : Int)) blk2 := by
+                      have hoff_m : ((x.dstOff - 65535 : Nat) : Int) + ((hist ++ blk1).length : Int) =
+                          ((opCur + 32 : Nat) : Int) := by
+                        rw [List.length_append, hhist_len, hblk1_len]; dsimp [opCur]; omega
+                      rw [hoff_m]
+                      exact hcop6
+                    have happ : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) ((hist ++ blk1) ++ blk2) :=
+                      @bytesIn_append m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (hist ++ blk1) blk2 hHistPrev6 hcop6'
+                    rwa [List.append_assoc] at happ
+                  let newOut := curOut ++ applyMatch hist offset ml1
+                  have hnewOut_len : newOut.length = curOut.length + ml1 := by
+                    dsimp only [newOut]
+                    rw [List.length_append, applyMatch_length (by rw [hhist_len]; omega)]
+                  have hnewOp_eq : opCur + ml1 = x.dstOff + newOut.length := by rw [hnewOut_len]; omega
+                  have hsteps_new : Lz4Steps x.prefix64k x.srcBytes 0 [] ipAfterS newOut := by
+                    refine .step hSteps ?_
+                    simpa [newOut, hist, curOut, List.append_assoc] using hStep4
+                  have hHist6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) := by
+                    have h64_eq : (blk1 ++ blk2).take ml1 = applyMatch hist offset ml1 :=
+                      memcpy32_twice_eq_applyMatch hist hoff32 (by rw [hhist_len]; omega) (by dsimp [ml1]; omega)
+                    have hlen64 : (hist ++ (blk1 ++ blk2)).length = hist.length + 64 := by
+                      simp only [List.length_append, hblk1_len, hblk2_len]
+                    have htk := bytesIn_window hHist64 0 (hist.length + ml1)
+                      (by rw [hlen64]; dsimp [ml1]; omega)
+                    have htake_eq : ((hist ++ (blk1 ++ blk2)).drop 0).take (hist.length + ml1) =
+                        x.prefix64k ++ newOut := by
+                      rw [List.drop_zero, List.take_append,
+                        List.take_of_length_le (by omega : hist.length ≤ hist.length + ml1),
+                        show hist.length + ml1 - hist.length = ml1 by omega, h64_eq]
+                      simp only [hist, newOut, List.append_assoc]
+                    rw [htake_eq] at htk
+                    have h0 : ((x.dstOff - 65535 : Nat) : Int) + ((0 : Nat) : Int) =
+                        ((x.dstOff - 65535 : Nat) : Int) := by omega
+                    rwa [h0] at htk
+                  have hW6 : Mem.rangePerm m6 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                    hmod6.rangePerm hwf5 hW5 fun _ _ _ => trivial
+                  refine wp_det det_val_do (wp_det det_skip_seq ?_)
+                  -- `op += ml;`
+                  refine wp_det det_seq (wp_det det_do ?_)
+                  have hev_ml6 := ev_loc_of_getElem? hL6 (x := 5462) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+                  have hadd_op6 : semBinaryOperation ge.genvCenv .Oadd
+                      (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 ml1)) T8 m6 =
+                      some (.Vptr x.bDst (Ptrofs.repr (opCur + ml1))) := by
+                    have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := ml1) (by omega) m6
+                    have heq : (opCur : Int) + (ml1 : Int) = ((opCur + ml1 : Nat) : Int) := by omega
+                    rwa [heq] at h
+                  refine wp_assignop_loc_at' (C := id) rfl hL6 (x := 5720) (by decide) rfl rfl rfl rfl rfl
+                    hev_ml6 hadd_op6 rfl fun m7 hL7 hst7 => ?_
+                  have hlink7 := local_store_link hst7
+                  have hwf7 : Mem.Wf m7 := Mem.wf_store_of_success hwf6 hst7
+                  have hK7 : PermsGe (fun _ _ => True) m₀ m7 := pk_link hK6 hlink7
+                  have hnext7 : m₀.nextblock + 46 ≤ m7.nextblock := Nat.le_trans hnext6 hlink7.unch.nextblock
+                  have hConsts7 : Lz4Consts m7 :=
+                    consts_of_local_store hL.wf₀ hConsts0 hConsts6 (Nat.le_trans (Nat.le_add_right _ _) hnext6) hst7
+                  have hSrc7 : BytesIn m7 x.bSrc x.srcOff x.srcBytes := hlink7.bytesIn hwf6 hSrc6 fun _ _ _ => hbSrc_lt
+                  have hHist7 : BytesIn m7 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ newOut) :=
+                    hlink7.bytesIn hwf6 hHist6 fun _ _ _ => hbDst_lt
+                  have hW7 : Mem.rangePerm m7 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                    hlink7.rangePerm hwf6 hW6 fun _ _ _ => trivial
+                  refine wp_det det_val_do (wp_det det_skip_seq ?_)
+                  -- `continue;` propagates out of the 2 enclosing `Kseq` frames into `hC_k.cont`!
+                  refine wp_det det_continue_seq (wp_det det_continue_seq ?_)
+                  have hL_fast : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m7
+                      (frame64k x
+                        (some (x.srcOff + ipAfterS)) (some iendCur)
+                        (some (x.dstOff + newOut.length)) (some oendCur)
+                        none none none none none none none (some fastOend) (some fastIend)) := by
+                    refine loc_weaken_vals hL7 rfl fun i v hv => ?_
+                    match i with
+                    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 | 26 | 27 => exact hv
+                    | 13 =>
+                      have hv' : v = .Vptr x.bDst (Ptrofs.repr (opCur + ml1)) := by
+                        have := Option.some.inj (Option.some.inj hv); rw [← hnewOp_eq] at this; exact this.symm
+                      subst hv'; rfl
+                    | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 |
+                      34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+                    | _ + 46 => cases hv
+                  exact hC_k.cont E0 m7 ⟨rfl, hsrcPos, houtPos, hsrc23, hout64, ipAfterS, newOut,
+                    ⟨by omega, by omega, hsteps_new, hHist7, hSrc7, hW7, hConsts7, hK7, hwf7, hnext7⟩,
+                    by omega, hL_fast⟩ n hn
+            · rw [show decide (ml1 < remFO) = false by simp [hml_lt_rem]] at hev_ml_lt
+              refine wp_paren_at
+                (C := fun r => .Eparen (.Ebinop .One r (.Eval (.Vint (Wrd.repr 32 0)) T17) T17) typeBool T17)
+                rfl hev_ml_lt rfl ?_
+              refine wp_paren_at (C := id) rfl (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl ?_
+              refine wp_det (det_val_if (b := false) rfl) hfall_long
+          · rw [show decide ((opCur : Int) < (fastOend : Int)) = false by simp; omega] at hev_op_lt_fo
+            refine wp_seqand_at
+              (C := fun r => .Eparen (.Ebinop .One r (.Eval (.Vint (Wrd.repr 32 0)) T17) T17) typeBool T17)
+              rfl hev_op_lt_fo (b := false) rfl ?_
+            refine wp_paren_at (C := id) rfl (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl ?_
+            refine wp_det (det_val_if (b := false) rfl) hfall_long
+        · rw [show decide (32 ≤ offset) = false by simp [hoff32]] at hev_off_ge32
+          refine wp_paren_at
+            (C := fun r => .Eseqand (.Eseqand (.Eparen (.Ebinop .One r (.Eval (.Vint (Wrd.repr 32 0)) T17) T17) typeBool T17) _ T17) _ T17)
+            rfl hev_off_ge32 rfl ?_
+          refine wp_paren_at (C := fun r => .Eseqand (.Eseqand r _ T17) _ T17)
+            rfl (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl ?_
+          refine wp_seqand_at (C := fun r => .Eseqand r _ T17) rfl (.esr_val _ _) (b := false) rfl ?_
+          refine wp_seqand_at (C := id) rfl (.esr_val _ _) (b := false) rfl ?_
+          refine wp_det (det_val_if (b := false) rfl) hfall_long
+      · rw [show decide (sByte.toNat ≤ 45) = false by simp [hs45]] at hev_s_le45
+        refine wp_seqand_at
+          (C := fun r => .Eseqand (.Eseqand (.Eparen (.Ebinop .One r (.Eval (.Vint (Wrd.repr 32 0)) T17) T17) typeBool T17) _ T17) _ T17)
+          rfl hev_s_le45 (b := false) rfl ?_
+        refine wp_paren_at (C := fun r => .Eseqand (.Eseqand r _ T17) _ T17)
+          rfl (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl ?_
+        refine wp_seqand_at (C := fun r => .Eseqand r _ T17) rfl (.esr_val _ _) (b := false) rfl ?_
+        refine wp_seqand_at (C := id) rfl (.esr_val _ _) (b := false) rfl ?_
+        refine wp_det (det_val_if (b := false) rfl) hfall_long
+set_option maxHeartbeats 900000 in
+/-- `TripleG` for the entire fast-loop body `sFastLoopBody`. -/
 theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc S)
     (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem)
     (hValid : Decompress64kValid m₀ x) :
     TripleG (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v)
       fn_LZ4_decompress_generic e (labelInv x e m₀)
       (FastLoopInv x e m₀) sFastLoopBody
-      (FastLoopInv x e m₀) (SafeEntryInv x e m₀) (FastLoopInv x e m₀) := by
+      (FastLoopEndInv x e m₀) (SafeEntryInv x e m₀) (FastLoopEndInv x e m₀) := by
   intro k N hk hLbl hC_k t m hInv
-  rcases hInv with ⟨rfl, hsrcPos, houtPos, hsrc18, hout64, ipRel, mid, hSeq, hip_lt, hmid64, hL⟩
+  rcases hInv with ⟨rfl, hsrcPos, houtPos, hsrc23, hout64, ipRel, mid, hSeq, hip23, hmid64, hL⟩
+  have hip_lt : ipRel < x.srcBytes.length := by omega
   have hValid0 := hValid
   obtain ⟨hConsts0, hbInc, hbDec, hbRvl, _, _, _, _, h64, hpre_len, hpre0,
     hsrc_valid, hout_valid, _, _, hdisj, _, _⟩ := hValid
@@ -1162,6 +1735,7 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   let opCur := x.dstOff + mid.length
   let iendCur := x.srcOff + x.srcBytes.length
   let oendCur := x.dstOff + outCap x
+  let fastIend := iendCur - 23
   let fastOend := oendCur - 64
   intro n hn
   -- Steps 0, 1: two `(void)0` asserts
@@ -1175,7 +1749,7 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hlink1 := local_store_link hst1
   have hwf1 : Mem.Wf m1 := Mem.wf_store_of_success hwf hst1
   have hK1 : PermsGe (fun _ _ => True) m₀ m1 := pk_link hK hlink1
-  have hnext1 : m₀.nextblock + 44 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
+  have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := Nat.le_trans hnext hlink1.unch.nextblock
   have hConsts1 : Lz4Consts m1 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts (Nat.le_trans (Nat.le_add_right _ _) hnext) hst1
   have hSrc1 : BytesIn m1 x.bSrc x.srcOff x.srcBytes := hlink1.bytesIn hwf hSrc fun _ _ _ => hbSrc_lt
@@ -1192,7 +1766,7 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hlink2 := local_store_link hst2
   have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
   have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-  have hnext2 : m₀.nextblock + 44 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+  have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
   have hConsts2 : Lz4Consts m2 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
   have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -1201,7 +1775,7 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hW2 : Mem.rangePerm m2 x.bDst x.dstOff oendCur .Cur .Writable = true :=
     hlink2.rangePerm hwf1 hW1 fun _ _ _ => trivial
   refine wp_det det_val_do (wp_det det_skip_seq ?_)
-  -- Step 4: `token = *ip++;` (slot 28, `1463371293`)
+  -- Step 4: `token = *ip++;` (slot 29, `1463371293`)
   refine wp_det det_seq ?_
   refine step_read_token rfl hL2 hwf2 hbSrc_lt hSrc2 hip_lt hsrcBound rfl
     (tokVar := 1463371293) (by decide) rfl rfl fun m3 m4 hst3 hst4 hL4 => ?_
@@ -1211,8 +1785,8 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
   have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
   have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
-  have hnext3 : m₀.nextblock + 44 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
-  have hnext4 : m₀.nextblock + 44 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+  have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+  have hnext4 : m₀.nextblock + 46 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
   have hConsts3 : Lz4Consts m3 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
   have hConsts4 : Lz4Consts m4 :=
@@ -1228,7 +1802,7 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hW4 : Mem.rangePerm m4 x.bDst x.dstOff oendCur .Cur .Writable = true :=
     hlink4.rangePerm hwf3 hW3 fun _ _ _ => trivial
   refine wp_det det_skip_seq ?_
-  -- Step 5: `ll = token >> 4;` (slot 29, `5461`)
+  -- Step 5: `ll = token >> 4;` (slot 30, `5461`)
   let tok := x.srcBytes[ipRel]'hip_lt
   let ll0 := tok.toNat / 16
   let ipAfterTok := ipRel + 1
@@ -1245,7 +1819,7 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
   have hlink5 := local_store_link hst5
   have hwf5 : Mem.Wf m5 := Mem.wf_store_of_success hwf4 hst5
   have hK5 : PermsGe (fun _ _ => True) m₀ m5 := pk_link hK4 hlink5
-  have hnext5 : m₀.nextblock + 44 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
+  have hnext5 : m₀.nextblock + 46 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
   have hConsts5 : Lz4Consts m5 :=
     consts_of_local_store hL.wf₀ hConsts0 hConsts4 (Nat.le_trans (Nat.le_add_right _ _) hnext4) hst5
   have hSrc5 : BytesIn m5 x.bSrc x.srcOff x.srcBytes := hlink5.bytesIn hwf4 hSrc4 fun _ _ _ => hbSrc_lt
@@ -1257,253 +1831,233 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
       (((frame64k x
         (some (x.srcOff + ipAfterTok)) (some iendCur)
         (some opCur) (some oendCur)
-        none none none none none none none (some fastOend)).set
-        28 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-        29 (some (.Vlong (Wrd.repr 64 ll0)))) := by
+        none none none none none none none (some fastOend) (some fastIend)).set
+        29 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+        30 (some (.Vlong (Wrd.repr 64 ll0)))) := by
     refine loc_weaken_vals hL5_raw rfl fun i v hv => ?_
     match i with
     | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-      26 | 28 | 29 => exact hv
-    | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 27 | 30 | 31 | 32 | 33 | 34 | 35 | 36 |
-      37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-    | _ + 44 => cases hv
+      26 | 27 | 29 | 30 => exact hv
+    | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 28 | 31 | 32 | 33 | 34 | 35 | 36 |
+      37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+    | _ + 46 => cases hv
   refine wp_det det_val_do (wp_det det_skip_seq ?_)
-  -- Step 6: `if (ip > iend - (16 + 1)) { ip--; break; }`
-  refine wp_det det_seq (wp_det det_if ?_)
-  have hev_ip5 := ev_loc_of_getElem? hL5 (x := 5714) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-  have hev_iend5 := ev_loc_of_getElem? hL5 (x := 20280210) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-  have hev_17 : Cstrategy.EvalSimpleRvalue ge e m5
-      (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 16)) T17) (.Eval (.Vint (Wrd.repr 32 1)) T17) T17)
-      (.Vint (Wrd.repr 32 17)) :=
-    ev_binop (.esr_val _ _) (.esr_val _ _) rfl
-  have hev_lim17 : Cstrategy.EvalSimpleRvalue ge e m5
-      (.Ebinop .Osub (.Evalof (.Evar 20280210 T3) T3)
-        (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 16)) T17) (.Eval (.Vint (Wrd.repr 32 1)) T17) T17) T3)
-      (.Vptr x.bSrc (Ptrofs.repr ((iendCur - 17 : Nat) : Int))) := by
-    refine ev_binop hev_iend5 hev_17 ?_
-    have h := semSub_T3_int ge.genvCenv (b := x.bSrc) (s := iendCur) (d := 17) ⟨by omega, by omega⟩ m5
-    have heq : (iendCur : Int) - 17 = ((iendCur - 17 : Nat) : Int) := by omega
-    rwa [heq] at h
-  have hw_ip5 : Mem.weakValidPointer m5 x.bSrc (x.srcOff + ipAfterTok) = true :=
-    weakValid_of_bytesIn hSrc5 (by omega) (by omega) (by omega)
-  have hw_lim17 : Mem.weakValidPointer m5 x.bSrc ((iendCur - 17 : Nat) : Int) = true :=
-    weakValid_of_bytesIn hSrc5 (by omega) (by omega) (by omega)
-  have hev_gt17 : Cstrategy.EvalSimpleRvalue ge e m5
-      (.Ebinop .Ogt (.Evalof (.Evar 5714 T3) T3)
-        (.Ebinop .Osub (.Evalof (.Evar 20280210 T3) T3)
-          (.Ebinop .Oadd (.Eval (.Vint (Wrd.repr 32 16)) T17) (.Eval (.Vint (Wrd.repr 32 1)) T17) T17) T3) T17)
-      (Val.ofBool (decide (((iendCur - 17 : Nat) : Int) < ((x.srcOff + ipAfterTok : Nat) : Int)))) :=
-    ev_binop hev_ip5 hev_lim17 (semGt_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_ip5 hw_lim17)
-  refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_gt17) ?_
-  by_cases hclose : iendCur - 17 < x.srcOff + ipAfterTok
-  · -- Too close to input end: `ip--; break;` -> `SafeEntryInv`!
-    rw [show decide (((iendCur - 17 : Nat) : Int) < ((x.srcOff + ipAfterTok : Nat) : Int)) = true by
-      simp; omega]
-    refine wp_det (det_val_if (b := true) rfl) ?_
-    refine wp_det det_seq (wp_det det_do ?_)
-    have hsub1 : semBinaryOperation ge.genvCenv .Osub
-        (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterTok))) T3 (.Vint (Wrd.repr 32 1)) T17 m5 =
-        some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipRel))) := by
-      have h := semSub_T3_int ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + ipAfterTok : Nat) : Int))
-        (d := 1) ⟨by omega, by omega⟩ m5
-      have heq : ((x.srcOff + ipAfterTok : Nat) : Int) - 1 = ((x.srcOff + ipRel : Nat) : Int) := by omega
-      rwa [heq] at h
-    refine wp_incr_loc_at' (C := id) rfl hL5 (x := 5714) (by decide) rfl rfl rfl rfl rfl
-      hsub1 rfl fun m6 hL6 hst6 => ?_
-    have hlink6 := local_store_link hst6
-    have hwf6 : Mem.Wf m6 := Mem.wf_store_of_success hwf5 hst6
-    have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hlink6
-    have hnext6 : m₀.nextblock + 44 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
-    have hConsts6 : Lz4Consts m6 :=
-      consts_of_local_store hL.wf₀ hConsts0 hConsts5 (Nat.le_trans (Nat.le_add_right _ _) hnext5) hst6
-    have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes := hlink6.bytesIn hwf5 hSrc5 fun _ _ _ => hbSrc_lt
-    have hHist6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
-      hlink6.bytesIn hwf5 hHist5 fun _ _ _ => hbDst_lt
-    have hW6 : Mem.rangePerm m6 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-      hlink6.rangePerm hwf5 hW5 fun _ _ _ => trivial
-    refine wp_det det_val_do (wp_det det_skip_seq (wp_det det_break_seq ?_))
-    have hL_safe : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m6
-        (frame64k x
-          (some (x.srcOff + ipRel)) (some iendCur)
-          (some opCur) (some oendCur)
-          none none none none none none none none) := by
-      refine loc_weaken_vals hL6 rfl fun i v hv => ?_
-      match i with
-      | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
-      | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 |
-        34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-      | _ + 44 => cases hv
-    exact hC_k.brk E0 m6 ⟨rfl, hsrcPos, houtPos, ipRel, mid,
-      ⟨by omega, hmid_le, hsteps, hHist6, hSrc6, hW6, hConsts6, hK6, hwf6, hnext6⟩,
-      hip_lt, hL_safe⟩ n hn
-  · -- At least 17 bytes remain after token (`ipAfterTok + 17 ≤ srcBytes.length`)!
-    have hrem17 : ipAfterTok + 17 ≤ x.srcBytes.length := by omega
-    rw [show decide (((iendCur - 17 : Nat) : Int) < ((x.srcOff + ipAfterTok : Nat) : Int)) = false by
-      simp; omega]
-    refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-    -- Shared continuation after step 7 (literals copied) into steps 8..21 (`step_read_offset` -> `fastAfterOffset_triple`)!
-    have hafter_lits :
-        ∀ (m_ : Mem) (ll ipAfterLL : Nat),
-          DecodeLen x.srcBytes ll0 ipAfterTok ll ipAfterLL →
-          ipAfterLL + ll + 2 < x.srcBytes.length →
-          (mid ++ (x.srcBytes.drop ipAfterLL).take ll).length + 50 ≤ outCap x →
-          BytesIn m_ x.bDst ((x.dstOff - 65535 : Nat) : Int)
-            (x.prefix64k ++ mid ++ (x.srcBytes.drop ipAfterLL).take ll) →
-          BytesIn m_ x.bSrc x.srcOff x.srcBytes →
-          Mem.rangePerm m_ x.bDst x.dstOff oendCur .Cur .Writable = true →
-          Lz4Consts m_ →
-          PermsGe (fun _ _ => True) m₀ m_ →
-          Mem.Wf m_ →
-          m₀.nextblock + 44 ≤ m_.nextblock →
-          Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m_
-            ((frame64k x
-              (some (x.srcOff + (ipAfterLL + ll))) (some iendCur)
-              (some (x.dstOff + (mid ++ (x.srcBytes.drop ipAfterLL).take ll).length)) (some oendCur)
-              none none none none none none none (some fastOend)).set
-              28 (some (.Vint (Wrd.repr 32 tok.toNat)))) →
-          Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
-            (.State fn_LZ4_decompress_generic (dropSeq 8 sFastLoopBody) k e m_) := by
-      intro m_ ll ipAfterLL hdecLL hipOff_lt hcur50 hHist_ hSrc_ hW_ hConsts_ hK_ hwf_ hnext_ hL_
-      refine step_read_offset hS hC hValid0 hsrcPos houtPos hL_ hwf_ hK_ hnext_ hConsts_ hSrc_ hHist_ hW_
-        (by omega) rfl (by omega) rfl rfl
-        fun m_off hoff_lt hop64 hHist_o hSrc_o hW_o hConsts_o hK_o hwf_o hnext_o hL_o => ?_
-      let b0 := x.srcBytes[ipAfterLL + ll]'(by omega)
-      let b1 := x.srcBytes[ipAfterLL + ll + 1]'(by omega)
-      have hL_o' : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m_off
+  -- Shared continuation after step 6 (literals copied, `offset` read, `ip` & `op` updated):
+  -- executes step 7 `match = op - offset;` and delegates to `fastAfterOffset_triple`!
+  have hafter_offset :
+      ∀ (m_ : Mem) (ll ipAfterLL : Nat) (hipOff_margin : ipAfterLL + ll + 2 + 7 ≤ x.srcBytes.length),
+        DecodeLen x.srcBytes ll0 ipAfterTok ll ipAfterLL →
+        (mid ++ (x.srcBytes.drop ipAfterLL).take ll).length + 50 ≤ outCap x →
+        BytesIn m_ x.bDst ((x.dstOff - 65535 : Nat) : Int)
+          (x.prefix64k ++ mid ++ (x.srcBytes.drop ipAfterLL).take ll) →
+        BytesIn m_ x.bSrc x.srcOff x.srcBytes →
+        Mem.rangePerm m_ x.bDst x.dstOff oendCur .Cur .Writable = true →
+        Lz4Consts m_ →
+        PermsGe (fun _ _ => True) m₀ m_ →
+        Mem.Wf m_ →
+        m₀.nextblock + 46 ≤ m_.nextblock →
+        Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m_
           ((frame64k x
             (some (x.srcOff + (ipAfterLL + ll + 2))) (some iendCur)
             (some (x.dstOff + (mid ++ (x.srcBytes.drop ipAfterLL).take ll).length)) (some oendCur)
-            none none none none
-            (some (x.dstOff + (mid ++ (x.srcBytes.drop ipAfterLL).take ll).length - readLE16Nat b0 b1))
-            (some (readLE16Nat b0 b1)) none (some fastOend)).set
-            28 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
-        refine loc_weaken_vals hL_o rfl fun i v hv => ?_
-        match i with
-        | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-          21 | 22 | 26 | 28 => exact hv
-        | 17 | 18 | 19 | 20 | 23 | 24 | 25 | 27 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
-          39 | 40 | 41 | 42 | 43 => cases hv
-        | _ + 44 => cases hv
-      exact fastAfterOffset_triple S hS hC x e m₀ hValid0 hsrcPos houtPos hsrc18 hout64
-        hip_lt (by rw [List.getElem?_eq_getElem hip_lt]) hdecLL hipOff_lt
-        (List.getElem?_eq_getElem (by omega)) (List.getElem?_eq_getElem (by omega))
-        hcur50 hsteps hk hLbl hC_k hHist_o hSrc_o hW_o hConsts_o hK_o hwf_o hnext_o hL_o' n hn
-    -- Step 7: `if (ll == 15) { ... } else { LZ4_memcpy(op, ip, 16); ip += ll; op += ll; }`
-    refine wp_det det_seq (wp_det det_if ?_)
-    have hev_ll5 := ev_loc_of_getElem? hL5 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-    have hev_15 : Cstrategy.EvalSimpleRvalue ge e m5
+            none none none none none
+            (some (readLE16Nat (x.srcBytes[ipAfterLL + ll]'(by omega))
+                               (x.srcBytes[ipAfterLL + ll + 1]'(by omega)))) none
+            (some fastOend) (some fastIend)).set
+            29 (some (.Vint (Wrd.repr 32 tok.toNat)))) →
+        Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
+          (.State fn_LZ4_decompress_generic (dropSeq 7 sFastLoopBody) k e m_) := by
+    intro m_ ll ipAfterLL hipOff_margin hdecLL hcur50 hHist_ hSrc_ hW_ hConsts_ hK_ hwf_ hnext_ hL_
+    let b0 := x.srcBytes[ipAfterLL + ll]'(by omega)
+    let b1 := x.srcBytes[ipAfterLL + ll + 1]'(by omega)
+    let offset := readLE16Nat b0 b1
+    have hoff_lt : offset < 65536 := by
+      unfold offset readLE16Nat; have := b0.toNat_lt; have := b1.toNat_lt; omega
+    let curLen := (mid ++ (x.srcBytes.drop ipAfterLL).take ll).length
+    -- Step 7: `match = op - offset;` (slot 21, `1362219670`)
+    refine wp_det det_seq (wp_det det_do ?_)
+    have hev_op_ := ev_loc_of_getElem? hL_ (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_off_ := ev_loc_of_getElem? hL_ (x := 100100273112) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+    have hsub_match : semBinaryOperation ge.genvCenv .Osub
+        (.Vptr x.bDst (Ptrofs.repr (x.dstOff + curLen))) T3 (.Vlong (Wrd.repr 64 offset)) T8 m_ =
+        some (.Vptr x.bDst (Ptrofs.repr ((x.dstOff + curLen - offset : Nat) : Int))) := by
+      have h := semSub_T3_u64 ge.genvCenv (b := x.bDst) (s := ((x.dstOff + curLen : Nat) : Int))
+        (u := offset) (by omega) m_
+      have heq : ((x.dstOff + curLen : Nat) : Int) - (offset : Int) =
+          ((x.dstOff + curLen - offset : Nat) : Int) := by omega
+      rwa [heq] at h
+    refine wp_set_loc_at' (C := id) rfl hL_ (x := 1362219670) (by decide) rfl rfl rfl rfl
+      (ev_binop hev_op_ hev_off_ hsub_match) rfl rfl fun m_o hL_o_raw hst_o => ?_
+    have hlink_o := local_store_link hst_o
+    have hwf_o : Mem.Wf m_o := Mem.wf_store_of_success hwf_ hst_o
+    have hK_o : PermsGe (fun _ _ => True) m₀ m_o := pk_link hK_ hlink_o
+    have hnext_o : m₀.nextblock + 46 ≤ m_o.nextblock := Nat.le_trans hnext_ hlink_o.unch.nextblock
+    have hConsts_o : Lz4Consts m_o :=
+      consts_of_local_store hL.wf₀ hConsts0 hConsts_ (Nat.le_trans (Nat.le_add_right _ _) hnext_) hst_o
+    have hSrc_o : BytesIn m_o x.bSrc x.srcOff x.srcBytes := hlink_o.bytesIn hwf_ hSrc_ fun _ _ _ => hbSrc_lt
+    have hHist_o : BytesIn m_o x.bDst ((x.dstOff - 65535 : Nat) : Int)
+        (x.prefix64k ++ mid ++ (x.srcBytes.drop ipAfterLL).take ll) :=
+      hlink_o.bytesIn hwf_ hHist_ fun _ _ _ => hbDst_lt
+    have hW_o : Mem.rangePerm m_o x.bDst x.dstOff oendCur .Cur .Writable = true :=
+      hlink_o.rangePerm hwf_ hW_ fun _ _ _ => trivial
+    have hL_o' : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m_o
+        ((frame64k x
+          (some (x.srcOff + (ipAfterLL + ll + 2))) (some iendCur)
+          (some (x.dstOff + curLen)) (some oendCur)
+          none none none none
+          (some (x.dstOff + curLen - offset)) (some offset) none (some fastOend) (some fastIend)).set
+          29 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
+      refine loc_weaken_vals hL_o_raw rfl fun i v hv => ?_
+      match i with
+      | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
+        21 | 22 | 26 | 27 | 29 => exact hv
+      | 17 | 18 | 19 | 20 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 |
+        39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+      | _ + 46 => cases hv
+    refine wp_det det_val_do (wp_det det_skip_seq ?_)
+    exact fastAfterOffset_triple S hS hC x e m₀ hValid0 hsrcPos houtPos hsrc23 hout64
+      hip_lt (by rw [List.getElem?_eq_getElem hip_lt]) hdecLL hipOff_margin
+      (List.getElem?_eq_getElem (by omega)) (List.getElem?_eq_getElem (by omega))
+      hcur50 hsteps hk hLbl hC_k hHist_o hSrc_o hW_o hConsts_o hK_o hwf_o hnext_o hL_o' n hn
+  -- Step 6: `if (unlikely(ll == 15)) { ... } else { LZ4_memcpy(op, ip, 16); offset = LZ4_readLE16(ip + ll); ip += ll + 2; op += ll; }`
+  refine wp_det det_seq (wp_det det_if ?_)
+  have hev_ip5 := ev_loc_of_getElem? hL5 (x := 5714) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_ll5 := ev_loc_of_getElem? hL5 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_15 : Cstrategy.EvalSimpleRvalue ge e m5
+      (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
+        (.Ebinop .Osub (.Eval (.Vint (Wrd.repr 32 8)) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T0)
+        (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
+      (.Vint (Wrd.repr 32 15)) :=
+    ev_binop (ev_binop (.esr_val _ _) (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl)
+      (.esr_val _ _) rfl
+  have hev_ll_eq15 : Cstrategy.EvalSimpleRvalue ge e m5
+      (.Ebinop .One (.Ebinop .Oeq (.Evalof (.Evar 5461 T8) T8)
         (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
           (.Ebinop .Osub (.Eval (.Vint (Wrd.repr 32 8)) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T0)
-          (.Eval (.Vint (Wrd.repr 32 1)) T17) T0)
-        (.Vint (Wrd.repr 32 15)) :=
-      ev_binop (ev_binop (.esr_val _ _) (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl)
-        (.esr_val _ _) rfl
-    have hev_ll_eq15 : Cstrategy.EvalSimpleRvalue ge e m5
-        (.Ebinop .Oeq (.Evalof (.Evar 5461 T8) T8)
-          (.Ebinop .Osub (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T0)
-            (.Ebinop .Osub (.Eval (.Vint (Wrd.repr 32 8)) T17) (.Eval (.Vint (Wrd.repr 32 4)) T17) T17) T0)
-            (.Eval (.Vint (Wrd.repr 32 1)) T17) T0) T17)
-        (Val.ofBool (decide (ll0 = 15))) :=
-      ev_binop hev_ll5 hev_15 (sem_u64_eq_u32 ge.genvCenv (a := ll0) (u := 15) (by omega) (by decide) m5)
-    refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ll_eq15) ?_
-    cases hll_case : decide (ll0 = 15) with
-    | false =>
-      have hll_lt15 : ll0 < 15 := by have : ll0 ≠ 15 := of_decide_eq_false hll_case; omega
-      refine wp_det (det_val_if (b := false) rfl) ?_
-      -- `LZ4_memcpy(op, ip, 16); ip += ll; op += ll;`
-      let copy16 := (x.srcBytes.drop ipAfterTok).take 16
-      have hcopy16_len : copy16.length = 16 := by simp [copy16]; omega
-      have hcopy16_in : BytesIn m5 x.bSrc ((x.srcOff + ipAfterTok : Nat) : Int) copy16 := by
-        have hw := bytesIn_window hSrc5 ipAfterTok 16 (by omega)
-        have hoff : (x.srcOff : Int) + (ipAfterTok : Int) = ((x.srcOff + ipAfterTok : Nat) : Int) := by omega
+          (.Eval (.Vint (Wrd.repr 32 1)) T17) T0) T17)
+        (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
+      (Val.ofBool (decide (ll0 = 15))) :=
+    ev_binop (ev_binop hev_ll5 hev_15 (sem_u64_eq_u32 ge.genvCenv (a := ll0) (u := 15) (by omega) (by decide) m5))
+      (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m5)
+  refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ll_eq15) ?_
+  cases hll_case : decide (ll0 = 15) with
+  | false =>
+    have hll_lt15 : ll0 < 15 := by have : ll0 ≠ 15 := of_decide_eq_false hll_case; omega
+    refine wp_det (det_val_if (b := false) rfl) ?_
+    -- `LZ4_memcpy(op, ip, 16); offset = LZ4_readLE16(ip + ll); ip += ll + 2; op += ll;`
+    let copy16 := (x.srcBytes.drop ipAfterTok).take 16
+    have hcopy16_len : copy16.length = 16 := by simp [copy16]; omega
+    have hcopy16_in : BytesIn m5 x.bSrc ((x.srcOff + ipAfterTok : Nat) : Int) copy16 := by
+      have hw := bytesIn_window hSrc5 ipAfterTok 16 (by omega)
+      have hoff : (x.srcOff : Int) + (ipAfterTok : Int) = ((x.srcOff + ipAfterTok : Nat) : Int) := by omega
+      rwa [hoff] at hw
+    refine wp_det det_seq (wp_det det_do ?_)
+    csp_call (memcpy_ok S hC)
+    refine ⟨⟨x.bDst, opCur, x.bSrc, x.srcOff + ipAfterTok, copy16⟩, ?_, ?_⟩
+    · spec_open
+      refine ⟨by rw [hcopy16_len]; step_val, hcopy16_in,
+        rangePerm_sub hW5 (by omega) (by rw [hcopy16_len]; omega),
+        weakValid_of_rangePerm_le hW5 (by omega) (by omega) (by omega),
+        weakValid_of_bytesIn hSrc5 (by omega) (by omega) (by omega),
+        ?_, by rw [hcopy16_len]; omega, by rw [hcopy16_len]; omega⟩
+      rcases hdisj hsrcPos houtPos with hne | hle | hge
+      · exact Or.inl hne
+      · exact Or.inr (Or.inl (by rw [hcopy16_len]; omega))
+      · exact Or.inr (Or.inr (by rw [hcopy16_len]; omega))
+    · intro t6 v6 m6 hpost6 _
+      apply wp_mem_wf; intro hwf6
+      dsimp only [memcpySpec] at hpost6
+      rcases hpost6 with ⟨rfl, -, hcop16, hmod6⟩
+      rw [hcopy16_len] at hmod6
+      have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hmod6
+      have hnext6 : m₀.nextblock + 46 ≤ m6.nextblock := Nat.le_trans hnext5 hmod6.unch.nextblock
+      have hL6 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m6 _ :=
+        (loc_modifies hL5 hmod6.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
+          fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
+      have hConsts6 : Lz4Consts m6 := consts_of_modif_dst hwf5 hConsts5 hmod6 hbInc hbDec hbRvl
+      have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes :=
+        hmod6.bytesIn hwf5 hSrc5 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
+          rcases hdisj hsrcPos houtPos with hne | hle | hge
+          · exact hne hb
+          · omega
+          · omega
+      have hHistPrev6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
+        hmod6.bytesIn hwf5 hHist5 fun i h1 h2 ⟨_, hlo, _⟩ => by
+          simp only [List.length_append, hpre_len] at h2; omega
+      let lits := (x.srcBytes.drop ipAfterTok).take ll0
+      have hlits_len : lits.length = ll0 := by simp [lits]; omega
+      have hlits_in6 : BytesIn m6 x.bDst opCur lits := by
+        have htk := bytesIn_window hcop16 0 ll0 (by rw [hcopy16_len]; omega)
+        have heq : (copy16.drop 0).take ll0 = lits := by
+          simp only [List.drop_zero, copy16, lits, List.take_take, Nat.min_eq_left (by omega : ll0 ≤ 16)]
+        rw [heq] at htk
+        have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
+        rwa [h0] at htk
+      have hHist6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) := by
+        simpa [List.append_assoc] using bytesIn_prefix_extend h64 hpre_len hHistPrev6 hlits_in6
+      have hW6 : Mem.rangePerm m6 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+        hmod6.rangePerm hwf5 hW5 fun _ _ _ => trivial
+      refine wp_det det_val_do (wp_det det_skip_seq ?_)
+      -- `offset = LZ4_readLE16(ip + ll);`
+      let b0 := x.srcBytes[ipAfterTok + ll0]'(by omega)
+      let b1 := x.srcBytes[ipAfterTok + ll0 + 1]'(by omega)
+      let off6 := readLE16Nat b0 b1
+      have hoff6_lt : off6 < 65536 := by
+        unfold off6 readLE16Nat; have := b0.toNat_lt; have := b1.toNat_lt; omega
+      have h2_in6 : BytesIn m6 x.bSrc ((x.srcOff + (ipAfterTok + ll0) : Nat) : Int) [b0, b1] := by
+        have hw := bytesIn_window hSrc6 (ipAfterTok + ll0) 2 (by omega)
+        have heq : (x.srcBytes.drop (ipAfterTok + ll0)).take 2 = [b0, b1] := by
+          apply List.ext_getElem
+          · simp; omega
+          · intro i hi1 hi2
+            rcases (by simp at hi2; omega : i = 0 ∨ i = 1) with rfl | rfl
+            · simp [b0]
+            · simp [b1]
+        rw [heq] at hw
+        have hoff : (x.srcOff : Int) + ((ipAfterTok + ll0 : Nat) : Int) =
+            ((x.srcOff + (ipAfterTok + ll0) : Nat) : Int) := by omega
         rwa [hoff] at hw
       refine wp_det det_seq (wp_det det_do ?_)
-      csp_call (memcpy_ok S hC)
-      refine ⟨⟨x.bDst, opCur, x.bSrc, x.srcOff + ipAfterTok, copy16⟩, ?_, ?_⟩
+      have hev_ip6 := ev_loc_of_getElem? hL6 (x := 5714) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_ll6 := ev_loc_of_getElem? hL6 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+      have hev_ip_ll : Cstrategy.EvalSimpleRvalue ge e m6
+          (.Ebinop .Oadd (.Evalof (.Evar 5714 T3) T3) (.Evalof (.Evar 5461 T8) T8) T3)
+          (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterTok + ll0)))) := by
+        refine ev_binop hev_ip6 hev_ll6 ?_
+        have h := semAdd_T3_u64 ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + ipAfterTok : Nat) : Int))
+          (u := ll0) (by omega) m6
+        have heq : ((x.srcOff + ipAfterTok : Nat) : Int) + (ll0 : Int) =
+            ((x.srcOff + (ipAfterTok + ll0) : Nat) : Int) := by omega
+        rwa [heq] at h
+      csp_call (LZ4_readLE16_ok S hS hC)
+      refine ⟨⟨x.bSrc, x.srcOff + (ipAfterTok + ll0), b0, b1⟩, ?_, ?_⟩
       · spec_open
-        refine ⟨by rw [hcopy16_len]; step_val, hcopy16_in,
-          rangePerm_sub hW5 (by omega) (by rw [hcopy16_len]; omega),
-          weakValid_of_rangePerm_le hW5 (by omega) (by omega) (by omega),
-          weakValid_of_bytesIn hSrc5 (by omega) (by omega) (by omega),
-          ?_, by rw [hcopy16_len]; omega, by rw [hcopy16_len]; omega⟩
-        rcases hdisj hsrcPos houtPos with hne | hle | hge
-        · exact Or.inl hne
-        · exact Or.inr (Or.inl (by rw [hcopy16_len]; omega))
-        · exact Or.inr (Or.inr (by rw [hcopy16_len]; omega))
-      · intro t6 v6 m6 hpost6 _
-        apply wp_mem_wf; intro hwf6
-        dsimp only [memcpySpec] at hpost6
-        rcases hpost6 with ⟨rfl, -, hcop16, hmod6⟩
-        rw [hcopy16_len] at hmod6
-        have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hmod6
-        have hnext6 : m₀.nextblock + 44 ≤ m6.nextblock := Nat.le_trans hnext5 hmod6.unch.nextblock
-        have hL6 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m6 _ :=
-          (loc_modifies hL5 hmod6.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
-            fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
-        have hConsts6 : Lz4Consts m6 := consts_of_modif_dst hwf5 hConsts5 hmod6 hbInc hbDec hbRvl
-        have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes :=
-          hmod6.bytesIn hwf5 hSrc5 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
-            rcases hdisj hsrcPos houtPos with hne | hle | hge
-            · exact hne hb
-            · omega
-            · omega
-        have hHistPrev6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
-          hmod6.bytesIn hwf5 hHist5 fun i h1 h2 ⟨_, hlo, _⟩ => by
-            simp only [List.length_append, hpre_len] at h2; omega
-        let lits := (x.srcBytes.drop ipAfterTok).take ll0
-        have hlits_len : lits.length = ll0 := by simp [lits]; omega
-        have hlits_in6 : BytesIn m6 x.bDst opCur lits := by
-          have htk := bytesIn_window hcop16 0 ll0 (by rw [hcopy16_len]; omega)
-          have heq : (copy16.drop 0).take ll0 = lits := by
-            simp only [List.drop_zero, copy16, lits, List.take_take, Nat.min_eq_left (by omega : ll0 ≤ 16)]
-          rw [heq] at htk
-          have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
-          rwa [h0] at htk
-        have hHist6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) := by
-          simpa [List.append_assoc] using bytesIn_prefix_extend h64 hpre_len hHistPrev6 hlits_in6
-        have hW6 : Mem.rangePerm m6 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-          hmod6.rangePerm hwf5 hW5 fun _ _ _ => trivial
-        refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- `ip += ll;`
-        refine wp_det det_seq (wp_det det_do ?_)
-        have hev_ll6 := ev_loc_of_getElem? hL6 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-        have hadd_ip6 : semBinaryOperation ge.genvCenv .Oadd
-            (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterTok))) T3 (.Vlong (Wrd.repr 64 ll0)) T8 m6 =
-            some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterTok + ll0)))) := by
-          have h := semAdd_T3_u64 ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + ipAfterTok : Nat) : Int))
-            (u := ll0) (by omega) m6
-          have heq : ((x.srcOff + ipAfterTok : Nat) : Int) + (ll0 : Int) =
-              ((x.srcOff + (ipAfterTok + ll0) : Nat) : Int) := by omega
-          rwa [heq] at h
-        refine wp_assignop_loc_at' (C := id) rfl hL6 (x := 5714) (by decide) rfl rfl rfl rfl rfl
-          hev_ll6 hadd_ip6 rfl fun m7 hL7 hst7 => ?_
-        have hlink7 := local_store_link hst7
-        have hwf7 : Mem.Wf m7 := Mem.wf_store_of_success hwf6 hst7
-        have hK7 : PermsGe (fun _ _ => True) m₀ m7 := pk_link hK6 hlink7
-        have hnext7 : m₀.nextblock + 44 ≤ m7.nextblock := Nat.le_trans hnext6 hlink7.unch.nextblock
-        have hConsts7 : Lz4Consts m7 :=
-          consts_of_local_store hL.wf₀ hConsts0 hConsts6 (Nat.le_trans (Nat.le_add_right _ _) hnext6) hst7
-        have hSrc7 : BytesIn m7 x.bSrc x.srcOff x.srcBytes := hlink7.bytesIn hwf6 hSrc6 fun _ _ _ => hbSrc_lt
+        exact ⟨rfl, h2_in6, by omega⟩
+      · intro t7 v7 m7 hpost7 _
+        apply wp_mem_wf; intro hwf7
+        dsimp only [read16Spec] at hpost7
+        rcases hpost7 with ⟨rfl, rfl, hpure7⟩
+        have hK7 : PermsGe (fun _ _ => True) m₀ m7 := pk_link hK6 hpure7
+        have hnext7 : m₀.nextblock + 46 ≤ m7.nextblock := Nat.le_trans hnext6 hpure7.unch.nextblock
+        have hL7 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m7 _ :=
+          loc_pure hL6 hpure7
+        have hConsts7 : Lz4Consts m7 := by
+          obtain ⟨hInc_lt, hDec_lt, hRvl_lt⟩ := hConsts0.blocks hL.wf₀
+          refine ⟨fun i hi => ?_, fun i hi => ?_, ?_⟩
+          · exact load_unchanged hpure7.unch (by simp [Mem.validBlock]; bomega) (fun _ _ _ => trivial) (hConsts6.inc32 i hi)
+          · exact load_unchanged hpure7.unch (by simp [Mem.validBlock]; bomega) (fun _ _ _ => trivial) (hConsts6.dec64 i hi)
+          · exact load_unchanged hpure7.unch (by simp [Mem.validBlock]; bomega) (fun _ _ _ => trivial) hConsts6.rvlErr
+        have hSrc7 : BytesIn m7 x.bSrc x.srcOff x.srcBytes := hpure7.bytesIn hwf6 hSrc6 fun _ _ _ => trivial
         have hHist7 : BytesIn m7 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
-          hlink7.bytesIn hwf6 hHist6 fun _ _ _ => hbDst_lt
+          hpure7.bytesIn hwf6 hHist6 fun _ _ _ => trivial
         have hW7 : Mem.rangePerm m7 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-          hlink7.rangePerm hwf6 hW6 fun _ _ _ => trivial
-        refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- `op += ll;`
-        refine wp_det det_do ?_
-        have hev_ll7 := ev_loc_of_getElem? hL7 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-        have hadd_op7 : semBinaryOperation ge.genvCenv .Oadd
-            (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 ll0)) T8 m7 =
-            some (.Vptr x.bDst (Ptrofs.repr (opCur + ll0))) := by
-          have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := ll0) (by omega) m7
-          have heq : (opCur : Int) + (ll0 : Int) = ((opCur + ll0 : Nat) : Int) := by omega
-          rwa [heq] at h
-        refine wp_assignop_loc_at' (C := id) rfl hL7 (x := 5720) (by decide) rfl rfl rfl rfl rfl
-          hev_ll7 hadd_op7 rfl fun m8 hL8_raw hst8 => ?_
+          hpure7.rangePerm hwf6 hW6 fun _ _ _ => trivial
+        refine wp_set_loc_at' (C := id) rfl hL7 (x := 100100273112) (by decide) rfl rfl rfl rfl
+          (.esr_val _ _) (semCast_u16_to_u64 off6 hoff6_lt m7) rfl fun m8 hL8 hst8 => ?_
         have hlink8 := local_store_link hst8
         have hwf8 : Mem.Wf m8 := Mem.wf_store_of_success hwf7 hst8
         have hK8 : PermsGe (fun _ _ => True) m₀ m8 := pk_link hK7 hlink8
-        have hnext8 : m₀.nextblock + 44 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
+        have hnext8 : m₀.nextblock + 46 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
         have hConsts8 : Lz4Consts m8 :=
           consts_of_local_store hL.wf₀ hConsts0 hConsts7 (Nat.le_trans (Nat.le_add_right _ _) hnext7) hst8
         have hSrc8 : BytesIn m8 x.bSrc x.srcOff x.srcBytes := hlink8.bytesIn hwf7 hSrc7 fun _ _ _ => hbSrc_lt
@@ -1512,256 +2066,394 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
         have hW8 : Mem.rangePerm m8 x.bDst x.dstOff oendCur .Cur .Writable = true :=
           hlink8.rangePerm hwf7 hW7 fun _ _ _ => trivial
         refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        have hop8_eq : opCur + ll0 = x.dstOff + (mid ++ lits).length := by
+        -- `ip += ll + 2;`
+        refine wp_det det_seq (wp_det det_do ?_)
+        have hev_ll8 := ev_loc_of_getElem? hL8 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_ll_p2 : Cstrategy.EvalSimpleRvalue ge e m8
+            (.Ebinop .Oadd (.Evalof (.Evar 5461 T8) T8) (.Eval (.Vint (Wrd.repr 32 2)) T17) T8)
+            (.Vlong (Wrd.repr 64 (ll0 + 2))) :=
+          ev_binop hev_ll8 (.esr_val _ _) (semAdd_u64_i32 ge.genvCenv (a := ll0) (k := 2) (by omega) (by omega) m8)
+        have hadd_ip8 : semBinaryOperation ge.genvCenv .Oadd
+            (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterTok))) T3 (.Vlong (Wrd.repr 64 (ll0 + 2))) T8 m8 =
+            some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterTok + ll0 + 2)))) := by
+          have h := semAdd_T3_u64 ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + ipAfterTok : Nat) : Int))
+            (u := ll0 + 2) (by omega) m8
+          have heq : ((x.srcOff + ipAfterTok : Nat) : Int) + ((ll0 + 2 : Nat) : Int) =
+              ((x.srcOff + (ipAfterTok + ll0 + 2) : Nat) : Int) := by omega
+          rwa [heq] at h
+        refine wp_assignop_loc_at' (C := id) rfl hL8 (x := 5714) (by decide) rfl rfl rfl rfl rfl
+          hev_ll_p2 hadd_ip8 rfl fun m9 hL9 hst9 => ?_
+        have hlink9 := local_store_link hst9
+        have hwf9 : Mem.Wf m9 := Mem.wf_store_of_success hwf8 hst9
+        have hK9 : PermsGe (fun _ _ => True) m₀ m9 := pk_link hK8 hlink9
+        have hnext9 : m₀.nextblock + 46 ≤ m9.nextblock := Nat.le_trans hnext8 hlink9.unch.nextblock
+        have hConsts9 : Lz4Consts m9 :=
+          consts_of_local_store hL.wf₀ hConsts0 hConsts8 (Nat.le_trans (Nat.le_add_right _ _) hnext8) hst9
+        have hSrc9 : BytesIn m9 x.bSrc x.srcOff x.srcBytes := hlink9.bytesIn hwf8 hSrc8 fun _ _ _ => hbSrc_lt
+        have hHist9 : BytesIn m9 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+          hlink9.bytesIn hwf8 hHist8 fun _ _ _ => hbDst_lt
+        have hW9 : Mem.rangePerm m9 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+          hlink9.rangePerm hwf8 hW8 fun _ _ _ => trivial
+        refine wp_det det_val_do (wp_det det_skip_seq ?_)
+        -- `op += ll;`
+        refine wp_det det_do ?_
+        have hev_ll9 := ev_loc_of_getElem? hL9 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        have hadd_op9 : semBinaryOperation ge.genvCenv .Oadd
+            (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 ll0)) T8 m9 =
+            some (.Vptr x.bDst (Ptrofs.repr (opCur + ll0))) := by
+          have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := ll0) (by omega) m9
+          have heq : (opCur : Int) + (ll0 : Int) = ((opCur + ll0 : Nat) : Int) := by omega
+          rwa [heq] at h
+        refine wp_assignop_loc_at' (C := id) rfl hL9 (x := 5720) (by decide) rfl rfl rfl rfl rfl
+          hev_ll9 hadd_op9 rfl fun m10 hL10_raw hst10 => ?_
+        have hlink10 := local_store_link hst10
+        have hwf10 : Mem.Wf m10 := Mem.wf_store_of_success hwf9 hst10
+        have hK10 : PermsGe (fun _ _ => True) m₀ m10 := pk_link hK9 hlink10
+        have hnext10 : m₀.nextblock + 46 ≤ m10.nextblock := Nat.le_trans hnext9 hlink10.unch.nextblock
+        have hConsts10 : Lz4Consts m10 :=
+          consts_of_local_store hL.wf₀ hConsts0 hConsts9 (Nat.le_trans (Nat.le_add_right _ _) hnext9) hst10
+        have hSrc10 : BytesIn m10 x.bSrc x.srcOff x.srcBytes := hlink10.bytesIn hwf9 hSrc9 fun _ _ _ => hbSrc_lt
+        have hHist10 : BytesIn m10 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+          hlink10.bytesIn hwf9 hHist9 fun _ _ _ => hbDst_lt
+        have hW10 : Mem.rangePerm m10 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+          hlink10.rangePerm hwf9 hW9 fun _ _ _ => trivial
+        refine wp_det det_val_do (wp_det det_skip_seq ?_)
+        have hop10_eq : opCur + ll0 = x.dstOff + (mid ++ lits).length := by
           simp [opCur, hlits_len]; omega
-        have hL8 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m8
+        have hL10 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m10
             ((frame64k x
-              (some (x.srcOff + (ipAfterTok + ll0))) (some iendCur)
+              (some (x.srcOff + (ipAfterTok + ll0 + 2))) (some iendCur)
               (some (x.dstOff + (mid ++ lits).length)) (some oendCur)
-              none none none none none none none (some fastOend)).set
-              28 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
-          refine loc_weaken_vals hL8_raw rfl fun i v hv => ?_
+              none none none none none (some off6) none (some fastOend) (some fastIend)).set
+              29 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
+          refine loc_weaken_vals hL10_raw rfl fun i v hv => ?_
           match i with
           | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 |
-            26 | 28 => exact hv
+            22 | 26 | 27 | 29 => exact hv
           | 13 =>
             have hv' : v = .Vptr x.bDst (Ptrofs.repr (opCur + ll0)) := by
-              have := Option.some.inj (Option.some.inj hv); rw [← hop8_eq] at this; exact this.symm
+              have := Option.some.inj (Option.some.inj hv); rw [← hop10_eq] at this; exact this.symm
             subst hv'; rfl
-          | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 27 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
-            36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-          | _ + 44 => cases hv
+          | 17 | 18 | 19 | 20 | 21 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 36 |
+            37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+          | _ + 46 => cases hv
         have hdecLL : DecodeLen x.srcBytes ll0 ipAfterTok ll0 ipAfterTok := by
           unfold DecodeLen; simp [hll_lt15]
-        exact hafter_lits m8 ll0 ipAfterTok hdecLL (by omega)
+        exact hafter_offset m10 ll0 ipAfterTok (by omega) hdecLL
           (by rw [List.length_append, show ((x.srcBytes.drop ipAfterTok).take ll0).length = ll0 from hlits_len]; omega)
-          hHist8 hSrc8 hW8 hConsts8 hK8 hwf8 hnext8 hL8
-    | true =>
-      have hll15 : ll0 = 15 := of_decide_eq_true hll_case
-      refine wp_det (det_val_if (b := true) rfl) ?_
-      -- 1. `tokenPos = ip - 1;` (slot 31, `406324696925725`)
-      refine wp_det det_seq (wp_det det_do ?_)
-      have hsub_tp : semBinaryOperation ge.genvCenv .Osub
-          (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterTok))) T3 (.Vint (Wrd.repr 32 1)) T17 m5 =
-          some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipRel))) := by
-        have h := semSub_T3_int ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + ipAfterTok : Nat) : Int))
-          (d := 1) ⟨by omega, by omega⟩ m5
-        have heq : ((x.srcOff + ipAfterTok : Nat) : Int) - 1 = ((x.srcOff + ipRel : Nat) : Int) := by omega
-        rwa [heq] at h
-      refine wp_set_loc_at' (C := id) rfl hL5 (x := 406324696925725) (by decide) rfl rfl rfl rfl
-        (ev_binop hev_ip5 (.esr_val _ _) hsub_tp) rfl rfl fun m6 hL6 hst6 => ?_
-      have hlink6 := local_store_link hst6
-      have hwf6 : Mem.Wf m6 := Mem.wf_store_of_success hwf5 hst6
-      have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hlink6
-      have hnext6 : m₀.nextblock + 44 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
-      have hConsts6 : Lz4Consts m6 :=
-        consts_of_local_store hL.wf₀ hConsts0 hConsts5 (Nat.le_trans (Nat.le_add_right _ _) hnext5) hst6
-      have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes := hlink6.bytesIn hwf5 hSrc5 fun _ _ _ => hbSrc_lt
-      have hHist6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
-        hlink6.bytesIn hwf5 hHist5 fun _ _ _ => hbDst_lt
-      have hW6 : Mem.rangePerm m6 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-        hlink6.rangePerm hwf5 hW5 fun _ _ _ => trivial
-      refine wp_det det_val_do (wp_det det_skip_seq ?_)
-      -- 2. `addl = read_variable_length(&ip, iend - 15);` (slot 32, `22336330`)
-      refine wp_det det_seq (wp_det det_do ?_)
-      obtain ⟨hip_ld, hip_va⟩ := ip_cell_of_loc hL6 rfl
-      let ilim := iendCur - 15
-      let rvlSlice := (x.srcBytes.drop ipAfterTok).take (ilim - (x.srcOff + ipAfterTok))
-      have hrvl_len : rvlSlice.length = ilim - (x.srcOff + ipAfterTok) := by
-        simp only [rvlSlice, List.length_take, List.length_drop]; omega
-      have hrvl_in : BytesIn m6 x.bSrc ((x.srcOff + ipAfterTok : Nat) : Int) rvlSlice := by
-        have hw := bytesIn_window hSrc6 ipAfterTok (ilim - (x.srcOff + ipAfterTok)) (by omega)
-        have hoff : (x.srcOff : Int) + (ipAfterTok : Int) = ((x.srcOff + ipAfterTok : Nat) : Int) := by omega
-        rwa [hoff] at hw
-      have hw_ip6 : Mem.weakValidPointer m6 x.bSrc (x.srcOff + ipAfterTok) = true :=
-        weakValid_of_bytesIn hSrc6 (by omega) (by omega) (by omega)
-      have hw_ilim6 : Mem.weakValidPointer m6 x.bSrc ilim = true :=
-        weakValid_of_bytesIn hSrc6 (by omega) (by omega) (by omega)
-      have hrvl_blk_ne : m₀.nextblock + 11 ≠ rvl_error_blk := by
-        obtain ⟨_, _, hRvl_lt⟩ := hConsts0.blocks hL.wf₀; bomega
-      have hrvl_src_ne : m₀.nextblock + 11 ≠ x.bSrc := by bomega
-      have hrvl_bound : 255 * rvlSlice.length < rvlErrorVal := by
-        rw [hrvl_len]; have hsz := (hsrc_valid hsrcPos).1; unfold rvlErrorVal; omega
-      csp_call (read_variable_length_ok S hS)
-      refine ⟨⟨m₀.nextblock + 11, 0, x.bSrc, x.srcOff + ipAfterTok, ilim, rvlSlice⟩, ?_, ?_⟩
-      · spec_open
-        refine ⟨?_, hip_ld, hip_va, hrvl_src_ne, hrvl_blk_ne, hConsts6.rvlErr, hrvl_in, hrvl_len,
-          hw_ip6, hw_ilim6, by omega, by omega, by omega, hrvl_bound⟩
-        dsimp only [ilim]
-        have hidx11 : idx fn_LZ4_decompress_generic 5714 = 11 := rfl
-        have h15_pt : (Ptrofs.repr (sizeof (ctx S hS).ge.genvCenv T2)).mul
-            (ptrofsOfInt .Unsigned (((Wrd.repr 32 1).shl (Wrd.repr 32 (8 - 4))).sub (Wrd.repr 32 1))) =
-            Ptrofs.repr 15 := rfl
-        have hsub15 : (Ptrofs.repr (iendCur : Int)).sub (Ptrofs.repr 15) =
-            Ptrofs.repr ((iendCur - 15 : Nat) : Int) := by
-          simp only [Ptrofs.sub, Ptrofs.repr, sub_repr]
-          congr 1; omega
-        rw [hidx11, h15_pt, hsub15]; rfl
-      · intro t7 v7 m7 hpost7 _
-        apply wp_mem_wf; intro hwf7
-        dsimp only [readVarLenSpecC] at hpost7
-        rcases hpost7 with ⟨rfl, hmod7, hres7⟩
-        have hK7 : PermsGe (fun _ _ => True) m₀ m7 := pk_link hK6 hmod7
-        have hnext7 : m₀.nextblock + 44 ≤ m7.nextblock := Nat.le_trans hnext6 hmod7.unch.nextblock
-        have hConsts7 : Lz4Consts m7 := by
-          obtain ⟨hInc_lt, hDec_lt, hRvl_lt⟩ := hConsts0.blocks hL.wf₀
-          refine ⟨fun i hi => ?_, fun i hi => ?_, ?_⟩
-          · exact load_unchanged hmod7.unch (by simp [Mem.validBlock]; bomega)
-              (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) (hConsts6.inc32 i hi)
-          · exact load_unchanged hmod7.unch (by simp [Mem.validBlock]; bomega)
-              (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) (hConsts6.dec64 i hi)
-          · exact load_unchanged hmod7.unch (by simp [Mem.validBlock]; bomega)
-              (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) hConsts6.rvlErr
-        have hSrc7 : BytesIn m7 x.bSrc x.srcOff x.srcBytes :=
-          hmod7.bytesIn hwf6 hSrc6 fun _ _ _ ⟨hEq, _, _⟩ => by bomega
-        have hHist7 : BytesIn m7 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
-          hmod7.bytesIn hwf6 hHist6 fun _ _ _ ⟨hEq, _, _⟩ => by bomega
-        have hW7 : Mem.rangePerm m7 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-          hmod7.rangePerm hwf6 hW6 fun _ _ _ => trivial
-        cases hrvl_spec : readVarLenSpec rvlSlice with
-        | none =>
-          rw [hrvl_spec] at hres7
-          rcases hres7 with ⟨rfl, hip_ld7⟩
-          have hip_ld7' : Mem.load .Mptr m7 (m₀.nextblock + 11) 0 =
-              some (.Vptr x.bSrc (Ptrofs.repr ((max (x.srcOff + ipAfterTok) ilim : Nat) : Int))) := by
-            have h0 : ((0 : Nat) : Int) = 0 := rfl
-            rw [h0] at hip_ld7
-            have hm : max ((x.srcOff : Int) + (ipAfterTok : Int)) (ilim : Int) =
-                ((max (x.srcOff + ipAfterTok) ilim : Nat) : Int) := by omega
-            rw [← hm]; exact hip_ld7
-          have hL7 := loc_of_rvl_ip hL6 hmod7 hip_ld7'
-          refine wp_set_loc_at' (C := id) rfl hL7 (x := 22336330) (by decide) rfl rfl rfl rfl
-            (.esr_val _ _) rfl rfl fun m8 hL8 hst8 => ?_
-          have hlink8 := local_store_link hst8
-          have hwf8 : Mem.Wf m8 := Mem.wf_store_of_success hwf7 hst8
-          have hK8 : PermsGe (fun _ _ => True) m₀ m8 := pk_link hK7 hlink8
-          have hnext8 : m₀.nextblock + 44 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
-          have hConsts8 : Lz4Consts m8 :=
-            consts_of_local_store hL.wf₀ hConsts0 hConsts7 (Nat.le_trans (Nat.le_add_right _ _) hnext7) hst8
-          refine wp_det det_val_do (wp_det det_skip_seq ?_)
-          refine wp_det det_seq (wp_det det_if ?_)
-          have hev_a := ev_loc_of_getElem? hL8 (x := 22336330) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_rvl_g : Cstrategy.EvalSimpleRvalue ge e m8
-              (.Evalof (.Evar 25721660665059291 T8) T8) (.Vlong (Wrd.repr 64 rvlErrorVal)) :=
-            ev_load (ty := T8) (.esl_var_global 25721660665059291 T8 rvl_error_blk
-              (Loc.get_none hL8 (by decide)) symb_rvl_error) rfl rfl rfl (by
-                show Mem.load .Mint64 m8 rvl_error_blk Ptrofs.zero.unsigned = _
-                rw [show Ptrofs.zero.unsigned = 0 from rfl]; exact hConsts8.rvlErr)
-          have hev_eq_err : Cstrategy.EvalSimpleRvalue ge e m8
-              (.Ebinop .Oeq (.Evalof (.Evar 22336330 T8) T8)
-                (.Evalof (.Evar 25721660665059291 T8) T8) T17) (Val.ofBool true) := by
-            have h := sem_u64_eq ge.genvCenv (a := rvlErrorVal) (b := rvlErrorVal)
-              (by unfold rvlErrorVal; omega) (by unfold rvlErrorVal; omega) m8
-            simpa using ev_binop hev_a hev_rvl_g h
-          refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_eq_err) ?_
-          refine wp_det (det_val_if (b := true) rfl) ?_
-          exact wp_goto_lbl (lbl := lblOutputError) (by simpa [callCont] using hk) hn hLbl
-            findLabel_outputError
-            (by
-              simp only [labelInv, show lblOutputError ≠ lblSafeDecode by decide,
-                show lblOutputError ≠ lblSafeMatchCopy by decide,
-                show lblOutputError ≠ lblSafeMatchCopyBody by decide, ite_false, ite_true]
-              exact ⟨rfl, _, hL8, rfl, hK8, hwf8, hnext8⟩)
-        | some p =>
-          rcases p with ⟨addl, consumed⟩
-          rw [hrvl_spec] at hres7
-          rcases hres7 with ⟨rfl, hip_ld7⟩
-          obtain ⟨hc1, hcle, haddl_lt⟩ := readVarLenSpec_bounds hrvl_spec
-          have hipLL_le : ipAfterTok + consumed ≤ x.srcBytes.length := by rw [hrvl_len] at hcle; omega
-          have haddl_bound : addl < rvlErrorVal := by rw [hrvl_len] at hcle; omega
-          let ll := ll0 + addl
-          let ipAfterLL := ipAfterTok + consumed
-          have hll_small : ll + 64 < 2 ^ 64 := by
-            have hsz := (hsrc_valid hsrcPos).1; rw [hrvl_len] at hcle; omega
-          have hip_ld7' : Mem.load .Mptr m7 (m₀.nextblock + 11) 0 =
-              some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterLL))) := by
-            have h0 : ((0 : Nat) : Int) = 0 := rfl
-            rw [h0] at hip_ld7
-            simpa [ipAfterLL, Int.add_assoc] using hip_ld7
-          have hL7 := loc_of_rvl_ip hL6 hmod7 hip_ld7'
-          refine wp_set_loc_at' (C := id) rfl hL7 (x := 22336330) (by decide) rfl rfl rfl rfl
-            (.esr_val _ _) rfl rfl fun m8 hL8 hst8 => ?_
-          have hlink8 := local_store_link hst8
-          have hwf8 : Mem.Wf m8 := Mem.wf_store_of_success hwf7 hst8
-          have hK8 : PermsGe (fun _ _ => True) m₀ m8 := pk_link hK7 hlink8
-          have hnext8 : m₀.nextblock + 44 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
-          have hConsts8 : Lz4Consts m8 :=
-            consts_of_local_store hL.wf₀ hConsts0 hConsts7 (Nat.le_trans (Nat.le_add_right _ _) hnext7) hst8
-          have hSrc8 : BytesIn m8 x.bSrc x.srcOff x.srcBytes := hlink8.bytesIn hwf7 hSrc7 fun _ _ _ => hbSrc_lt
-          have hHist8 : BytesIn m8 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
-            hlink8.bytesIn hwf7 hHist7 fun _ _ _ => hbDst_lt
-          have hW8 : Mem.rangePerm m8 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-            hlink8.rangePerm hwf7 hW7 fun _ _ _ => trivial
-          refine wp_det det_val_do (wp_det det_skip_seq ?_)
-          -- `if (addl == rvl_error)` -> false
-          refine wp_det det_seq (wp_det det_if ?_)
-          have hev_a := ev_loc_of_getElem? hL8 (x := 22336330) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_rvl_g : Cstrategy.EvalSimpleRvalue ge e m8
-              (.Evalof (.Evar 25721660665059291 T8) T8) (.Vlong (Wrd.repr 64 rvlErrorVal)) :=
-            ev_load (ty := T8) (.esl_var_global 25721660665059291 T8 rvl_error_blk
-              (Loc.get_none hL8 (by decide)) symb_rvl_error) rfl rfl rfl (by
-                show Mem.load .Mint64 m8 rvl_error_blk Ptrofs.zero.unsigned = _
-                rw [show Ptrofs.zero.unsigned = 0 from rfl]; exact hConsts8.rvlErr)
-          have hev_ne_err : Cstrategy.EvalSimpleRvalue ge e m8
-              (.Ebinop .Oeq (.Evalof (.Evar 22336330 T8) T8)
-                (.Evalof (.Evar 25721660665059291 T8) T8) T17) (Val.ofBool false) := by
-            have h := sem_u64_eq ge.genvCenv (a := addl) (b := rvlErrorVal)
-              (by unfold rvlErrorVal at haddl_bound; omega) (by unfold rvlErrorVal; omega) m8
-            have hne : decide (addl = rvlErrorVal) = false := by simp; omega
-            rw [hne] at h
-            exact ev_binop hev_a hev_rvl_g h
-          refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ne_err) ?_
-          refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-          -- `ll += addl;` (slot 29, `5461`)
+          hHist10 hSrc10 hW10 hConsts10 hK10 hwf10 hnext10 hL10
+  | true =>
+    have hll15 : ll0 = 15 := of_decide_eq_true hll_case
+    refine wp_det (det_val_if (b := true) rfl) ?_
+    -- 1. `tokenPos = ip - 1;` (slot 31, `406324696925725`)
+    refine wp_det det_seq (wp_det det_do ?_)
+    have hsub_tp : semBinaryOperation ge.genvCenv .Osub
+        (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterTok))) T3 (.Vint (Wrd.repr 32 1)) T17 m5 =
+        some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipRel))) := by
+      have h := semSub_T3_int ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + ipAfterTok : Nat) : Int))
+        (d := 1) ⟨by omega, by omega⟩ m5
+      have heq : ((x.srcOff + ipAfterTok : Nat) : Int) - 1 = ((x.srcOff + ipRel : Nat) : Int) := by omega
+      rwa [heq] at h
+    refine wp_set_loc_at' (C := id) rfl hL5 (x := 406324696925725) (by decide) rfl rfl rfl rfl
+      (ev_binop hev_ip5 (.esr_val _ _) hsub_tp) rfl rfl fun m6 hL6 hst6 => ?_
+    have hlink6 := local_store_link hst6
+    have hwf6 : Mem.Wf m6 := Mem.wf_store_of_success hwf5 hst6
+    have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hlink6
+    have hnext6 : m₀.nextblock + 46 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
+    have hConsts6 : Lz4Consts m6 :=
+      consts_of_local_store hL.wf₀ hConsts0 hConsts5 (Nat.le_trans (Nat.le_add_right _ _) hnext5) hst6
+    have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes := hlink6.bytesIn hwf5 hSrc5 fun _ _ _ => hbSrc_lt
+    have hHist6 : BytesIn m6 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
+      hlink6.bytesIn hwf5 hHist5 fun _ _ _ => hbDst_lt
+    have hW6 : Mem.rangePerm m6 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+      hlink6.rangePerm hwf5 hW5 fun _ _ _ => trivial
+    refine wp_det det_val_do (wp_det det_skip_seq ?_)
+    -- 2. `addl = read_variable_length(&ip, iend - 15);` (slot 32, `22336330`)
+    refine wp_det det_seq (wp_det det_do ?_)
+    obtain ⟨hip_ld, hip_va⟩ := ip_cell_of_loc hL6 rfl
+    let ilim := iendCur - 15
+    let rvlSlice := (x.srcBytes.drop ipAfterTok).take (ilim - (x.srcOff + ipAfterTok))
+    have hrvl_len : rvlSlice.length = ilim - (x.srcOff + ipAfterTok) := by
+      simp only [rvlSlice, List.length_take, List.length_drop]; omega
+    have hrvl_in : BytesIn m6 x.bSrc ((x.srcOff + ipAfterTok : Nat) : Int) rvlSlice := by
+      have hw := bytesIn_window hSrc6 ipAfterTok (ilim - (x.srcOff + ipAfterTok)) (by omega)
+      have hoff : (x.srcOff : Int) + (ipAfterTok : Int) = ((x.srcOff + ipAfterTok : Nat) : Int) := by omega
+      rwa [hoff] at hw
+    have hw_ip6 : Mem.weakValidPointer m6 x.bSrc (x.srcOff + ipAfterTok) = true :=
+      weakValid_of_bytesIn hSrc6 (by omega) (by omega) (by omega)
+    have hw_ilim6 : Mem.weakValidPointer m6 x.bSrc ilim = true :=
+      weakValid_of_bytesIn hSrc6 (by omega) (by omega) (by omega)
+    have hrvl_blk_ne : m₀.nextblock + 11 ≠ rvl_error_blk := by
+      obtain ⟨_, _, hRvl_lt⟩ := hConsts0.blocks hL.wf₀; bomega
+    have hrvl_src_ne : m₀.nextblock + 11 ≠ x.bSrc := by bomega
+    have hrvl_bound : 255 * rvlSlice.length < rvlErrorVal := by
+      rw [hrvl_len]; have hsz := (hsrc_valid hsrcPos).1; unfold rvlErrorVal; omega
+    csp_call (read_variable_length_ok S hS)
+    refine ⟨⟨m₀.nextblock + 11, 0, x.bSrc, x.srcOff + ipAfterTok, ilim, rvlSlice⟩, ?_, ?_⟩
+    · spec_open
+      refine ⟨?_, hip_ld, hip_va, hrvl_src_ne, hrvl_blk_ne, hConsts6.rvlErr, hrvl_in, hrvl_len,
+        hw_ip6, hw_ilim6, by omega, by omega, by omega, hrvl_bound⟩
+      dsimp only [ilim]
+      have hidx11 : idx fn_LZ4_decompress_generic 5714 = 11 := rfl
+      have h15_pt : (Ptrofs.repr (sizeof (ctx S hS).ge.genvCenv T2)).mul
+          (ptrofsOfInt .Unsigned (((Wrd.repr 32 1).shl (Wrd.repr 32 (8 - 4))).sub (Wrd.repr 32 1))) =
+          Ptrofs.repr 15 := rfl
+      have hsub15 : (Ptrofs.repr (iendCur : Int)).sub (Ptrofs.repr 15) =
+          Ptrofs.repr ((iendCur - 15 : Nat) : Int) := by
+        simp only [Ptrofs.sub, Ptrofs.repr, sub_repr]
+        congr 1; omega
+      rw [hidx11, h15_pt, hsub15]; rfl
+    · intro t7 v7 m7 hpost7 _
+      apply wp_mem_wf; intro hwf7
+      dsimp only [readVarLenSpecC] at hpost7
+      rcases hpost7 with ⟨rfl, hmod7, hres7⟩
+      have hK7 : PermsGe (fun _ _ => True) m₀ m7 := pk_link hK6 hmod7
+      have hnext7 : m₀.nextblock + 46 ≤ m7.nextblock := Nat.le_trans hnext6 hmod7.unch.nextblock
+      have hConsts7 : Lz4Consts m7 := by
+        obtain ⟨hInc_lt, hDec_lt, hRvl_lt⟩ := hConsts0.blocks hL.wf₀
+        refine ⟨fun i hi => ?_, fun i hi => ?_, ?_⟩
+        · exact load_unchanged hmod7.unch (by simp [Mem.validBlock]; bomega)
+            (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) (hConsts6.inc32 i hi)
+        · exact load_unchanged hmod7.unch (by simp [Mem.validBlock]; bomega)
+            (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) (hConsts6.dec64 i hi)
+        · exact load_unchanged hmod7.unch (by simp [Mem.validBlock]; bomega)
+            (fun _ _ _ ⟨hEq, _, _⟩ => by bomega) hConsts6.rvlErr
+      have hSrc7 : BytesIn m7 x.bSrc x.srcOff x.srcBytes :=
+        hmod7.bytesIn hwf6 hSrc6 fun _ _ _ ⟨hEq, _, _⟩ => by bomega
+      have hHist7 : BytesIn m7 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
+        hmod7.bytesIn hwf6 hHist6 fun _ _ _ ⟨hEq, _, _⟩ => by bomega
+      have hW7 : Mem.rangePerm m7 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+        hmod7.rangePerm hwf6 hW6 fun _ _ _ => trivial
+      cases hrvl_spec : readVarLenSpec rvlSlice with
+      | none =>
+        rw [hrvl_spec] at hres7
+        rcases hres7 with ⟨rfl, hip_ld7⟩
+        have hip_ld7' : Mem.load .Mptr m7 (m₀.nextblock + 11) 0 =
+            some (.Vptr x.bSrc (Ptrofs.repr ((max (x.srcOff + ipAfterTok) ilim : Nat) : Int))) := by
+          have h0 : ((0 : Nat) : Int) = 0 := rfl
+          rw [h0] at hip_ld7
+          have hm : max ((x.srcOff : Int) + (ipAfterTok : Int)) (ilim : Int) =
+              ((max (x.srcOff + ipAfterTok) ilim : Nat) : Int) := by omega
+          rw [← hm]; exact hip_ld7
+        have hL7 := loc_of_rvl_ip hL6 hmod7 hip_ld7'
+        refine wp_set_loc_at' (C := id) rfl hL7 (x := 22336330) (by decide) rfl rfl rfl rfl
+          (.esr_val _ _) rfl rfl fun m8 hL8 hst8 => ?_
+        have hlink8 := local_store_link hst8
+        have hwf8 : Mem.Wf m8 := Mem.wf_store_of_success hwf7 hst8
+        have hK8 : PermsGe (fun _ _ => True) m₀ m8 := pk_link hK7 hlink8
+        have hnext8 : m₀.nextblock + 46 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
+        have hConsts8 : Lz4Consts m8 :=
+          consts_of_local_store hL.wf₀ hConsts0 hConsts7 (Nat.le_trans (Nat.le_add_right _ _) hnext7) hst8
+        refine wp_det det_val_do (wp_det det_skip_seq ?_)
+        refine wp_det det_seq (wp_det det_if ?_)
+        have hev_a := ev_loc_of_getElem? hL8 (x := 22336330) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_rvl_g : Cstrategy.EvalSimpleRvalue ge e m8
+            (.Evalof (.Evar 25721660665059291 T8) T8) (.Vlong (Wrd.repr 64 rvlErrorVal)) :=
+          ev_load (ty := T8) (.esl_var_global 25721660665059291 T8 rvl_error_blk
+            (Loc.get_none hL8 (by decide)) symb_rvl_error) rfl rfl rfl (by
+              show Mem.load .Mint64 m8 rvl_error_blk Ptrofs.zero.unsigned = _
+              rw [show Ptrofs.zero.unsigned = 0 from rfl]; exact hConsts8.rvlErr)
+        have hev_eq_err : Cstrategy.EvalSimpleRvalue ge e m8
+            (.Ebinop .Oeq (.Evalof (.Evar 22336330 T8) T8)
+              (.Evalof (.Evar 25721660665059291 T8) T8) T17) (Val.ofBool true) := by
+          have h := sem_u64_eq ge.genvCenv (a := rvlErrorVal) (b := rvlErrorVal)
+            (by unfold rvlErrorVal; omega) (by unfold rvlErrorVal; omega) m8
+          simpa using ev_binop hev_a hev_rvl_g h
+        refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_eq_err) ?_
+        refine wp_det (det_val_if (b := true) rfl) ?_
+        exact wp_goto_lbl (lbl := lblOutputError) (by simpa [callCont] using hk) hn hLbl
+          findLabel_outputError
+          (by
+            simp only [labelInv, show lblOutputError ≠ lblSafeDecode by decide,
+              show lblOutputError ≠ lblSafeMatchCopy by decide,
+              show lblOutputError ≠ lblSafeMatchCopyBody by decide, ite_false, ite_true]
+            exact ⟨rfl, _, hL8, rfl, hK8, hwf8, hnext8⟩)
+      | some p =>
+        rcases p with ⟨addl, consumed⟩
+        rw [hrvl_spec] at hres7
+        rcases hres7 with ⟨rfl, hip_ld7⟩
+        obtain ⟨hc1, hcle, haddl_lt⟩ := readVarLenSpec_bounds hrvl_spec
+        have hipLL_le : ipAfterTok + consumed ≤ x.srcBytes.length := by rw [hrvl_len] at hcle; omega
+        have haddl_bound : addl < rvlErrorVal := by rw [hrvl_len] at hcle; omega
+        let ll := ll0 + addl
+        let ipAfterLL := ipAfterTok + consumed
+        have hll_small : ll + 64 < 2 ^ 64 := by
+          have hsz := (hsrc_valid hsrcPos).1; rw [hrvl_len] at hcle; omega
+        have hip_ld7' : Mem.load .Mptr m7 (m₀.nextblock + 11) 0 =
+            some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterLL))) := by
+          have h0 : ((0 : Nat) : Int) = 0 := rfl
+          rw [h0] at hip_ld7
+          simpa [ipAfterLL, Int.add_assoc] using hip_ld7
+        have hL7 := loc_of_rvl_ip hL6 hmod7 hip_ld7'
+        refine wp_set_loc_at' (C := id) rfl hL7 (x := 22336330) (by decide) rfl rfl rfl rfl
+          (.esr_val _ _) rfl rfl fun m8 hL8 hst8 => ?_
+        have hlink8 := local_store_link hst8
+        have hwf8 : Mem.Wf m8 := Mem.wf_store_of_success hwf7 hst8
+        have hK8 : PermsGe (fun _ _ => True) m₀ m8 := pk_link hK7 hlink8
+        have hnext8 : m₀.nextblock + 46 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
+        have hConsts8 : Lz4Consts m8 :=
+          consts_of_local_store hL.wf₀ hConsts0 hConsts7 (Nat.le_trans (Nat.le_add_right _ _) hnext7) hst8
+        have hSrc8 : BytesIn m8 x.bSrc x.srcOff x.srcBytes := hlink8.bytesIn hwf7 hSrc7 fun _ _ _ => hbSrc_lt
+        have hHist8 : BytesIn m8 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
+          hlink8.bytesIn hwf7 hHist7 fun _ _ _ => hbDst_lt
+        have hW8 : Mem.rangePerm m8 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+          hlink8.rangePerm hwf7 hW7 fun _ _ _ => trivial
+        refine wp_det det_val_do (wp_det det_skip_seq ?_)
+        -- `if (addl == rvl_error)` -> false
+        refine wp_det det_seq (wp_det det_if ?_)
+        have hev_a := ev_loc_of_getElem? hL8 (x := 22336330) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_rvl_g : Cstrategy.EvalSimpleRvalue ge e m8
+            (.Evalof (.Evar 25721660665059291 T8) T8) (.Vlong (Wrd.repr 64 rvlErrorVal)) :=
+          ev_load (ty := T8) (.esl_var_global 25721660665059291 T8 rvl_error_blk
+            (Loc.get_none hL8 (by decide)) symb_rvl_error) rfl rfl rfl (by
+              show Mem.load .Mint64 m8 rvl_error_blk Ptrofs.zero.unsigned = _
+              rw [show Ptrofs.zero.unsigned = 0 from rfl]; exact hConsts8.rvlErr)
+        have hev_ne_err : Cstrategy.EvalSimpleRvalue ge e m8
+            (.Ebinop .Oeq (.Evalof (.Evar 22336330 T8) T8)
+              (.Evalof (.Evar 25721660665059291 T8) T8) T17) (Val.ofBool false) := by
+          have h := sem_u64_eq ge.genvCenv (a := addl) (b := rvlErrorVal)
+            (by unfold rvlErrorVal at haddl_bound; omega) (by unfold rvlErrorVal; omega) m8
+          have hne : decide (addl = rvlErrorVal) = false := by simp; omega
+          rw [hne] at h
+          exact ev_binop hev_a hev_rvl_g h
+        refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_ne_err) ?_
+        refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+        -- `ll += addl;` (slot 29, `5461`)
+        refine wp_det det_seq (wp_det det_do ?_)
+        have hev_a2 := ev_loc_of_getElem? hL8 (x := 22336330) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        refine wp_assignop_loc_at' (C := id) rfl hL8 (x := 5461) (by decide) rfl rfl rfl rfl rfl
+          hev_a2 (sem_u64_add ge.genvCenv m8) rfl fun m9 hL9_raw hst9 => ?_
+        have hlink9 := local_store_link hst9
+        have hwf9 : Mem.Wf m9 := Mem.wf_store_of_success hwf8 hst9
+        have hK9 : PermsGe (fun _ _ => True) m₀ m9 := pk_link hK8 hlink9
+        have hnext9 : m₀.nextblock + 46 ≤ m9.nextblock := Nat.le_trans hnext8 hlink9.unch.nextblock
+        have hConsts9 : Lz4Consts m9 :=
+          consts_of_local_store hL.wf₀ hConsts0 hConsts8 (Nat.le_trans (Nat.le_add_right _ _) hnext8) hst9
+        have hSrc9 : BytesIn m9 x.bSrc x.srcOff x.srcBytes := hlink9.bytesIn hwf8 hSrc8 fun _ _ _ => hbSrc_lt
+        have hHist9 : BytesIn m9 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
+          hlink9.bytesIn hwf8 hHist8 fun _ _ _ => hbDst_lt
+        have hW9 : Mem.rangePerm m9 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+          hlink9.rangePerm hwf8 hW8 fun _ _ _ => trivial
+        have hL9 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m9
+            ((((frame64k x
+              (some (x.srcOff + ipAfterLL)) (some iendCur)
+              (some opCur) (some oendCur)
+              none none none none none none none (some fastOend) (some fastIend)).set
+              29 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
+              30 (some (.Vlong (Wrd.repr 64 ll)))).set
+              32 (some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipRel))))) := by
+          refine loc_weaken_vals hL9_raw rfl fun i v hv => ?_
+          match i with
+          | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
+            26 | 27 | 29 | 30 | 32 => exact hv
+          | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 28 | 31 | 33 | 34 | 35 | 36 |
+            37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+          | _ + 46 => cases hv
+        refine wp_det det_val_do (wp_det det_skip_seq ?_)
+        -- Shared `ip = tokenPos; break;` proof when too close to end for `wildCopy64`!
+        have hbreak_tp :
+            ∀ s_rest : Statement,
+            Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
+              (.State fn_LZ4_decompress_generic
+                (.Ssequence
+                  (.Sdo (.Eassign (.Evar 5714 T3) (.Evalof (.Evar 406324696925725 T3) T3) T3))
+                  .Sbreak)
+                (.Kseq s_rest (.Kseq (dropSeq 7 sFastLoopBody) k)) e m9) := by
+          intro s_rest
           refine wp_det det_seq (wp_det det_do ?_)
-          have hev_a2 := ev_loc_of_getElem? hL8 (x := 22336330) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-          refine wp_assignop_loc_at' (C := id) rfl hL8 (x := 5461) (by decide) rfl rfl rfl rfl rfl
-            hev_a2 (sem_u64_add ge.genvCenv m8) rfl fun m9 hL9_raw hst9 => ?_
-          have hlink9 := local_store_link hst9
-          have hwf9 : Mem.Wf m9 := Mem.wf_store_of_success hwf8 hst9
-          have hK9 : PermsGe (fun _ _ => True) m₀ m9 := pk_link hK8 hlink9
-          have hnext9 : m₀.nextblock + 44 ≤ m9.nextblock := Nat.le_trans hnext8 hlink9.unch.nextblock
-          have hConsts9 : Lz4Consts m9 :=
-            consts_of_local_store hL.wf₀ hConsts0 hConsts8 (Nat.le_trans (Nat.le_add_right _ _) hnext8) hst9
-          have hSrc9 : BytesIn m9 x.bSrc x.srcOff x.srcBytes := hlink9.bytesIn hwf8 hSrc8 fun _ _ _ => hbSrc_lt
-          have hHist9 : BytesIn m9 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
-            hlink9.bytesIn hwf8 hHist8 fun _ _ _ => hbDst_lt
-          have hW9 : Mem.rangePerm m9 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-            hlink9.rangePerm hwf8 hW8 fun _ _ _ => trivial
-          have hL9 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m9
-              ((((frame64k x
-                (some (x.srcOff + ipAfterLL)) (some iendCur)
+          have hev_tp := ev_loc_of_getElem? hL9 (x := 406324696925725) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          refine wp_set_loc_at' (C := id) rfl hL9 (x := 5714) (by decide) rfl rfl rfl rfl
+            hev_tp rfl rfl fun m10 hL10 hst10 => ?_
+          have hlink10 := local_store_link hst10
+          have hwf10 : Mem.Wf m10 := Mem.wf_store_of_success hwf9 hst10
+          have hK10 : PermsGe (fun _ _ => True) m₀ m10 := pk_link hK9 hlink10
+          have hnext10 : m₀.nextblock + 46 ≤ m10.nextblock := Nat.le_trans hnext9 hlink10.unch.nextblock
+          have hConsts10 : Lz4Consts m10 :=
+            consts_of_local_store hL.wf₀ hConsts0 hConsts9 (Nat.le_trans (Nat.le_add_right _ _) hnext9) hst10
+          have hSrc10 : BytesIn m10 x.bSrc x.srcOff x.srcBytes := hlink10.bytesIn hwf9 hSrc9 fun _ _ _ => hbSrc_lt
+          have hHist10 : BytesIn m10 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
+            hlink10.bytesIn hwf9 hHist9 fun _ _ _ => hbDst_lt
+          have hW10 : Mem.rangePerm m10 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+            hlink10.rangePerm hwf9 hW9 fun _ _ _ => trivial
+          refine wp_det det_val_do (wp_det det_skip_seq (wp_det det_break_seq (wp_det det_break_seq ?_)))
+          have hL_safe : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m10
+              (frame64k x
+                (some (x.srcOff + ipRel)) (some iendCur)
                 (some opCur) (some oendCur)
-                none none none none none none none (some fastOend)).set
-                28 (some (.Vint (Wrd.repr 32 tok.toNat)))).set
-                29 (some (.Vlong (Wrd.repr 64 ll)))).set
-                31 (some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipRel))))) := by
-            refine loc_weaken_vals hL9_raw rfl fun i v hv => ?_
+                none none none none none none none none) := by
+            refine loc_weaken_vals hL10 rfl fun i v hv => ?_
             match i with
-            | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
-              26 | 28 | 29 | 31 => exact hv
-            | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 27 | 30 | 32 | 33 | 34 | 35 | 36 |
-              37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-            | _ + 44 => cases hv
-          refine wp_det det_val_do (wp_det det_skip_seq ?_)
-          -- Shared `ip = tokenPos; break;` proof when too close to end for `wildCopy64`!
-          have hbreak_tp :
-              ∀ s_rest : Statement,
-              Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
-                (.State fn_LZ4_decompress_generic
-                  (.Ssequence
-                    (.Sdo (.Eassign (.Evar 5714 T3) (.Evalof (.Evar 406324696925725 T3) T3) T3))
-                    .Sbreak)
-                  (.Kseq s_rest (.Kseq (dropSeq 8 sFastLoopBody) k)) e m9) := by
-            intro s_rest
+            | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
+            | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 |
+              33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+            | _ + 46 => cases hv
+          exact hC_k.brk E0 m10 ⟨rfl, hsrcPos, houtPos, ipRel, mid,
+            ⟨by omega, hmid_le, hsteps, hHist10, hSrc10, hW10, hConsts10, hK10, hwf10, hnext10⟩,
+            hip_lt, hL_safe⟩ n hn
+        -- `if ((ll + 64 > (size_t)(oend - op)) || (ll + 64 > (size_t)(iend - ip))) { ip = tokenPos; break; }`
+        refine wp_det det_seq (wp_det det_if ?_)
+        let remOut := outCap x - mid.length
+        let remIn := x.srcBytes.length - ipAfterLL
+        have hremOut_eq : (oendCur : Int) - (opCur : Int) = (remOut : Int) := by omega
+        have hremIn_eq : (iendCur : Int) - ((x.srcOff : Int) + (ipAfterLL : Int)) = (remIn : Int) := by omega
+        have hev_ll9 := ev_loc_of_getElem? hL9 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_oend9 := ev_loc_of_getElem? hL9 (x := 20280216) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_op9 := ev_loc_of_getElem? hL9 (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_iend9 := ev_loc_of_getElem? hL9 (x := 20280210) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_ip9 := ev_loc_of_getElem? hL9 (x := 5714) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+        have hev_remOut9 : Cstrategy.EvalSimpleRvalue ge e m9
+            (.Ecast (.Ebinop .Osub (.Evalof (.Evar 20280216 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8)
+            (.Vlong (Wrd.repr 64 remOut)) := by
+          have hsub := semSub_T3 ge.genvCenv m9 x.bDst oendCur opCur
+          rw [hremOut_eq] at hsub; exact ev_cast (ev_binop hev_oend9 hev_op9 hsub) rfl
+        have hev_remIn9 : Cstrategy.EvalSimpleRvalue ge e m9
+            (.Ecast (.Ebinop .Osub (.Evalof (.Evar 20280210 T3) T3) (.Evalof (.Evar 5714 T3) T3) T15) T8)
+            (.Vlong (Wrd.repr 64 remIn)) := by
+          have hsub := semSub_T3 ge.genvCenv m9 x.bSrc iendCur ((x.srcOff : Int) + (ipAfterLL : Int))
+          rw [hremIn_eq] at hsub; exact ev_cast (ev_binop hev_iend9 hev_ip9 hsub) rfl
+        have hev_c1 : Cstrategy.EvalSimpleRvalue ge e m9
+            (.Ebinop .Ogt (.Ebinop .Oadd (.Evalof (.Evar 5461 T8) T8) (.Eval (.Vint (Wrd.repr 32 64)) T17) T8)
+              (.Ecast (.Ebinop .Osub (.Evalof (.Evar 20280216 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8) T17)
+            (Val.ofBool (decide (remOut < ll + 64))) :=
+          ev_binop (ev_binop hev_ll9 (.esr_val _ _) (semAdd_u64_i32 ge.genvCenv (a := ll) (k := 64) (by omega) (by omega) m9))
+            hev_remOut9 (semGt_u64 ge.genvCenv (by omega) (by omega) m9)
+        have hev_c2 : Cstrategy.EvalSimpleRvalue ge e m9
+            (.Ebinop .Ogt (.Ebinop .Oadd (.Evalof (.Evar 5461 T8) T8) (.Eval (.Vint (Wrd.repr 32 64)) T17) T8)
+              (.Ecast (.Ebinop .Osub (.Evalof (.Evar 20280210 T3) T3) (.Evalof (.Evar 5714 T3) T3) T15) T8) T17)
+            (Val.ofBool (decide (remIn < ll + 64))) :=
+          ev_binop (ev_binop hev_ll9 (.esr_val _ _) (semAdd_u64_i32 ge.genvCenv (a := ll) (k := 64) (by omega) (by omega) m9))
+            hev_remIn9 (semGt_u64 ge.genvCenv (by omega) (by omega) m9)
+        by_cases hc1 : remOut < ll + 64
+        · rw [show decide (remOut < ll + 64) = true by simp [hc1]] at hev_c1
+          refine wp_seqor_at (C := id) rfl hev_c1 (b := true) rfl ?_
+          refine wp_det (det_val_if (b := true) rfl) (hbreak_tp _)
+        · rw [show decide (remOut < ll + 64) = false by simp [hc1]] at hev_c1
+          refine wp_seqor_at (C := id) rfl hev_c1 (b := false) rfl ?_
+          by_cases hc2 : remIn < ll + 64
+          · rw [show decide (remIn < ll + 64) = true by simp [hc2]] at hev_c2
+            refine wp_paren_at (C := id) rfl hev_c2 rfl ?_
+            refine wp_det (det_val_if (b := true) rfl) (hbreak_tp _)
+          · -- Enough room for `LZ4_wildCopy64`: `ll + 64 ≤ remOut` AND `ll + 64 ≤ remIn`!
+            have hll64_out : ll + 64 ≤ remOut := Nat.le_of_not_lt hc1
+            have hll64_in : ll + 64 ≤ remIn := Nat.le_of_not_lt hc2
+            rw [show decide (remIn < ll + 64) = false by simp [hc2]] at hev_c2
+            refine wp_paren_at (C := id) rfl hev_c2 rfl ?_
+            refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+            -- `cpy = op + ll;` (slot 30, `403020`)
             refine wp_det det_seq (wp_det det_do ?_)
-            have hev_tp := ev_loc_of_getElem? hL9 (x := 406324696925725) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-            refine wp_set_loc_at' (C := id) rfl hL9 (x := 5714) (by decide) rfl rfl rfl rfl
-              hev_tp rfl rfl fun m10 hL10 hst10 => ?_
+            let opAfterLit := opCur + ll
+            have hadd_cpy : semBinaryOperation ge.genvCenv .Oadd
+                (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 ll)) T8 m9 =
+                some (.Vptr x.bDst (Ptrofs.repr opAfterLit)) := by
+              have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := ll) (by omega) m9
+              have heq : (opCur : Int) + (ll : Int) = (opAfterLit : Int) := by omega
+              rwa [heq] at h
+            refine wp_set_loc_at' (C := id) rfl hL9 (x := 403020) (by decide) rfl rfl rfl rfl
+              (ev_binop hev_op9 hev_ll9 hadd_cpy) rfl rfl fun m10 hL10 hst10 => ?_
             have hlink10 := local_store_link hst10
             have hwf10 : Mem.Wf m10 := Mem.wf_store_of_success hwf9 hst10
             have hK10 : PermsGe (fun _ _ => True) m₀ m10 := pk_link hK9 hlink10
-            have hnext10 : m₀.nextblock + 44 ≤ m10.nextblock := Nat.le_trans hnext9 hlink10.unch.nextblock
+            have hnext10 : m₀.nextblock + 46 ≤ m10.nextblock := Nat.le_trans hnext9 hlink10.unch.nextblock
             have hConsts10 : Lz4Consts m10 :=
               consts_of_local_store hL.wf₀ hConsts0 hConsts9 (Nat.le_trans (Nat.le_add_right _ _) hnext9) hst10
             have hSrc10 : BytesIn m10 x.bSrc x.srcOff x.srcBytes := hlink10.bytesIn hwf9 hSrc9 fun _ _ _ => hbSrc_lt
@@ -1769,234 +2461,297 @@ theorem fastLoopBody_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Lib
               hlink10.bytesIn hwf9 hHist9 fun _ _ _ => hbDst_lt
             have hW10 : Mem.rangePerm m10 x.bDst x.dstOff oendCur .Cur .Writable = true :=
               hlink10.rangePerm hwf9 hW9 fun _ _ _ => trivial
-            refine wp_det det_val_do (wp_det det_skip_seq (wp_det det_break_seq (wp_det det_break_seq ?_)))
-            have hL_safe : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m10
-                (frame64k x
-                  (some (x.srcOff + ipRel)) (some iendCur)
-                  (some opCur) (some oendCur)
-                  none none none none none none none none) := by
-              refine loc_weaken_vals hL10 rfl fun i v hv => ?_
-              match i with
-              | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
-              | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 |
-                33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-              | _ + 44 => cases hv
-            exact hC_k.brk E0 m10 ⟨rfl, hsrcPos, houtPos, ipRel, mid,
-              ⟨by omega, hmid_le, hsteps, hHist10, hSrc10, hW10, hConsts10, hK10, hwf10, hnext10⟩,
-              hip_lt, hL_safe⟩ n hn
-          -- `if ((ll + 64 > (size_t)(oend - op)) || (ll + 64 > (size_t)(iend - ip))) { ip = tokenPos; break; }`
-          refine wp_det det_seq (wp_det det_if ?_)
-          let remOut := outCap x - mid.length
-          let remIn := x.srcBytes.length - ipAfterLL
-          have hremOut_eq : (oendCur : Int) - (opCur : Int) = (remOut : Int) := by omega
-          have hremIn_eq : (iendCur : Int) - ((x.srcOff : Int) + (ipAfterLL : Int)) = (remIn : Int) := by omega
-          have hev_ll9 := ev_loc_of_getElem? hL9 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_oend9 := ev_loc_of_getElem? hL9 (x := 20280216) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_op9 := ev_loc_of_getElem? hL9 (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_iend9 := ev_loc_of_getElem? hL9 (x := 20280210) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_ip9 := ev_loc_of_getElem? hL9 (x := 5714) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_remOut9 : Cstrategy.EvalSimpleRvalue ge e m9
-              (.Ecast (.Ebinop .Osub (.Evalof (.Evar 20280216 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8)
-              (.Vlong (Wrd.repr 64 remOut)) := by
-            have hsub := semSub_T3 ge.genvCenv m9 x.bDst oendCur opCur
-            rw [hremOut_eq] at hsub; exact ev_cast (ev_binop hev_oend9 hev_op9 hsub) rfl
-          have hev_remIn9 : Cstrategy.EvalSimpleRvalue ge e m9
-              (.Ecast (.Ebinop .Osub (.Evalof (.Evar 20280210 T3) T3) (.Evalof (.Evar 5714 T3) T3) T15) T8)
-              (.Vlong (Wrd.repr 64 remIn)) := by
-            have hsub := semSub_T3 ge.genvCenv m9 x.bSrc iendCur ((x.srcOff : Int) + (ipAfterLL : Int))
-            rw [hremIn_eq] at hsub; exact ev_cast (ev_binop hev_iend9 hev_ip9 hsub) rfl
-          have hev_c1 : Cstrategy.EvalSimpleRvalue ge e m9
-              (.Ebinop .Ogt (.Ebinop .Oadd (.Evalof (.Evar 5461 T8) T8) (.Eval (.Vint (Wrd.repr 32 64)) T17) T8)
-                (.Ecast (.Ebinop .Osub (.Evalof (.Evar 20280216 T3) T3) (.Evalof (.Evar 5720 T3) T3) T15) T8) T17)
-              (Val.ofBool (decide (remOut < ll + 64))) :=
-            ev_binop (ev_binop hev_ll9 (.esr_val _ _) (semAdd_u64_i32 ge.genvCenv (a := ll) (k := 64) (by omega) (by omega) m9))
-              hev_remOut9 (semGt_u64 ge.genvCenv (by omega) (by omega) m9)
-          have hev_c2 : Cstrategy.EvalSimpleRvalue ge e m9
-              (.Ebinop .Ogt (.Ebinop .Oadd (.Evalof (.Evar 5461 T8) T8) (.Eval (.Vint (Wrd.repr 32 64)) T17) T8)
-                (.Ecast (.Ebinop .Osub (.Evalof (.Evar 20280210 T3) T3) (.Evalof (.Evar 5714 T3) T3) T15) T8) T17)
-              (Val.ofBool (decide (remIn < ll + 64))) :=
-            ev_binop (ev_binop hev_ll9 (.esr_val _ _) (semAdd_u64_i32 ge.genvCenv (a := ll) (k := 64) (by omega) (by omega) m9))
-              hev_remIn9 (semGt_u64 ge.genvCenv (by omega) (by omega) m9)
-          by_cases hc1 : remOut < ll + 64
-          · rw [show decide (remOut < ll + 64) = true by simp [hc1]] at hev_c1
-            refine wp_seqor_at (C := id) rfl hev_c1 (b := true) rfl ?_
-            refine wp_det (det_val_if (b := true) rfl) (hbreak_tp _)
-          · rw [show decide (remOut < ll + 64) = false by simp [hc1]] at hev_c1
-            refine wp_seqor_at (C := id) rfl hev_c1 (b := false) rfl ?_
-            by_cases hc2 : remIn < ll + 64
-            · rw [show decide (remIn < ll + 64) = true by simp [hc2]] at hev_c2
-              refine wp_paren_at (C := id) rfl hev_c2 rfl ?_
-              refine wp_det (det_val_if (b := true) rfl) (hbreak_tp _)
-            · -- Enough room for `LZ4_wildCopy64`: `ll + 64 ≤ remOut` AND `ll + 64 ≤ remIn`!
-              have hll64_out : ll + 64 ≤ remOut := Nat.le_of_not_lt hc1
-              have hll64_in : ll + 64 ≤ remIn := Nat.le_of_not_lt hc2
-              rw [show decide (remIn < ll + 64) = false by simp [hc2]] at hev_c2
-              refine wp_paren_at (C := id) rfl hev_c2 rfl ?_
-              refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-              -- `cpy = op + ll;` (slot 30, `403020`)
-              refine wp_det det_seq (wp_det det_do ?_)
-              let opAfterLit := opCur + ll
-              have hadd_cpy : semBinaryOperation ge.genvCenv .Oadd
-                  (.Vptr x.bDst (Ptrofs.repr opCur)) T3 (.Vlong (Wrd.repr 64 ll)) T8 m9 =
-                  some (.Vptr x.bDst (Ptrofs.repr opAfterLit)) := by
-                have h := semAdd_T3_u64 ge.genvCenv (b := x.bDst) (s := opCur) (u := ll) (by omega) m9
-                have heq : (opCur : Int) + (ll : Int) = (opAfterLit : Int) := by omega
-                rwa [heq] at h
-              refine wp_set_loc_at' (C := id) rfl hL9 (x := 403020) (by decide) rfl rfl rfl rfl
-                (ev_binop hev_op9 hev_ll9 hadd_cpy) rfl rfl fun m10 hL10 hst10 => ?_
-              have hlink10 := local_store_link hst10
-              have hwf10 : Mem.Wf m10 := Mem.wf_store_of_success hwf9 hst10
-              have hK10 : PermsGe (fun _ _ => True) m₀ m10 := pk_link hK9 hlink10
-              have hnext10 : m₀.nextblock + 44 ≤ m10.nextblock := Nat.le_trans hnext9 hlink10.unch.nextblock
-              have hConsts10 : Lz4Consts m10 :=
-                consts_of_local_store hL.wf₀ hConsts0 hConsts9 (Nat.le_trans (Nat.le_add_right _ _) hnext9) hst10
-              have hSrc10 : BytesIn m10 x.bSrc x.srcOff x.srcBytes := hlink10.bytesIn hwf9 hSrc9 fun _ _ _ => hbSrc_lt
-              have hHist10 : BytesIn m10 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
-                hlink10.bytesIn hwf9 hHist9 fun _ _ _ => hbDst_lt
-              have hW10 : Mem.rangePerm m10 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-                hlink10.rangePerm hwf9 hW9 fun _ _ _ => trivial
+            refine wp_det det_val_do (wp_det det_skip_seq ?_)
+            -- `LZ4_wildCopy64(op, ip, cpy);`
+            let wcLen := wildCopyLen 64 opCur opAfterLit
+            obtain ⟨hwc_ge, hwc_le⟩ := wildCopyLen_bounds 64 (by decide) opCur ll
+            have hwc_ge' : ll ≤ wcLen := hwc_ge
+            have hwc_le' : wcLen ≤ ll + 64 := hwc_le
+            let wcBytes := (x.srcBytes.drop ipAfterLL).take wcLen
+            have hwc_len : wcBytes.length = wcLen := by simp [wcBytes]; omega
+            have hwc_in : BytesIn m10 x.bSrc ((x.srcOff + ipAfterLL : Nat) : Int) wcBytes := by
+              have hw := bytesIn_window hSrc10 ipAfterLL wcLen (by omega)
+              have hoff : (x.srcOff : Int) + (ipAfterLL : Int) = ((x.srcOff + ipAfterLL : Nat) : Int) := by omega
+              rwa [hoff] at hw
+            refine wp_det det_seq (wp_det det_do ?_)
+            csp_call (LZ4_wildCopy64_disjoint_ok S hS hC)
+            refine ⟨⟨x.bDst, opCur, x.bSrc, x.srcOff + ipAfterLL, opAfterLit, wcBytes⟩, ?_, ?_⟩
+            · spec_open
+              refine ⟨rfl, hwc_len, hwc_in,
+                rangePerm_sub hW10 (by omega) (by rw [hwc_len]; omega),
+                weakValid_of_rangePerm_le hW10 (by omega) (by omega) (by omega),
+                ?_, by rw [hwc_len]; omega, by rw [hwc_len]; omega, by omega⟩
+              rcases hdisj hsrcPos houtPos with hne | hle | hge
+              · exact Or.inl hne
+              · exact Or.inr (Or.inl (by rw [hwc_len]; omega))
+              · exact Or.inr (Or.inr (by rw [hwc_len]; omega))
+            · intro t11 v11 m11 hpost11 _
+              apply wp_mem_wf; intro hwf11
+              dsimp only [wildCopyDisjointSpec] at hpost11
+              rcases hpost11 with ⟨rfl, -, hcop_wc, hmod11⟩
+              rw [hwc_len] at hmod11
+              have hK11 : PermsGe (fun _ _ => True) m₀ m11 := pk_link hK10 hmod11
+              have hnext11 : m₀.nextblock + 46 ≤ m11.nextblock := Nat.le_trans hnext10 hmod11.unch.nextblock
+              have hL11 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m11 _ :=
+                (loc_modifies hL10 hmod11.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
+                  fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
+              have hConsts11 : Lz4Consts m11 := consts_of_modif_dst hwf10 hConsts10 hmod11 hbInc hbDec hbRvl
+              have hSrc11 : BytesIn m11 x.bSrc x.srcOff x.srcBytes :=
+                hmod11.bytesIn hwf10 hSrc10 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
+                  rcases hdisj hsrcPos houtPos with hne | hle | hge
+                  · exact hne hb
+                  · omega
+                  · omega
+              have hHistPrev11 : BytesIn m11 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
+                hmod11.bytesIn hwf10 hHist10 fun i h1 h2 ⟨_, hlo, _⟩ => by
+                  simp only [List.length_append, hpre_len] at h2; omega
+              let lits := (x.srcBytes.drop ipAfterLL).take ll
+              have hlits_len : lits.length = ll := by simp [lits]; omega
+              have hlits_in11 : BytesIn m11 x.bDst opCur lits := by
+                have htk := bytesIn_window hcop_wc 0 ll (by rw [hwc_len]; omega)
+                have heq : (wcBytes.drop 0).take ll = lits := by
+                  simp only [List.drop_zero, wcBytes, lits, List.take_take, Nat.min_eq_left hwc_ge']
+                rw [heq] at htk
+                have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
+                rwa [h0] at htk
+              have hHist11 : BytesIn m11 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) := by
+                simpa [List.append_assoc] using bytesIn_prefix_extend h64 hpre_len hHistPrev11 hlits_in11
+              have hW11 : Mem.rangePerm m11 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                hmod11.rangePerm hwf10 hW10 fun _ _ _ => trivial
               refine wp_det det_val_do (wp_det det_skip_seq ?_)
-              -- `LZ4_wildCopy64(op, ip, cpy);`
-              let wcLen := wildCopyLen 64 opCur opAfterLit
-              obtain ⟨hwc_ge, hwc_le⟩ := wildCopyLen_bounds 64 (by decide) opCur ll
-              have hwc_ge' : ll ≤ wcLen := hwc_ge
-              have hwc_le' : wcLen ≤ ll + 64 := hwc_le
-              let wcBytes := (x.srcBytes.drop ipAfterLL).take wcLen
-              have hwc_len : wcBytes.length = wcLen := by simp [wcBytes]; omega
-              have hwc_in : BytesIn m10 x.bSrc ((x.srcOff + ipAfterLL : Nat) : Int) wcBytes := by
-                have hw := bytesIn_window hSrc10 ipAfterLL wcLen (by omega)
-                have hoff : (x.srcOff : Int) + (ipAfterLL : Int) = ((x.srcOff + ipAfterLL : Nat) : Int) := by omega
+              -- `ip += ll;`
+              refine wp_det det_seq (wp_det det_do ?_)
+              have hev_ll11 := ev_loc_of_getElem? hL11 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+              have hadd_ip11 : semBinaryOperation ge.genvCenv .Oadd
+                  (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterLL))) T3 (.Vlong (Wrd.repr 64 ll)) T8 m11 =
+                  some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterLL + ll)))) := by
+                have h := semAdd_T3_u64 ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + ipAfterLL : Nat) : Int))
+                  (u := ll) (by omega) m11
+                have heq : ((x.srcOff + ipAfterLL : Nat) : Int) + (ll : Int) =
+                    ((x.srcOff + (ipAfterLL + ll) : Nat) : Int) := by omega
+                rwa [heq] at h
+              refine wp_assignop_loc_at' (C := id) rfl hL11 (x := 5714) (by decide) rfl rfl rfl rfl rfl
+                hev_ll11 hadd_ip11 rfl fun m12 hL12 hst12 => ?_
+              have hlink12 := local_store_link hst12
+              have hwf12 : Mem.Wf m12 := Mem.wf_store_of_success hwf11 hst12
+              have hK12 : PermsGe (fun _ _ => True) m₀ m12 := pk_link hK11 hlink12
+              have hnext12 : m₀.nextblock + 46 ≤ m12.nextblock := Nat.le_trans hnext11 hlink12.unch.nextblock
+              have hConsts12 : Lz4Consts m12 :=
+                consts_of_local_store hL.wf₀ hConsts0 hConsts11 (Nat.le_trans (Nat.le_add_right _ _) hnext11) hst12
+              have hSrc12 : BytesIn m12 x.bSrc x.srcOff x.srcBytes := hlink12.bytesIn hwf11 hSrc11 fun _ _ _ => hbSrc_lt
+              have hHist12 : BytesIn m12 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+                hlink12.bytesIn hwf11 hHist11 fun _ _ _ => hbDst_lt
+              have hW12 : Mem.rangePerm m12 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                hlink12.rangePerm hwf11 hW11 fun _ _ _ => trivial
+              refine wp_det det_val_do (wp_det det_skip_seq ?_)
+              -- `op = cpy;`
+              refine wp_det det_seq (wp_det det_do ?_)
+              have hev_cpy12 := ev_loc_of_getElem? hL12 (x := 403020) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+              refine wp_set_loc_at' (C := id) rfl hL12 (x := 5720) (by decide) rfl rfl rfl rfl
+                hev_cpy12 rfl rfl fun m13 hL13 hst13 => ?_
+              have hlink13 := local_store_link hst13
+              have hwf13 : Mem.Wf m13 := Mem.wf_store_of_success hwf12 hst13
+              have hK13 : PermsGe (fun _ _ => True) m₀ m13 := pk_link hK12 hlink13
+              have hnext13 : m₀.nextblock + 46 ≤ m13.nextblock := Nat.le_trans hnext12 hlink13.unch.nextblock
+              have hConsts13 : Lz4Consts m13 :=
+                consts_of_local_store hL.wf₀ hConsts0 hConsts12 (Nat.le_trans (Nat.le_add_right _ _) hnext12) hst13
+              have hSrc13 : BytesIn m13 x.bSrc x.srcOff x.srcBytes := hlink13.bytesIn hwf12 hSrc12 fun _ _ _ => hbSrc_lt
+              have hHist13 : BytesIn m13 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+                hlink13.bytesIn hwf12 hHist12 fun _ _ _ => hbDst_lt
+              have hW13 : Mem.rangePerm m13 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                hlink13.rangePerm hwf12 hW12 fun _ _ _ => trivial
+              refine wp_det det_val_do (wp_det det_skip_seq ?_)
+              -- `offset = LZ4_readLE16(ip);`
+              let b0 := x.srcBytes[ipAfterLL + ll]'(by omega)
+              let b1 := x.srcBytes[ipAfterLL + ll + 1]'(by omega)
+              let off13 := readLE16Nat b0 b1
+              have hoff13_lt : off13 < 65536 := by
+                unfold off13 readLE16Nat; have := b0.toNat_lt; have := b1.toNat_lt; omega
+              have h2_in13 : BytesIn m13 x.bSrc ((x.srcOff + (ipAfterLL + ll) : Nat) : Int) [b0, b1] := by
+                have hw := bytesIn_window hSrc13 (ipAfterLL + ll) 2 (by omega)
+                have heq : (x.srcBytes.drop (ipAfterLL + ll)).take 2 = [b0, b1] := by
+                  apply List.ext_getElem
+                  · simp; omega
+                  · intro i hi1 hi2
+                    rcases (by simp at hi2; omega : i = 0 ∨ i = 1) with rfl | rfl
+                    · simp [b0]
+                    · simp [b1]
+                rw [heq] at hw
+                have hoff : (x.srcOff : Int) + ((ipAfterLL + ll : Nat) : Int) =
+                    ((x.srcOff + (ipAfterLL + ll) : Nat) : Int) := by omega
                 rwa [hoff] at hw
               refine wp_det det_seq (wp_det det_do ?_)
-              csp_call (LZ4_wildCopy64_disjoint_ok S hS hC)
-              refine ⟨⟨x.bDst, opCur, x.bSrc, x.srcOff + ipAfterLL, opAfterLit, wcBytes⟩, ?_, ?_⟩
+              csp_call (LZ4_readLE16_ok S hS hC)
+              refine ⟨⟨x.bSrc, x.srcOff + (ipAfterLL + ll), b0, b1⟩, ?_, ?_⟩
               · spec_open
-                refine ⟨rfl, hwc_len, hwc_in,
-                  rangePerm_sub hW10 (by omega) (by rw [hwc_len]; omega),
-                  weakValid_of_rangePerm_le hW10 (by omega) (by omega) (by omega),
-                  ?_, by rw [hwc_len]; omega, by rw [hwc_len]; omega, by omega⟩
-                rcases hdisj hsrcPos houtPos with hne | hle | hge
-                · exact Or.inl hne
-                · exact Or.inr (Or.inl (by rw [hwc_len]; omega))
-                · exact Or.inr (Or.inr (by rw [hwc_len]; omega))
-              · intro t11 v11 m11 hpost11 _
-                apply wp_mem_wf; intro hwf11
-                dsimp only [wildCopyDisjointSpec] at hpost11
-                rcases hpost11 with ⟨rfl, -, hcop_wc, hmod11⟩
-                rw [hwc_len] at hmod11
-                have hK11 : PermsGe (fun _ _ => True) m₀ m11 := pk_link hK10 hmod11
-                have hnext11 : m₀.nextblock + 44 ≤ m11.nextblock := Nat.le_trans hnext10 hmod11.unch.nextblock
-                have hL11 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m11 _ :=
-                  (loc_modifies hL10 hmod11.unch fun i _ _ ⟨hEq, _, _⟩ => absurd hEq.symm (by bomega)).mono
-                    fun b o h => by rcases h with h | ⟨hEq, hlo, hhi⟩; exact h; exact ⟨hEq, by omega, by omega⟩
-                have hConsts11 : Lz4Consts m11 := consts_of_modif_dst hwf10 hConsts10 hmod11 hbInc hbDec hbRvl
-                have hSrc11 : BytesIn m11 x.bSrc x.srcOff x.srcBytes :=
-                  hmod11.bytesIn hwf10 hSrc10 fun i h1 h2 ⟨hb, hlo, hhi⟩ => by
-                    rcases hdisj hsrcPos houtPos with hne | hle | hge
-                    · exact hne hb
-                    · omega
-                    · omega
-                have hHistPrev11 : BytesIn m11 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid) :=
-                  hmod11.bytesIn hwf10 hHist10 fun i h1 h2 ⟨_, hlo, _⟩ => by
-                    simp only [List.length_append, hpre_len] at h2; omega
-                let lits := (x.srcBytes.drop ipAfterLL).take ll
-                have hlits_len : lits.length = ll := by simp [lits]; omega
-                have hlits_in11 : BytesIn m11 x.bDst opCur lits := by
-                  have htk := bytesIn_window hcop_wc 0 ll (by rw [hwc_len]; omega)
-                  have heq : (wcBytes.drop 0).take ll = lits := by
-                    simp only [List.drop_zero, wcBytes, lits, List.take_take, Nat.min_eq_left hwc_ge']
-                  rw [heq] at htk
-                  have h0 : (opCur : Int) + ((0 : Nat) : Int) = (opCur : Int) := by omega
-                  rwa [h0] at htk
-                have hHist11 : BytesIn m11 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) := by
-                  simpa [List.append_assoc] using bytesIn_prefix_extend h64 hpre_len hHistPrev11 hlits_in11
-                have hW11 : Mem.rangePerm m11 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-                  hmod11.rangePerm hwf10 hW10 fun _ _ _ => trivial
+                exact ⟨rfl, h2_in13, by omega⟩
+              · intro t14 v14 m14 hpost14 _
+                apply wp_mem_wf; intro hwf14
+                dsimp only [read16Spec] at hpost14
+                rcases hpost14 with ⟨rfl, rfl, hpure14⟩
+                have hK14 : PermsGe (fun _ _ => True) m₀ m14 := pk_link hK13 hpure14
+                have hnext14 : m₀.nextblock + 46 ≤ m14.nextblock := Nat.le_trans hnext13 hpure14.unch.nextblock
+                have hL14 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m14 _ :=
+                  loc_pure hL13 hpure14
+                have hConsts14 : Lz4Consts m14 := by
+                  obtain ⟨hInc_lt, hDec_lt, hRvl_lt⟩ := hConsts0.blocks hL.wf₀
+                  refine ⟨fun i hi => ?_, fun i hi => ?_, ?_⟩
+                  · exact load_unchanged hpure14.unch (by simp [Mem.validBlock]; bomega) (fun _ _ _ => trivial) (hConsts13.inc32 i hi)
+                  · exact load_unchanged hpure14.unch (by simp [Mem.validBlock]; bomega) (fun _ _ _ => trivial) (hConsts13.dec64 i hi)
+                  · exact load_unchanged hpure14.unch (by simp [Mem.validBlock]; bomega) (fun _ _ _ => trivial) hConsts13.rvlErr
+                have hSrc14 : BytesIn m14 x.bSrc x.srcOff x.srcBytes := hpure14.bytesIn hwf13 hSrc13 fun _ _ _ => trivial
+                have hHist14 : BytesIn m14 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+                  hpure14.bytesIn hwf13 hHist13 fun _ _ _ => trivial
+                have hW14 : Mem.rangePerm m14 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                  hpure14.rangePerm hwf13 hW13 fun _ _ _ => trivial
+                refine wp_set_loc_at' (C := id) rfl hL14 (x := 100100273112) (by decide) rfl rfl rfl rfl
+                  (.esr_val _ _) (semCast_u16_to_u64 off13 hoff13_lt m14) rfl fun m15 hL15 hst15 => ?_
+                have hlink15 := local_store_link hst15
+                have hwf15 : Mem.Wf m15 := Mem.wf_store_of_success hwf14 hst15
+                have hK15 : PermsGe (fun _ _ => True) m₀ m15 := pk_link hK14 hlink15
+                have hnext15 : m₀.nextblock + 46 ≤ m15.nextblock := Nat.le_trans hnext14 hlink15.unch.nextblock
+                have hConsts15 : Lz4Consts m15 :=
+                  consts_of_local_store hL.wf₀ hConsts0 hConsts14 (Nat.le_trans (Nat.le_add_right _ _) hnext14) hst15
+                have hSrc15 : BytesIn m15 x.bSrc x.srcOff x.srcBytes := hlink15.bytesIn hwf14 hSrc14 fun _ _ _ => hbSrc_lt
+                have hHist15 : BytesIn m15 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+                  hlink15.bytesIn hwf14 hHist14 fun _ _ _ => hbDst_lt
+                have hW15 : Mem.rangePerm m15 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                  hlink15.rangePerm hwf14 hW14 fun _ _ _ => trivial
                 refine wp_det det_val_do (wp_det det_skip_seq ?_)
-                -- `ip += ll;`
-                refine wp_det det_seq (wp_det det_do ?_)
-                have hev_ll11 := ev_loc_of_getElem? hL11 (x := 5461) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-                have hadd_ip11 : semBinaryOperation ge.genvCenv .Oadd
-                    (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + ipAfterLL))) T3 (.Vlong (Wrd.repr 64 ll)) T8 m11 =
-                    some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterLL + ll)))) := by
-                  have h := semAdd_T3_u64 ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + ipAfterLL : Nat) : Int))
-                    (u := ll) (by omega) m11
-                  have heq : ((x.srcOff + ipAfterLL : Nat) : Int) + (ll : Int) =
-                      ((x.srcOff + (ipAfterLL + ll) : Nat) : Int) := by omega
-                  rwa [heq] at h
-                refine wp_assignop_loc_at' (C := id) rfl hL11 (x := 5714) (by decide) rfl rfl rfl rfl rfl
-                  hev_ll11 hadd_ip11 rfl fun m12 hL12 hst12 => ?_
-                have hlink12 := local_store_link hst12
-                have hwf12 : Mem.Wf m12 := Mem.wf_store_of_success hwf11 hst12
-                have hK12 : PermsGe (fun _ _ => True) m₀ m12 := pk_link hK11 hlink12
-                have hnext12 : m₀.nextblock + 44 ≤ m12.nextblock := Nat.le_trans hnext11 hlink12.unch.nextblock
-                have hConsts12 : Lz4Consts m12 :=
-                  consts_of_local_store hL.wf₀ hConsts0 hConsts11 (Nat.le_trans (Nat.le_add_right _ _) hnext11) hst12
-                have hSrc12 : BytesIn m12 x.bSrc x.srcOff x.srcBytes := hlink12.bytesIn hwf11 hSrc11 fun _ _ _ => hbSrc_lt
-                have hHist12 : BytesIn m12 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
-                  hlink12.bytesIn hwf11 hHist11 fun _ _ _ => hbDst_lt
-                have hW12 : Mem.rangePerm m12 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-                  hlink12.rangePerm hwf11 hW11 fun _ _ _ => trivial
-                refine wp_det det_val_do (wp_det det_skip_seq ?_)
-                -- `op = cpy;`
+                -- `ip += 2;`
                 refine wp_det det_do ?_
-                have hev_cpy12 := ev_loc_of_getElem? hL12 (x := 403020) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-                refine wp_set_loc_at' (C := id) rfl hL12 (x := 5720) (by decide) rfl rfl rfl rfl
-                  hev_cpy12 rfl rfl fun m13 hL13_raw hst13 => ?_
-                have hlink13 := local_store_link hst13
-                have hwf13 : Mem.Wf m13 := Mem.wf_store_of_success hwf12 hst13
-                have hK13 : PermsGe (fun _ _ => True) m₀ m13 := pk_link hK12 hlink13
-                have hnext13 : m₀.nextblock + 44 ≤ m13.nextblock := Nat.le_trans hnext12 hlink13.unch.nextblock
-                have hConsts13 : Lz4Consts m13 :=
-                  consts_of_local_store hL.wf₀ hConsts0 hConsts12 (Nat.le_trans (Nat.le_add_right _ _) hnext12) hst13
-                have hSrc13 : BytesIn m13 x.bSrc x.srcOff x.srcBytes := hlink13.bytesIn hwf12 hSrc12 fun _ _ _ => hbSrc_lt
-                have hHist13 : BytesIn m13 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
-                  hlink13.bytesIn hwf12 hHist12 fun _ _ _ => hbDst_lt
-                have hW13 : Mem.rangePerm m13 x.bDst x.dstOff oendCur .Cur .Writable = true :=
-                  hlink13.rangePerm hwf12 hW12 fun _ _ _ => trivial
+                have hadd_ip15 : semBinaryOperation ge.genvCenv .Oadd
+                    (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterLL + ll)))) T3 (.Vint (Wrd.repr 32 2)) T17 m15 =
+                    some (.Vptr x.bSrc (Ptrofs.repr (x.srcOff + (ipAfterLL + ll + 2)))) := by
+                  have h := semAdd_T3_int ge.genvCenv (b := x.bSrc) (s := ((x.srcOff + (ipAfterLL + ll) : Nat) : Int))
+                    (d := 2) ⟨by omega, by omega⟩ m15
+                  have heq : ((x.srcOff + (ipAfterLL + ll) : Nat) : Int) + 2 =
+                      ((x.srcOff + (ipAfterLL + ll + 2) : Nat) : Int) := by omega
+                  rwa [heq] at h
+                refine wp_assignop_loc_at' (C := id) rfl hL15 (x := 5714) (by decide) rfl rfl rfl rfl rfl
+                  (.esr_val _ _) hadd_ip15 rfl fun m16 hL16_raw hst16 => ?_
+                have hlink16 := local_store_link hst16
+                have hwf16 : Mem.Wf m16 := Mem.wf_store_of_success hwf15 hst16
+                have hK16 : PermsGe (fun _ _ => True) m₀ m16 := pk_link hK15 hlink16
+                have hnext16 : m₀.nextblock + 46 ≤ m16.nextblock := Nat.le_trans hnext15 hlink16.unch.nextblock
+                have hConsts16 : Lz4Consts m16 :=
+                  consts_of_local_store hL.wf₀ hConsts0 hConsts15 (Nat.le_trans (Nat.le_add_right _ _) hnext15) hst16
+                have hSrc16 : BytesIn m16 x.bSrc x.srcOff x.srcBytes := hlink16.bytesIn hwf15 hSrc15 fun _ _ _ => hbSrc_lt
+                have hHist16 : BytesIn m16 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ mid ++ lits) :=
+                  hlink16.bytesIn hwf15 hHist15 fun _ _ _ => hbDst_lt
+                have hW16 : Mem.rangePerm m16 x.bDst x.dstOff oendCur .Cur .Writable = true :=
+                  hlink16.rangePerm hwf15 hW15 fun _ _ _ => trivial
                 refine wp_det det_val_do (wp_det det_skip_seq ?_)
-                have hop13_eq : opAfterLit = x.dstOff + (mid ++ lits).length := by
+                have hop16_eq : opAfterLit = x.dstOff + (mid ++ lits).length := by
                   simp [opAfterLit, opCur, hlits_len]; omega
-                have hL13 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m13
+                have hL16 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m16
                     ((frame64k x
-                      (some (x.srcOff + (ipAfterLL + ll))) (some iendCur)
+                      (some (x.srcOff + (ipAfterLL + ll + 2))) (some iendCur)
                       (some (x.dstOff + (mid ++ lits).length)) (some oendCur)
-                      none none none none none none none (some fastOend)).set
-                      28 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
-                  refine loc_weaken_vals hL13_raw rfl fun i v hv => ?_
+                      none none none none none (some off13) none (some fastOend) (some fastIend)).set
+                      29 (some (.Vint (Wrd.repr 32 tok.toNat)))) := by
+                  refine loc_weaken_vals hL16_raw rfl fun i v hv => ?_
                   match i with
                   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 16 |
-                    26 | 28 => exact hv
+                    22 | 26 | 27 | 29 => exact hv
                   | 13 =>
                     have hv' : v = .Vptr x.bDst (Ptrofs.repr opAfterLit) := by
-                      have := Option.some.inj (Option.some.inj hv); rw [← hop13_eq] at this; exact this.symm
+                      have := Option.some.inj (Option.some.inj hv); rw [← hop16_eq] at this; exact this.symm
                     subst hv'; rfl
-                  | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 27 | 29 | 30 | 31 | 32 | 33 |
-                    34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 => cases hv
-                  | _ + 44 => cases hv
+                  | 17 | 18 | 19 | 20 | 21 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 36 |
+                    37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+                  | _ + 46 => cases hv
                 have hdecLL : DecodeLen x.srcBytes ll0 ipAfterTok ll ipAfterLL := by
                   unfold DecodeLen
                   simp only [hll15, show ¬ ((15 : Nat) < 15) by decide, ite_false]
                   exact ⟨addl, consumed, readVarLenSpec_of_take hrvl_spec, by omega, rfl⟩
-                exact hafter_lits m13 ll ipAfterLL hdecLL (by omega)
+                exact hafter_offset m16 ll ipAfterLL (by omega) hdecLL
                   (by rw [List.length_append, show ((x.srcBytes.drop ipAfterLL).take ll).length = ll from hlits_len]; omega)
-                  hHist13 hSrc13 hW13 hConsts13 hK13 hwf13 hnext13 hL13
+                  hHist16 hSrc16 hW16 hConsts16 hK16 hwf16 hnext16 hL16
 
-/-- `TripleG` for the fast-loop `while (1)` (`sFastWhile`), exiting to `SafeEntryInv` on `break`. -/
-theorem fastWhile_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc S)
+/-- `TripleG` for the fast-loop `do ... while (likely((ip < fastIend) & (op < fastOend)))` (`sFastDoWhile`),
+    exiting cleanly to `SafeEntryInv` when the loop guard becomes false or on `break`. -/
+theorem fastDoWhile_triple (S : ExtSpec) (hS : LocalStore.ExtHides S) (hC : Libc S)
     (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem)
     (hValid : Decompress64kValid m₀ x) :
     TripleG (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v)
       fn_LZ4_decompress_generic e (labelInv x e m₀)
-      (FastLoopInv x e m₀) sFastWhile
+      (FastLoopInv x e m₀) sFastDoWhile
       (SafeEntryInv x e m₀) (fun _ _ => False) (fun _ _ => False) := by
-  refine tripleG_while
-    (Qv := fun v t m => v = .Vint (Wrd.repr 32 1) ∧ FastLoopInv x e m₀ t m)
-    (Pb := FastLoopInv x e m₀) ?_ ?_ (fastLoopBody_triple S hS hC x e m₀ hValid)
-  · intro k n hk t m hI
-    exact hk (.Vint (Wrd.repr 32 1)) t m ⟨rfl, hI⟩
-  · rintro v t m ⟨rfl, hI⟩
-    exact ⟨true, rfl, fun _ => hI, fun h => absurd h (by decide)⟩
+  rw [sFastDoWhile_eq]
+  refine tripleG_dowhile
+    (Qv := fun v t m =>
+      ∃ b : Bool, v = Val.ofBool b ∧
+        (b = true → FastLoopInv x e m₀ t m) ∧
+        (b = false → SafeEntryInv x e m₀ t m))
+    (fastLoopBody_triple S hS hC x e m₀ hValid) ?_ ?_
+  · -- Evaluate `eFastLoopCond` = `(((ip < fastIend) & (op < fastOend)) != 0)` under `FastLoopEndInv`!
+    intro k n hk t m hJ
+    rcases hJ with ⟨rfl, hsrcPos, houtPos, hsrc23, hout64, ipRel, out, hSeq, hip_lt, hL⟩
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hsrc_valid, hout_valid, _, _, _, _, _⟩ := hValid
+    obtain ⟨_, hout_le, hsteps, hHist, hSrc, hW, hConsts, hK, hwf, hnext⟩ := hSeq
+    have hcap_eq : outCap x = x.outputSize.toNat := by unfold outCap; simp [houtPos]
+    have hsrcBound : x.srcOff + x.srcBytes.length < 2 ^ 64 := (hsrc_valid hsrcPos).2.2
+    have hdstBound : x.dstOff + outCap x < 2 ^ 64 := by rw [hcap_eq]; exact (hout_valid houtPos).2
+    let iendCur := x.srcOff + x.srcBytes.length
+    let oendCur := x.dstOff + outCap x
+    let fastIend := iendCur - 23
+    let fastOend := oendCur - 64
+    have hev_ip := ev_loc_of_getElem? hL (x := 5714) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_fi := ev_loc_of_getElem? hL (x := 340245907620495) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_op := ev_loc_of_getElem? hL (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_fo := ev_loc_of_getElem? hL (x := 340246008283791) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+    have hw_ip : Mem.weakValidPointer m x.bSrc (x.srcOff + ipRel) = true :=
+      weakValid_of_bytesIn hSrc (by omega) (by omega) (by omega)
+    have hw_fi : Mem.weakValidPointer m x.bSrc fastIend = true :=
+      weakValid_of_bytesIn hSrc (by omega) (by omega) (by omega)
+    have hw_op : Mem.weakValidPointer m x.bDst (x.dstOff + out.length) = true :=
+      weakValid_of_rangePerm_le hW (by omega) (by omega) (by omega)
+    have hw_fo : Mem.weakValidPointer m x.bDst fastOend = true :=
+      weakValid_of_rangePerm_le hW (by omega) (by omega) (by omega)
+    let b1 := decide (((x.srcOff + ipRel : Nat) : Int) < (fastIend : Int))
+    let b2 := decide (((x.dstOff + out.length : Nat) : Int) < (fastOend : Int))
+    have hev_cond : Cstrategy.EvalSimpleRvalue ge e m eFastLoopCond (Val.ofBool (b1 && b2)) := by
+      have h1 : Cstrategy.EvalSimpleRvalue ge e m
+          (.Ebinop .Olt (.Evalof (.Evar 5714 T3) T3) (.Evalof (.Evar 340245907620495 T3) T3) T17)
+          (Val.ofBool b1) :=
+        ev_binop hev_ip hev_fi
+          (semLt_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_ip hw_fi)
+      have h2 : Cstrategy.EvalSimpleRvalue ge e m
+          (.Ebinop .Olt (.Evalof (.Evar 5720 T3) T3) (.Evalof (.Evar 340246008283791 T3) T3) T17)
+          (Val.ofBool b2) :=
+        ev_binop hev_op hev_fo
+          (semLt_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_op hw_fo)
+      exact ev_binop (ev_binop h1 h2 (sem_and_ofBool ge.genvCenv b1 b2 m))
+        (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv (b1 && b2) m)
+    intro j hj
+    refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_cond) ?_
+    refine hk (Val.ofBool (b1 && b2)) E0 m ⟨b1 && b2, rfl, fun ht => ?_, fun _ => ?_⟩ j hj
+    · have hb1 : b1 = true := by cases h1b : b1 <;> simp_all
+      have hb2 : b2 = true := by cases h2b : b2 <;> simp_all
+      have hip23 : ipRel + 23 < x.srcBytes.length := by
+        have := of_decide_eq_true hb1; dsimp [fastIend, iendCur] at this; omega
+      have hout64' : out.length + 64 < outCap x := by
+        have := of_decide_eq_true hb2; dsimp [fastOend, oendCur] at this; omega
+      exact ⟨rfl, hsrcPos, houtPos, hsrc23, hout64, ipRel, out,
+        ⟨by omega, hout_le, hsteps, hHist, hSrc, hW, hConsts, hK, hwf, hnext⟩,
+        hip23, hout64', hL⟩
+    · have hL_safe : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m
+          (frame64k x
+            (some (x.srcOff + ipRel)) (some iendCur)
+            (some (x.dstOff + out.length)) (some oendCur)
+            none none none none none none none none) := by
+        refine loc_weaken_vals hL rfl fun i v hv => ?_
+        match i with
+        | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
+        | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 |
+          34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
+        | _ + 46 => cases hv
+      exact ⟨rfl, hsrcPos, houtPos, ipRel, out,
+        ⟨by omega, hout_le, hsteps, hHist, hSrc, hW, hConsts, hK, hwf, hnext⟩,
+        hip_lt, hL_safe⟩
+  · rintro v t m ⟨b, rfl, ht, hf⟩
+    exact ⟨b, by cases b <;> rfl, ht, hf⟩
 
 end Decompress64k
 end Lz4Proof
