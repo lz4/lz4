@@ -1778,3 +1778,50 @@ TEST(setCompressionLevel_midHistory)
         }
     }
 }
+
+/* When an HC match has a small offset (< 32) and an equal-length occurrence
+ * exists further back (>= 64, within 16 KB), LZ4HC_relaxSmallOffset() selects
+ * the larger offset to avoid STLF stalls on decode without changing ratio. */
+TEST(compress_HC_relaxSmallOffset)
+{
+    static const int levels[] = { 6, 9, 12 };
+    enum { srcSize = 400, patLen = 16 };
+    char* const src = (char*)UT_malloc(srcSize);
+    int const cap = LZ4_COMPRESSBOUND(srcSize);
+    char* const dst = (char*)UT_malloc((size_t)cap);
+    char* const dec = (char*)UT_malloc(srcSize);
+    size_t l;
+
+    memcpy(src, UT_fixedNoise(srcSize), srcSize);
+    /* Place three identical 16-byte occurrences at 10, 200, and 216 :
+     * at 216, the closest match is offset=16 (< 32), while an equal-length
+     * match exists at offset=206 (>= 64). */
+    memcpy(src + 200, src + 10, patLen);
+    memcpy(src + 216, src + 10, patLen);
+
+    for (l = 0; l < ARRAY_SIZE(levels); l++) {
+        int const cSize = LZ4_compress_HC(src, dst, srcSize, cap, levels[l]);
+        const unsigned char* ip = (const unsigned char*)dst;
+        const unsigned char* const iend = ip + cSize;
+        int matchCount = 0;
+        ASSERT(cSize > 0);
+        ASSERT_EQ(LZ4_decompress_safe(dst, dec, cSize, srcSize), srcSize);
+        ASSERT_MEMEQ(dec, src, srcSize);
+
+        while (ip < iend) {
+            unsigned const tok = *ip++;
+            size_t ll = tok >> 4;
+            if (ll == 15) { unsigned s; do { s = *ip++; ll += s; } while (s == 255); }
+            ip += ll;
+            if (ip >= iend) break;
+            {   unsigned const off = (unsigned)ip[0] | ((unsigned)ip[1] << 8);
+                size_t ml = tok & 15;
+                ip += 2;
+                if (ml == 15) { unsigned s; do { s = *ip++; ml += s; } while (s == 255); }
+                ASSERT_MSG(off >= 64, "level %i emitted small offset %u", levels[l], off);
+                matchCount++;
+            }
+        }
+        ASSERT(matchCount >= 2);
+    }
+}
