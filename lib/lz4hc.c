@@ -811,8 +811,13 @@ static int LZ4MID_compress (
             matchDistance = (unsigned)dMatch.off;
             if (matchLength >= MINMATCH) goto _lz4mid_encode_sequence;
         }
-        /* no match found */
-        ip += 1 + ((ip-anchor) >> 9);  /* skip faster over incompressible data */
+        /* no match found : skip faster over incompressible data.
+         * 32-bit : clamp the skip at mflimit + 1, as it can wrap around
+         * the address space, below mflimit, on multi-megabyte inputs
+         * ending near its top (branchless, and compiled out on 64-bit) */
+        {   size_t const step = (size_t)(1 + ((ip-anchor) >> 9));
+            ip += (sizeof(void*) == 4) ? MIN(step, (size_t)(mflimit - ip) + 1) : step;
+        }
         continue;
 
 _lz4mid_encode_sequence:
