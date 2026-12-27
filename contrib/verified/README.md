@@ -46,9 +46,35 @@ two-sided sandwich invariant (`strictestConfig ⊆ C ⊆ loosestConfig`) across
 - In the permissive zone between the two, `lib/lz4.c` may accept or reject;
   if it accepts, its output bytes must match `loosestConfig`.
 
-It does **not** yet formally certify that `lib/lz4.c` matches this
-specification; that certification is a separate future step, and
-`scripts/check_axioms.*` is designed to be reused as its axiom gate.
+### Formal C decoder proof (`proof/`)
+
+In addition to differential testing, `proof/` contains a machine-checked
+[ProofCert](https://github.com/facebookresearch/proofcert) verification of the
+real C decoder in `lib/lz4.c` (against CompCert 3.17's formal `Csem` semantics
+ported to Lean 4), covering **all inputs including malicious ones**:
+- All 13 low-level decoder helpers (`LZ4_isLittleEndian`, `LZ4_read16`,
+  `LZ4_readLE16`, `read_variable_length`, `LZ4_wildCopy8/32/64`, `LZ4_copy8`,
+  `LZ4_copy18`, `LZ4_memcpy_using_offset_base`, `LZ4_memcpy_using_offset`,
+  `LZ4_copyMatchExact`, `LZ4_copyExtDictMatch`).
+- End-to-end memory safety (no undefined behavior), strict memory framing, and
+  functional correctness of `LZ4_decompress_safe_withPrefix64k` and
+  `LZ4_decompress_safe_partial_withPrefix64k` (`LZ4_decompress_generic` with
+  `dict = withPrefix64k`).
+- `proof/Lz4Proof/SpecBridge.lean` formally proves equivalence between the
+  relational proof spec (`BlockSpec.lean`) and the public executable spec
+  `Lz4.decodeBlock` / `Lz4.decodeBlockPartial` (`spec/Lz4/Block.lean`) under
+  `loosestConfig`, yielding end-to-end theorems stated directly against
+  `spec/Lz4/Block.lean`.
+- `proof/Lz4Proof/Audit.lean` audits all 29 theorems under
+  `#assert_standard_axioms` (`propext`, `Classical.choice`, `Quot.sound` only,
+  `0 sorry`), replayed by `leanchecker`.
+
+**Scope limitation:** `noDict` (`LZ4_decompress_safe` before its 64 KB handoff
+to `withPrefix64k`) and `usingExtDict` (`LZ4_decompress_safe_usingDict`) are
+not yet formally certified in ProofCert because their hot paths compute
+`op - offset` before bounds checking, which is outside CompCert C11's strict
+pointer provenance model.  They remain covered by the differential test suite
+and sanitizers.
 
 ## Using `Lz4Decoder` as a reference validator
 
@@ -83,13 +109,16 @@ Exit codes: `0` valid/decoded, `1` rejected (reason printed to stderr),
 | `tools/lz4_block_ref.c` | Minimal C90 driver calling `lib/lz4.c` and `lib/lz4hc.c` directly |
 | `scripts/check_axioms.*` | Proof gate: kernel check + theorem discovery + `#print axioms` + source scan |
 | `scripts/run_*_tests.sh` | Unit and differential test suites |
-| `Makefile` | `make` builds `Lz4Decoder`; `make test` runs all gates and tests |
+| `proof/` | ProofCert formal verification of `lib/lz4.c` (`withPrefix64k` full & partial) bridged to `spec/Lz4/Block.lean` |
+| `Makefile` | `make` builds `Lz4Decoder`; `make test` runs spec gates & differential tests; `make test-c-proof` runs the C proof |
 
 ## Dependencies
 
 * Lean toolchain `leanprover/lean4:v4.35.0` with `lake` (pinned in
   `spec/lean-toolchain`; Lean core only, no external Lake packages).
 * `bash`, `python3` (standard library only), `make`, and a C90 compiler.
+* For `make test-c-proof` only: `git` and Rust (`cargo`) to build ProofCert's
+  `csyntax2sexp-rs` exporter (from `facebookresearch/proofcert`).
 
 ## Building and testing
 
@@ -99,6 +128,7 @@ make test       # builds C reference tools + proof gate + unit tests + different
 make test-proofs
 make test-unit
 make test-differential
+make test-c-proof   # extracts lib/lz4.c and checks all 29 ProofCert theorems + leanchecker
 ```
 
 Override toolchain paths if needed:
