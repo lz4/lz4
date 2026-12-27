@@ -68,7 +68,15 @@ ported to Lean 4), covering **all inputs including malicious ones**:
   `Lz4.decodeBlock` / `Lz4.decodeBlockPartial` (`spec/Lz4/Block.lean`) under
   `loosestConfig`, yielding end-to-end theorems stated directly against
   `spec/Lz4/Block.lean`.
-- `proof/Lz4Proof/Audit.lean` audits all 37 theorems under
+- Compressor building blocks and stream initialization (`proof/Lz4Proof/Compress/`):
+  `LZ4_compressBound`, `LZ4_sizeofState`, `LZ4_clampAcceleration`,
+  `LZ4_largeInputTableType`, `LZ4_outputMayWrap`, `LZ4_dictInputMayWrap`,
+  `LZ4_hash4`/`LZ4_hash5` (with strict hash-table index bounds `< 4096` / `< 8192`),
+  bit-exact `LZ4_NbCommonBytes`, `LZ4_read32`/`LZ4_read_ARCH`,
+  `LZ4_write16`/`LZ4_writeLE16`/`LZ4_write32`, `LZ4_putIndexOnHash`/
+  `LZ4_getIndexOnHash`/`LZ4_clearHash`, `LZ4_resetStream`, `LZ4_prepareTable`,
+  and `LZ4_resetStream_fast`.
+- `proof/Lz4Proof/Audit.lean` audits all 59 theorems under
   `#assert_standard_axioms` (`propext`, `Classical.choice`, `Quot.sound` only,
   `0 sorry`), replayed by `leanchecker`.
 
@@ -131,7 +139,7 @@ make test       # builds C reference tools + proof gate + unit tests + different
 make test-proofs
 make test-unit
 make test-differential
-make test-c-proof   # extracts lib/lz4.c and checks all 37 ProofCert theorems + leanchecker
+make test-c-proof   # extracts lib/lz4.c and checks all 59 ProofCert theorems + leanchecker
 ```
 
 Override toolchain paths if needed:
