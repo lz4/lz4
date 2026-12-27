@@ -414,6 +414,57 @@ TEST(compress_HC_dstNearAddressSpaceEnd)
     ASSERT_MEMEQ(dst + capacity, sentinel, sizeof(sentinel));
 }
 
+/* Source near the top of a 32-bit address space with an external or attached dictionary :
+ * clamping match vLimit must not wrap ip + remainingDict past 4 GB. */
+TEST(compress_HC_extDictNearAddressSpaceEnd)
+{
+    static const int levels[] = { 2, 3, 12 };   /* LZ4MID, hash chain, optimal parser */
+    enum { srcSize = 64 };
+    char* const src = (char*)UT_allocNearAddressSpaceEnd(srcSize);
+    char* dictionary;
+    char compressed[LZ4_COMPRESSBOUND(srcSize)];
+    char decoded[srcSize];
+    LZ4_streamHC_t* stream;
+    LZ4_streamHC_t* dictStream;
+    unsigned dictIndex, l, api;
+    if (src == NULL) return;   /* 64-bit or unsupported platform */
+
+    dictionary = (char*)UT_malloc(64 KB);
+    stream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+    dictStream = newStreamHC(LZ4HC_CLEVEL_DEFAULT);
+
+    /* ip = src + 1 : choose dictIndex so ip + (64 KB - dictIndex) wraps to 0 on 32-bit. */
+    dictIndex = (unsigned)((uintptr_t)(src + 1) & 65535U);
+    ASSERT(dictIndex + 4 < 64 KB);
+    memset(dictionary, 'Q', dictIndex);
+    memcpy(dictionary + dictIndex, "ABCD", 4);
+    memset(dictionary + dictIndex + 4, 'Z', 64 KB - dictIndex - 4);
+    memset(src, 'Z', srcSize);
+    src[0] = 'X';
+    memcpy(src + 1, "ABCD", 4);
+
+    for (l = 0; l < ARRAY_SIZE(levels); ++l) {
+        int const level = levels[l];
+        /* For level 2, attach a level-9 HC dictionary to exercise LZ4HC_searchExtDict(). */
+        LZ4_resetStreamHC_fast(dictStream, level == 2 ? 9 : level);
+        ASSERT_EQ(LZ4_loadDictHC(dictStream, dictionary, 64 KB), 64 KB);
+
+        for (api = 0; api < 2; ++api) {   /* 0: loadDictHC (extDict), 1: attach_HC_dictionary (dictCtx) */
+            LZ4_streamDecode_t sd;
+            int cSize;
+            LZ4_resetStreamHC_fast(stream, level);
+            if (api == 0) ASSERT_EQ(LZ4_loadDictHC(stream, dictionary, 64 KB), 64 KB);
+            else          LZ4_attach_HC_dictionary(stream, dictStream);
+
+            cSize = LZ4_compress_HC_continue(stream, src, compressed, srcSize, (int)sizeof(compressed));
+            ASSERT(cSize > 0 && cSize <= (int)sizeof(compressed));
+            ASSERT(LZ4_setStreamDecode(&sd, dictionary, 64 KB));
+            ASSERT_EQ(LZ4_decompress_safe_continue(&sd, compressed, decoded, cSize, srcSize), srcSize);
+            ASSERT_MEMEQ(decoded, src, srcSize);
+        }
+    }
+}
+
 /* a failed compression doesn't lose parameters */
 TEST(favorDecompressionSpeed_afterFailedCompression)
 {

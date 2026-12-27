@@ -515,8 +515,7 @@ static LZ4HC_match_t LZ4HC_searchExtDict(const BYTE* ip, U32 ipIndex,
         if (LZ4_read32(matchPtr) == LZ4_read32(ip)) {
             int mlt;
             int back = 0;
-            const BYTE* vLimit = ip + (lDictEndIndex - lDictMatchIndex);
-            if (vLimit > iHighLimit) vLimit = iHighLimit;
+            const BYTE* const vLimit = ip + MIN(lDictEndIndex - lDictMatchIndex, (size_t)(iHighLimit - ip));
             mlt = (int)LZ4_count(ip+MINMATCH, matchPtr+MINMATCH, vLimit) + MINMATCH;
             back = (ip > iLowLimit) ? LZ4HC_countBack(ip, matchPtr, iLowLimit, dictCtx->prefixStart) : 0;
             mlt -= back;
@@ -1139,8 +1138,7 @@ LZ4HC_InsertAndGetWiderMatch (
             if ( likely(matchIndex <= prefixIdx - 4)
               && (LZ4_read32(matchPtr) == pattern) ) {
                 int back = 0;
-                const BYTE* vLimit = ip + (prefixIdx - matchIndex);
-                if (vLimit > iHighLimit) vLimit = iHighLimit;
+                const BYTE* const vLimit = ip + MIN((size_t)(prefixIdx - matchIndex), (size_t)(iHighLimit - ip));
                 matchLength = (int)LZ4_count(ip+MINMATCH, matchPtr+MINMATCH, vLimit) + MINMATCH;
                 if ((ip+matchLength == vLimit) && (vLimit < iHighLimit))
                     matchLength += LZ4_count(ip+matchLength, prefixPtr, iHighLimit);
@@ -1238,8 +1236,7 @@ LZ4HC_InsertAndGetWiderMatch (
             if (LZ4_read32(matchPtr) == pattern) {
                 int mlt;
                 int back = 0;
-                const BYTE* vLimit = ip + (dictEndOffset - dictMatchIndex);
-                if (vLimit > iHighLimit) vLimit = iHighLimit;
+                const BYTE* const vLimit = ip + MIN(dictEndOffset - dictMatchIndex, (size_t)(iHighLimit - ip));
                 mlt = (int)LZ4_count(ip+MINMATCH, matchPtr+MINMATCH, vLimit) + MINMATCH;
                 back = lookBackLength ? LZ4HC_countBack(ip, matchPtr, iLowLimit, dictCtx->prefixStart) : 0;
                 mlt -= back;
