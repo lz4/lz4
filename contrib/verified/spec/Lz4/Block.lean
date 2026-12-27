@@ -226,4 +226,94 @@ def decodeBlockStrict (maxOutputSize : Option Nat) (input : ByteArray) : DecodeR
 def decodeBlockLoose (maxOutputSize : Option Nat) (input : ByteArray) : DecodeResult (Array UInt8) :=
   decodeBlock loosestConfig ByteArray.empty maxOutputSize input
 
+/-! ## Partial Block Decoding (`LZ4_decompress_safe_partial`) -/
+
+/-- Execute one match copy of `copyML` bytes for partial decoding (no capacity
+check needed because the caller clamps `copyML ≤ target - out.size`). -/
+def execMatchPartial (cfg : DecoderConfig) (dict : ByteArray)
+    (offset : Nat) (copyML : Nat) (out : Array UInt8) : DecodeResult (Array UInt8) :=
+  if _hZero : offset = 0 then
+    if cfg.allowZeroOffset then
+      .ok (copyZeros copyML out)
+    else
+      .error .zeroOffset
+  else
+    if hBound : offset ≤ dict.size + out.size then
+      .ok (copyMatchBytes dict offset copyML out (by omega) hBound)
+    else
+      .error .offsetOutOfRange
+
+/-- Permissive partial sequence loop: decodes sequences until either `target`
+output bytes have been produced or the input ends (`≤ 2` bytes left after
+literals, matching `LZ4_decompress_safe_partial` in `lib/lz4.c`).
+
+Terminates because every recursive step advances `ip` by at least 3 bytes
+(token + 2-byte offset). -/
+def decodeSequencesPartial (cfg : DecoderConfig) (dict : ByteArray) (target : Nat)
+    (input : ByteArray) (ip : Nat) (out : Array UInt8) : DecodeResult (Array UInt8) :=
+  if hTok : ip < input.size then
+    let token := (input[ip]'hTok).toNat
+    let ip1 := ip + 1
+    match hLL : decodeFieldLen input ip1 (token >>> mlBits) 0 with
+    | .error e => .error e
+    | .ok (ll, ip2) =>
+      let copyLen := min ll (min (input.size - ip2) (target - out.size))
+      have hLitIn : ip2 + copyLen ≤ input.size := by
+        have h1 : ip1 ≤ ip2 := decodeFieldLen_ip_le hLL
+        have h2 : ip2 ≤ input.size := by
+          unfold decodeFieldLen at hLL
+          split at hLL
+          · exact (readVarLen_ip_bounds hLL).2
+          · cases hLL; omega
+        omega
+      let out1 := copyLiterals input ip2 copyLen out hLitIn
+      let ip3 := ip2 + copyLen
+      if out1.size == target then
+        .ok out1
+      else if hTail : input.size - ip3 ≤ 2 then
+        .ok out1
+      else
+        have hOffIn : ip3 + 2 ≤ input.size := by omega
+        let offset := readLE16 input ip3 hOffIn
+        let ip4 := ip3 + 2
+        match hML : decodeFieldLen input ip4 (token &&& mlMask) minMatch with
+        | .error e => .error e
+        | .ok (ml, ip5) =>
+          have _ := decodeFieldLen_ip_le hLL
+          have _ := decodeFieldLen_ip_le hML
+          let copyML := min ml (target - out1.size)
+          match execMatchPartial cfg dict offset copyML out1 with
+          | .error e => .error e
+          | .ok out2 =>
+            if out2.size == target then
+              .ok out2
+            else
+              decodeSequencesPartial cfg dict target input ip5 out2
+  else
+    .error .truncatedInput
+termination_by input.size - ip
+
+/-- Top-level partial LZ4 block decoder (`LZ4_decompress_safe_partial`).
+
+Produces at most `target` decoded bytes (`min targetOutputSize dstCapacity`).
+- When `cfg.requireEndConditions = true` (normative, e.g. `strictestConfig`):
+  validates the entire compressed block via `decodeBlock cfg dict none input`
+  and returns its decoded prefix of length `min target fullOut.size`.
+- When `cfg.requireEndConditions = false` (permissive upper bound, e.g.
+  `loosestConfig`): stops as soon as `target` bytes are produced (including
+  returning `#[]` immediately when `target = 0`) or input ends after literals,
+  bounding what `LZ4_decompress_safe_partial` in `lib/lz4.c` may accept. -/
+def decodeBlockPartial (cfg : DecoderConfig) (dict : ByteArray) (target : Nat)
+    (input : ByteArray) : DecodeResult (Array UInt8) :=
+  if cfg.requireEndConditions then
+    match decodeBlock cfg dict none input with
+    | .error e => .error e
+    | .ok out => .ok (out.extract 0 (min target out.size))
+  else if target == 0 then
+    .ok #[]
+  else if input.size == 0 then
+    .error .emptyInput
+  else
+    decodeSequencesPartial cfg dict target input 0 #[]
+
 end Lz4

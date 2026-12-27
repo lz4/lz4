@@ -100,3 +100,43 @@ def noFinalSeqBlock : ByteArray :=
 
 -- Truncated 1-byte offset is always rejected.
 #guard eqResult (decodeBlockLoose none (ByteArray.mk #[0x10, 65, 0x01])) (.error .truncatedInput)
+
+-- Partial decoding tests (`decodeBlockPartial`):
+-- Target = 0: strict still validates the block, loose returns `#[]` immediately.
+#guard eqResult (decodeBlockPartial strictestConfig ByteArray.empty 0 rleBlock) (.ok #[])
+#guard eqResult (decodeBlockPartial strictestConfig ByteArray.empty 0 (ByteArray.mk #[])) (.error .emptyInput)
+#guard eqResult (decodeBlockPartial loosestConfig ByteArray.empty 0 (ByteArray.mk #[])) (.ok #[])
+
+-- Partial decoding of a valid block returns the exact prefix for every target (literal, mid-match, tail, > full).
+#guard eqResult (decodeBlockPartial strictestConfig ByteArray.empty 1 rleBlock) (.ok #[65])
+#guard eqResult (decodeBlockPartial loosestConfig ByteArray.empty 1 rleBlock) (.ok #[65])
+#guard eqResult (decodeBlockPartial strictestConfig ByteArray.empty 5 rleBlock) (.ok #[65, 65, 65, 65, 65])
+#guard eqResult (decodeBlockPartial loosestConfig ByteArray.empty 5 rleBlock) (.ok #[65, 65, 65, 65, 65])
+#guard eqResult (decodeBlockPartial strictestConfig ByteArray.empty 11 rleBlock)
+  (.ok #[65, 65, 65, 65, 65, 65, 65, 65, 65, 66, 67])
+#guard eqResult (decodeBlockPartial loosestConfig ByteArray.empty 11 rleBlock)
+  (.ok #[65, 65, 65, 65, 65, 65, 65, 65, 65, 66, 67])
+#guard eqResult (decodeBlockPartial strictestConfig ByteArray.empty 64 rleBlock)
+  (.ok #[65, 65, 65, 65, 65, 65, 65, 65, 65, 66, 67, 68, 69, 70])
+#guard eqResult (decodeBlockPartial loosestConfig ByteArray.empty 64 rleBlock)
+  (.ok #[65, 65, 65, 65, 65, 65, 65, 65, 65, 66, 67, 68, 69, 70])
+
+-- Partial decoding with dictionary crossing into output:
+#guard eqResult (decodeBlockPartial strictestConfig (ByteArray.mk #[10, 20, 30]) 6 dictCrossBlock)
+  (.ok #[40, 20, 30, 40, 20, 30])
+#guard eqResult (decodeBlockPartial loosestConfig (ByteArray.mk #[10, 20, 30]) 6 dictCrossBlock)
+  (.ok #[40, 20, 30, 40, 20, 30])
+
+-- Block ending right after a 2-byte offset (`input.size - ip3 == 2 <= 2`):
+-- strict rejects; loose stops after the literals (matching `lib/lz4.c` partial break).
+#guard eqResult (decodeBlockPartial strictestConfig ByteArray.empty 5 noFinalSeqBlock) (.error .truncatedInput)
+#guard eqResult (decodeBlockPartial loosestConfig ByteArray.empty 5 noFinalSeqBlock) (.ok #[65])
+
+-- Truncated block with a dangling token `0xF0` after a match:
+-- strict rejects; loose accepts when `target = 5` is reached during the match, and rejects at `target = 10`.
+def truncAfterMatchBlock : ByteArray :=
+  ByteArray.mk #[0x14, 65, 0x01, 0x00, 0xF0]
+
+#guard eqResult (decodeBlockPartial strictestConfig ByteArray.empty 5 truncAfterMatchBlock) (.error .truncatedInput)
+#guard eqResult (decodeBlockPartial loosestConfig ByteArray.empty 5 truncAfterMatchBlock) (.ok #[65, 65, 65, 65, 65])
+#guard eqResult (decodeBlockPartial loosestConfig ByteArray.empty 10 truncAfterMatchBlock) (.error .truncatedInput)
