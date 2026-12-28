@@ -2850,7 +2850,7 @@ struct LZ4F_dctx_s {
     U32    version;
     dStage_t dStage;
     U64    frameRemainingSize;
-    unsigned hasContentSize;   /* header carried a content size field (which may be 0) */
+    unsigned hasContentSize;   /* content size field present, possibly 0 */
     size_t maxBlockSize;
     size_t tmpOutBufferCapacity;
     BYTE*  tmpIn;
@@ -3921,7 +3921,7 @@ size_t LZ4F_resumeFrame(LZ4F_dctx* dctx, const LZ4F_frameInfo_t* frameInfo,
     LZ4F_resetDecompressionContext(dctx);
     dctx->frameInfo = *frameInfo;
     dctx->maxBlockSize = LZ4F_blockSize(frameInfo->blockSizeID);
-    /* frameInfo cannot distinguish an absent content size from a declared 0, so only a nonzero size is resumed as a bound. */
+    /* frameInfo cannot distinguish absent from declared 0, so resume only nonzero sizes */
     dctx->hasContentSize = (frameInfo->contentSize != 0);
     dctx->frameRemainingSize = dctx->hasContentSize ? frameInfo->contentSize - (U64)decodedPos : 0;
     dctx->dict = (const BYTE*)dict;
