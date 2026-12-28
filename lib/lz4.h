@@ -433,9 +433,10 @@ LZ4LIB_API int LZ4_loadDictSlow(LZ4_stream_t* streamPtr, const char* dictionary,
  *  This allows efficient re-use of a static dictionary multiple times.
  *
  *  Rather than re-loading the dictionary buffer into a working context before
- *  each compression, or copying a pre-loaded dictionary's LZ4_stream_t into a
- *  working LZ4_stream_t, this function introduces a no-copy setup mechanism,
+ *  each compression, this function introduces a no-copy setup mechanism,
  *  in which the working stream references @dictionaryStream in-place.
+ *  Do not copy an LZ4_stream_t by value (memcpy or struct assignment);
+ *  use LZ4_attach_dictionary() instead.
  *
  *  Several assumptions are made about the state of @dictionaryStream.
  *  Currently, only states which have been prepared by LZ4_loadDict() or
@@ -788,7 +789,9 @@ LZ4LIB_STATIC_API int LZ4_decompress_incomplete(const char* src, char* dst, int*
 /*! LZ4_stream_t :
  *  Never ever use below internal definitions directly !
  *  These definitions are not API/ABI safe, and may change in future versions.
- *  If you need static allocation, declare or allocate an LZ4_stream_t object.
+ *  This structure is exposed solely to allow static allocation (followed by
+ *  LZ4_initStream()). Do not copy an LZ4_stream_t (via memcpy or struct assignment);
+ *  use LZ4_attach_dictionary() to reuse a preloaded dictionary.
 **/
 
 typedef struct LZ4_stream_t_internal LZ4_stream_t_internal;
