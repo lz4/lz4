@@ -276,8 +276,8 @@ struct LZ4HC_CCtx_internal
     short   compressionLevel;
     LZ4_i8  favorDecSpeed;   /* favor decompression speed if this flag set,
                                 otherwise, favor compression ratio */
-    LZ4_i8  hasWorkspace;    /* the state is followed by the temporary buffer of levels >= 10 (LZ4_STREAMHC_EXTSIZE) */
     const LZ4HC_CCtx_internal* dictCtx;
+    const LZ4HC_CCtx_internal* workspaceOwner; /* equals this state when followed by the optimal workspace (LZ4_STREAMHC_EXTSIZE) */
 };
 
 #define LZ4_STREAMHC_MINSIZE  262200  /* static size, for inter-version compatibility */

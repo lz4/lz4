@@ -1590,6 +1590,24 @@ TEST(compress_HC_extendedState)
         ASSERT_EQ(LZ4_compress_HC_continue(s, src, dst, srcSize, capacity), dSize);   /* extended working state */
         ASSERT_MEMEQ(dst, ref, (size_t)dSize);
         ASSERT(extEmployed(ext));
+
+        /* a copied extended state does not own the workspace beyond sizeof(LZ4_streamHC_t) */
+        {   LZ4_streamHC_t* const c = LZ4_createStreamHC();
+            LZ4_streamHC_t* const copy = (LZ4_streamHC_t*)(void*)plain;
+            int cRefSize;
+            ASSERT(c != NULL);
+            LZ4_setCompressionLevel(c, level);
+            ASSERT_EQ(LZ4_loadDictHC(c, src, 64 KB), 64 KB);
+            memcpy(copy, c, sizeof(*copy));
+            cRefSize = LZ4_compress_HC_continue(c, src + 64 KB, ref, srcSize - 64 KB, capacity);
+            LZ4_freeStreamHC(c);
+            ASSERT(cRefSize > 0);
+            ASSERT_EQ(LZ4_compress_HC_continue(copy, src + 64 KB, dst, srcSize - 64 KB, capacity), cRefSize);
+            ASSERT_MEMEQ(dst, ref, (size_t)cRefSize);
+            ASSERT_EQ(LZ4_loadDictHC(copy, src, 64 KB), 64 KB);
+            ASSERT_EQ(LZ4_compress_HC_continue(copy, src + 64 KB, dst, srcSize - 64 KB, capacity), cRefSize);
+            ASSERT_MEMEQ(dst, ref, (size_t)cRefSize);
+        }
     }
 
     /* LZ4_compress_HC_extStateHC() initializes a state of LZ4_sizeofStateHC() bytes */

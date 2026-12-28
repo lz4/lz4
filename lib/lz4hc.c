@@ -1683,7 +1683,7 @@ LZ4HC_compress_generic_dictCtx (
     } else if (position == 0 && *srcSizePtr >= LZ4HC_getCLevelParams(cLevel).dictCopyMin && isStateCompatible(ctx, ctx->dictCtx)) {
         /* parameters and extension belong to the working context, not to the dictionary */
         LZ4_i8 const favorDecSpeed = ctx->favorDecSpeed;
-        LZ4_i8 const hasWorkspace = ctx->hasWorkspace;
+        const LZ4HC_CCtx_internal* const workspaceOwner = ctx->workspaceOwner;
         if (LZ4HC_getCLevelParams(cLevel).strat == lz4mid) {
             /* lz4mid does not use chainTable (128 KB) */
             const LZ4HC_CCtx_internal* const d = ctx->dictCtx;
@@ -1695,7 +1695,7 @@ LZ4HC_compress_generic_dictCtx (
         ctx->compressionLevel = (short)cLevel;
         LZ4HC_setExternalDict(ctx, (const BYTE *)src);
         ctx->favorDecSpeed = favorDecSpeed;
-        ctx->hasWorkspace = hasWorkspace;
+        ctx->workspaceOwner = workspaceOwner;
         return LZ4HC_compress_generic_noDictCtx(ctx, src, dst, srcSizePtr, dstCapacity, cLevel, limit);
     } else {
         return LZ4HC_compress_generic_internal(ctx, src, dst, srcSizePtr, dstCapacity, cLevel, limit, usingDictCtxHc);
@@ -1796,7 +1796,7 @@ LZ4_streamHC_t* LZ4_createStreamHC(void)
     LZ4_streamHC_t* const state =
         (LZ4_streamHC_t*)ALLOC_AND_ZERO(LZ4_STREAMHC_EXTSIZE);   /* zeroed : initialized */
     if (state == NULL) return NULL;
-    state->internal_donotuse.hasWorkspace = 1;
+    state->internal_donotuse.workspaceOwner = &state->internal_donotuse;
     LZ4_setCompressionLevel(state, LZ4HC_CLEVEL_DEFAULT);
     return state;
 }
@@ -1823,15 +1823,21 @@ LZ4_streamHC_t* LZ4_initStreamHC (void* buffer, size_t size)
       /* chainTable entries are written by LZ4HC_Insert() before any hashTable entry can reference them */
       MEM_INIT(hcstate->hashTable, 0, sizeof(hcstate->hashTable));
       MEM_INIT(&hcstate->end, 0, sizeof(*hcstate) - offsetof(LZ4HC_CCtx_internal, end));
-      hcstate->hasWorkspace = (size >= LZ4_STREAMHC_EXTSIZE); }
+      hcstate->workspaceOwner = (size >= LZ4_STREAMHC_EXTSIZE) ? hcstate : NULL; }
     LZ4_setCompressionLevel(LZ4_streamHCPtr, LZ4HC_CLEVEL_DEFAULT);
     return LZ4_streamHCPtr;
+}
+
+/* the workspace follows the state it was allocated for : a copy at another address does not own it */
+static int LZ4HC_hasWorkspace(const LZ4HC_CCtx_internal* ctx)
+{
+    return (ctx->workspaceOwner == ctx);
 }
 
 /* size of an initialized state, to initialize it again : extended states are followed by their buffer */
 static size_t LZ4HC_sizeofState(const LZ4_streamHC_t* s)
 {
-    return s->internal_donotuse.hasWorkspace ? LZ4_STREAMHC_EXTSIZE : sizeof(*s);
+    return LZ4HC_hasWorkspace(&s->internal_donotuse) ? LZ4_STREAMHC_EXTSIZE : sizeof(*s);
 }
 
 /* initializes arbitrary data, as LZ4_initStreamHC() : its extension marker can't be trusted */
@@ -2438,7 +2444,7 @@ static int LZ4HC_compress_optimal ( LZ4HC_CCtx_internal* ctx,
                                     const patternAnalysis_e patternAnalysis)
 {
     LZ4_STATIC_ASSERT(LZ4_STREAMHC_EXTSIZE == sizeof(LZ4_streamHC_t) + sizeof(LZ4HC_optimal_t) * (LZ4_OPT_NUM + TRAILING_LITERALS));
-    if (ctx->hasWorkspace) {   /* extended state : the buffer follows it */
+    if (LZ4HC_hasWorkspace(ctx)) {   /* extended state : the buffer follows it */
         LZ4HC_optimal_t* const opt = (LZ4HC_optimal_t*)(void*)((BYTE*)ctx + sizeof(LZ4_streamHC_t));
         return LZ4HC_compress_optimal_dispatch(ctx, source, dst, srcSizePtr, dstCapacity,
                     nbSearches, nbSearchesSeq, targetLength, limit, dict, favorDecSpeed, patternAnalysis, opt);
