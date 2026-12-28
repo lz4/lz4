@@ -211,9 +211,10 @@ LZ4LIB_API int LZ4_saveDictHC (LZ4_streamHC_t* streamHCPtr, char* safeBuffer, in
  *  This API allows for the efficient re-use of a static dictionary many times.
  *
  *  Rather than re-loading the dictionary buffer into a working context before
- *  each compression, or copying a pre-loaded dictionary's LZ4_streamHC_t into a
- *  working LZ4_streamHC_t, this function introduces a no-copy setup mechanism,
+ *  each compression, this function introduces a no-copy setup mechanism,
  *  in which the working stream references the dictionary stream in-place.
+ *  Do not copy an LZ4_streamHC_t by value (memcpy or struct assignment);
+ *  use LZ4_attach_HC_dictionary() instead.
  *
  *  Several assumptions are made about the state of the dictionary stream.
  *  Currently, only streams which have been prepared by LZ4_loadDictHC() should
@@ -287,10 +288,15 @@ union LZ4_streamHC_u {
 }; /* previously typedef'd to LZ4_streamHC_t */
 
 /* LZ4_streamHC_t :
- * This structure allows static allocation of LZ4 HC streaming state.
- * This can be used to allocate statically on stack, or as part of a larger structure.
+ * This structure is exposed solely to allow static allocation of LZ4 HC streaming state
+ * (e.g. on stack, or as part of a larger structure).
  *
  * Such state **must** be initialized using LZ4_initStreamHC() before first use.
+ * Do not copy an LZ4_streamHC_t (via memcpy or struct assignment) :
+ * states are opaque and non-copyable (notably, states created by LZ4_createStreamHC()
+ * or initialized with LZ4_STREAMHC_EXTSIZE include trailing workspace memory beyond
+ * sizeof(LZ4_streamHC_t)). To reuse a preloaded dictionary across streams, use
+ * LZ4_attach_HC_dictionary().
  *
  * Note that invoking LZ4_initStreamHC() is not required when
  * the state was created using LZ4_createStreamHC() (which is recommended).
