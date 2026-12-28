@@ -116,9 +116,9 @@ static const cParams_t k_clTable[LZ4HC_CLEVEL_MAX+1] = {
     { lz4hc,    64, 16,  0, 4 KB },  /* 7 */
     { lz4hc,   128, 16,  0, 4 KB },  /* 8 */
     { lz4hc,   256, 16,  0, 4 KB },  /* 9 */
-    { lz4opt,   96, 64,  1, 4 KB },  /*10==LZ4HC_CLEVEL_OPT_MIN*/
-    { lz4opt,  512,128,  2, 2 KB },  /*11 */
-    { lz4opt,16384,LZ4_OPT_NUM, 64, 1 KB },  /* 12==LZ4HC_CLEVEL_MAX */
+    { lz4opt,   96, 64,  4, 4 KB },  /*10==LZ4HC_CLEVEL_OPT_MIN*/
+    { lz4opt,  512,128, 16, 2 KB },  /*11 */
+    { lz4opt,16384,LZ4_OPT_NUM,256, 1 KB },  /* 12==LZ4HC_CLEVEL_MAX */
 };
 
 static cParams_t LZ4HC_getCLevelParams(int cLevel)
@@ -2079,17 +2079,19 @@ typedef struct {
 #define TRAILING_LITERALS 3
 
 /* Prices are in 1/LZ4HC_PRICE_SCALE byte,
- * leaving room for a price per sequence, lower than a byte. */
+ * leaving room for fractional-byte tie-breaking and favorDecSpeed penalties. */
 #define LZ4HC_PRICE_SCALE 4
 
-/* favorDecSpeed : each sequence costs decoding time, so it also costs LZ4HC_SEQ_PRICE_FDS.
- * Removing a sequence almost always costs at least one byte,
- * so this price, lower than a byte, mostly acts as a tie-breaker :
- * among solutions of the same size, the one with fewer sequences is preferred.
- * They are found at positions only worth searching to save a sequence,
- * which are searched if at most LZ4HC_SEQ_SEARCH_DIST before the end of the furthest match. */
-#define LZ4HC_SEQ_PRICE_FDS    1
-#define LZ4HC_SEQ_SEARCH_DIST  4
+/* favorDecSpeed : each sequence costs decoding time, so it adds LZ4HC_SEQ_PRICE_FDS
+ * (1 byte = LZ4HC_PRICE_SCALE), allowing the optimal parser to spend up to 1 byte
+ * to eliminate a sequence. Long literal runs (ll >= RUN_MASK) add an extra penalty
+ * to avoid triggering the rare ll == RUN_MASK branch in the fast decoder loop.
+ * Positions where opt[cur+1] ends a match at most LZ4HC_SEQ_PRICE_FDS above opt[cur]
+ * can only save a sequence, so they use the cheaper @nbSearchesSeq budget if within
+ * LZ4HC_SEQ_SEARCH_DIST of @lastPos. */
+#define LZ4HC_SEQ_PRICE_FDS      4
+#define LZ4HC_LL_LONG_PRICE_FDS  8
+#define LZ4HC_SEQ_SEARCH_DIST   12
 
 LZ4_FORCE_INLINE int LZ4HC_literalsPrice(int const litlen)
 {
@@ -2183,7 +2185,9 @@ LZ4HC_addMatch(LZ4HC_optimal_t* opt, int cur, LZ4HC_match_t match,
                int lastPos, const HCfavor_e favorDecSpeed)
 {
     int const ll = opt[cur].litlen;
-    int const basePrice = LZ4HC_runStartPrice(opt, cur) + (favorDecSpeed ? LZ4HC_SEQ_PRICE_FDS : 0);
+    int const fdsPenalty = LZ4HC_SEQ_PRICE_FDS
+                         + ((ll >= (int)RUN_MASK) ? LZ4HC_LL_LONG_PRICE_FDS : 0);
+    int const basePrice = LZ4HC_runStartPrice(opt, cur) + (favorDecSpeed ? fdsPenalty : 0);
     int ml;
     assert(cur + match.len < LZ4_OPT_NUM);
     assert((U32)favorDecSpeed <= 1);
@@ -2291,9 +2295,11 @@ LZ4HC_compress_optimal_internal(LZ4HC_CCtx_internal* ctx,
                     cur, opt[cur].price, opt[cur+1].price, cur+1);
             /* not useful to search here if next position has same (or lower) cost */
             if (opt[cur+1].price <= opt[cur].price) continue;
-            /* favorDecSpeed : next position costs less than one more byte, the difference comes from sequences.
-             * A match starting here might save some : worth a cheaper search, if close to lastPos */
-            if (favorDecSpeed && (opt[cur+1].price < opt[cur].price + LZ4HC_PRICE_SCALE)) {
+            /* favorDecSpeed : when the next position ends a match and costs at most
+             * one sequence more than @cur, a match starting here can only save a sequence :
+             * use the cheaper search budget if close enough to @lastPos. */
+            if (favorDecSpeed && (opt[cur+1].mlen > 1)
+              && (opt[cur+1].price <= opt[cur].price + LZ4HC_SEQ_PRICE_FDS)) {
                 if (lastPos - cur > LZ4HC_SEQ_SEARCH_DIST) continue;
                 nbS = nbSearchesSeq;
             }
