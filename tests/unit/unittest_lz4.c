@@ -401,6 +401,54 @@ TEST(compress_smallCapacity)
     ASSERT_EQ(LZ4_compress_destSize(src, dst, &srcSize, 0), 0);
 }
 
+/* Exercise limitedOutput bounds across RUN_MASK/ML_MASK thresholds and
+ * consecutive matches (_resume), checking exact-sized buffers under ASan. */
+TEST(compress_limitedOutput_boundaries)
+{
+    static const int litLens[] = { 14, 15, 270 };
+    const char* const noise = (const char*)UT_fixedNoise(512);
+    char src[1024];
+    char full[1200];
+    char dec[1024];
+    LZ4_stream_t* const stream = newStream();
+    size_t k;
+
+    for (k = 0; k < ARRAY_SIZE(litLens); k++) {
+        int const ll = litLens[k];
+        int pos = 0, fullSize, cap;
+        memcpy(src + pos, noise, (size_t)ll); pos += ll;
+        /* short match (ml = 5) followed immediately by consecutive matches (_resume) and a long match */
+        memcpy(src + pos, src + ll - 8, 5); pos += 5;
+        memcpy(src + pos, src, 8); pos += 8;
+        memcpy(src + pos, src, 8); pos += 8;
+        memset(src + pos, 'A', 280); pos += 280;
+        memcpy(src + pos, noise + 300, 12); pos += 12;
+
+        fullSize = LZ4_compress_default(src, full, pos, (int)sizeof(full));
+        ASSERT(fullSize > 0 && fullSize < pos);
+
+        for (cap = 1; cap <= fullSize; cap++) {
+            char* const exactDst = (char*)malloc((size_t)cap);
+            int const c1 = LZ4_compress_default(src, exactDst, pos, cap);
+            ASSERT(exactDst != NULL);
+            ASSERT(c1 >= 0 && c1 <= cap);
+            if (c1 > 0) {
+                ASSERT_EQ(LZ4_decompress_safe(exactDst, dec, c1, pos), pos);
+                ASSERT_EQ(memcmp(src, dec, (size_t)pos), 0);
+            }
+            LZ4_resetStream_fast(stream);
+            {   int const c2 = LZ4_compress_fast_continue(stream, src, exactDst, pos, cap, 1);
+                ASSERT(c2 >= 0 && c2 <= cap);
+                if (c2 > 0) {
+                    ASSERT_EQ(LZ4_decompress_safe(exactDst, dec, c2, pos), pos);
+                    ASSERT_EQ(memcmp(src, dec, (size_t)pos), 0);
+                }
+            }
+            free(exactDst);
+        }
+    }
+}
+
 /* a negative capacity is rejected, and nothing is written.
  * With 32-bit addresses, a heap buffer is usually below 2 GB : dst + INT_MIN wraps above dst */
 TEST(compress_negativeCapacity)

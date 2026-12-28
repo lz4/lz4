@@ -1239,10 +1239,6 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
         /* Encode Literals */
         {   unsigned const litLength = (unsigned)(ip - anchor);
             token = op++;
-            if ((outputDirective == limitedOutput) &&  /* Check output buffer overflow */
-                (unlikely(LZ4_EXCEEDS(exact, op, litLength + (2 + 1 + LASTLITERALS) + (litLength/255), olimit))) ) {
-                return 0;   /* cannot compress within `dst` budget. Stored indexes in hash table are nonetheless fine */
-            }
             if ((outputDirective == fillOutput) &&
                 (unlikely(LZ4_EXCEEDS(exact, op, (litLength+240)/255 /* litlen */ + litLength /* literals */ + 2 /* offset */ + 1 /* token */ + MFLIMIT - MINMATCH /* min last literals so last match is <= end - MFLIMIT */, olimit)))) {
                 op--;
@@ -1250,11 +1246,20 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
             }
             if (litLength >= RUN_MASK) {
                 unsigned len = litLength - RUN_MASK;
+                if ((outputDirective == limitedOutput) &&  /* Check output buffer overflow */
+                    (unlikely(LZ4_EXCEEDS(exact, op, litLength + (2 + 1 + LASTLITERALS) + ((litLength+240)/255), olimit))) ) {
+                    return 0;   /* cannot compress within `dst` budget. Stored indexes in hash table are nonetheless fine */
+                }
                 *token = (RUN_MASK<<ML_BITS);
                 for(; len >= 255 ; len-=255) *op++ = 255;
                 *op++ = (BYTE)len;
+            } else {
+                if ((outputDirective == limitedOutput) &&  /* Check output buffer overflow */
+                    (unlikely(LZ4_EXCEEDS(exact, op, litLength + (2 + 1 + LASTLITERALS), olimit))) ) {
+                    return 0;
+                }
+                *token = (BYTE)(litLength<<ML_BITS);
             }
-            else *token = (BYTE)(litLength<<ML_BITS);
 
             /* Copy Literals */
             LZ4_wildCopy8(op, anchor, op+litLength);
@@ -1312,32 +1317,32 @@ _next_match:
                 DEBUGLOG(6, "             with matchLength=%u", matchCode+MINMATCH);
             }
 
-            if ((outputDirective) &&    /* Check output buffer overflow */
-                (unlikely(LZ4_EXCEEDS(exact, op, (1 + LASTLITERALS) + (matchCode+240)/255, olimit))) ) {
-                if (outputDirective == fillOutput) {
-                    /* Match description too long : reduce it */
-                    U32 newMatchCode = 15 /* in token */ - 1 /* to avoid needing a zero byte */ + ((U32)(olimit - op) - 1 - LASTLITERALS) * 255;
-                    ip -= matchCode - newMatchCode;
-                    assert(newMatchCode < matchCode);
-                    matchCode = newMatchCode;
-                    if (unlikely(ip - 1 <= filledIp)) {
-                        /* We have already filled up to filledIp, and _resume queries ip - 1
-                         * (for ctxIndex = prevIndex + 1) as well as ip : remove any position
-                         * >= ip - 1 from the hash table.
-                         */
-                        const BYTE* ptr;
-                        DEBUGLOG(5, "Clearing %u positions", (U32)(filledIp - (ip - 1) + 1));
-                        for (ptr = ip - 1; ptr <= filledIp; ++ptr) {
-                            U32 const h = LZ4_hashPosition(ptr, tableType);
-                            LZ4_clearHash(h, cctx->hashTable, tableType);
-                        }
-                    }
-                } else {
-                    assert(outputDirective == limitedOutput);
-                    return 0;   /* cannot compress within `dst` budget. Stored indexes in hash table are nonetheless fine */
-                }
-            }
             if (matchCode >= ML_MASK) {
+                if ((outputDirective) &&    /* Check output buffer overflow */
+                    (unlikely(LZ4_EXCEEDS(exact, op, (1 + LASTLITERALS) + (matchCode+240)/255, olimit))) ) {
+                    if (outputDirective == fillOutput) {
+                        /* Match description too long : reduce it */
+                        U32 newMatchCode = 15 /* in token */ - 1 /* to avoid needing a zero byte */ + ((U32)(olimit - op) - 1 - LASTLITERALS) * 255;
+                        ip -= matchCode - newMatchCode;
+                        assert(newMatchCode < matchCode);
+                        matchCode = newMatchCode;
+                        if (unlikely(ip - 1 <= filledIp)) {
+                            /* We have already filled up to filledIp, and _resume queries ip - 1
+                             * (for ctxIndex = prevIndex + 1) as well as ip : remove any position
+                             * >= ip - 1 from the hash table.
+                             */
+                            const BYTE* ptr;
+                            DEBUGLOG(5, "Clearing %u positions", (U32)(filledIp - (ip - 1) + 1));
+                            for (ptr = ip - 1; ptr <= filledIp; ++ptr) {
+                                U32 const h = LZ4_hashPosition(ptr, tableType);
+                                LZ4_clearHash(h, cctx->hashTable, tableType);
+                            }
+                        }
+                    } else {
+                        assert(outputDirective == limitedOutput);
+                        return 0;   /* cannot compress within `dst` budget. Stored indexes in hash table are nonetheless fine */
+                    }
+                }
                 *token += ML_MASK;
                 matchCode -= ML_MASK;
                 LZ4_write32(op, 0xFFFFFFFF);
@@ -1348,11 +1353,12 @@ _next_match:
                 }
                 op += matchCode / 255;
                 *op++ = (BYTE)(matchCode % 255);
-            } else
+            } else {
                 *token += (BYTE)(matchCode);
+            }
         }
         /* Ensure we have enough space for the last literals. */
-        assert(!(outputDirective == fillOutput && op + 1 + LASTLITERALS > olimit));
+        assert(!(outputDirective != notLimited && op + 1 + LASTLITERALS > olimit));
 
         anchor = ip;
 
@@ -1381,8 +1387,13 @@ _resume:
             if ((prev+1+LZ4_DISTANCE_MAX >= ip) && LZ4_match8(prev+1, ip)) match = prev+1;
             LZ4_putPositionOnHash(ip, h, cctx->hashTable, tableType);
             if ( (match+LZ4_DISTANCE_MAX >= ip)
-              && (LZ4_read32(match) == LZ4_read32(ip)) )
-            { token=op++; *token=0; goto _next_match; }
+              && (LZ4_read32(match) == LZ4_read32(ip)) ) {
+                if ((outputDirective == limitedOutput) &&
+                    unlikely(LZ4_EXCEEDS(exact, op, 1 + 2 + 1 + LASTLITERALS, olimit))) {
+                    return 0;
+                }
+                token=op++; *token=0; goto _next_match;
+            }
 
         } else {   /* byU32, byU16 */
 
@@ -1429,6 +1440,10 @@ _resume:
             if ( ((dictIssue==dictSmall) ? (matchIndex >= prefixIdxLimit) : 1)
               && (((tableType==byU16) && (LZ4_DISTANCE_MAX == LZ4_DISTANCE_ABSOLUTE_MAX)) ? 1 : (matchIndex+LZ4_DISTANCE_MAX >= curIndex))
               && (LZ4_read32(match) == LZ4_read32(ip)) ) {
+                if ((outputDirective == limitedOutput) &&
+                    unlikely(LZ4_EXCEEDS(exact, op, 1 + 2 + 1 + LASTLITERALS, olimit))) {
+                    return 0;
+                }
                 token=op++;
                 *token=0;
                 if (maybe_extMem) offset = curIndex - matchIndex;
