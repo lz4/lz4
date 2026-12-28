@@ -33,7 +33,6 @@ abbrev lblSafeMatchCopy : Label := 1903265765558518403040866972
 abbrev lblSafeMatchCopyBody : Label := 2039721753128229706729107973700383388
 abbrev lblOutputError : Label := 431537856856952034158142
 abbrev lblDstTooSmall : Label := 25789607118949023636374398
-abbrev lblOffsetError : Label := 431537856856934900889150
 abbrev lblIncomplete : Label := 90454329666774856894
 
 /-! ## Statement spine extraction from `fn_LZ4_decompress_generic.fnBody` -/
@@ -70,11 +69,12 @@ abbrev eOne : Expr := .Eval (.Vint (Wrd.repr 32 1)) T17
 
 theorem sSafeWhile_eq : sSafeWhile = .Swhile eOne sSafeLoopBody := rfl
 
-/-- The fast-loop nested block (step 16). -/
-abbrev sFastBlock : Statement := bodyStep 16
+/-- The fast-loop dispatch block in `fn_LZ4_decompress_generic` (step 17). -/
+abbrev sFastBlock : Statement := bodyStep 17
 
-/-- The `if (likely(ip < fastIend) && likely(op < fastOend)) do { ... } while (...)` inside `sFastBlock`. -/
-abbrev sFastIf : Statement := dropSeq 5 sFastBlock
+/-- The `if (likely(ip < fastIend) && likely(op < fastOend)) do { ... } while (...)`
+    inside `fn_LZ4_decompress_fastloop_generic` (step 6). -/
+abbrev sFastIf : Statement := headSeq 6 fn_LZ4_decompress_fastloop_generic.fnBody
 
 /-- The entry guard expression `likely(ip < fastIend) && likely(op < fastOend)`. -/
 def eFastIfCond : Expr :=
@@ -109,9 +109,8 @@ def unlabel : Statement → Statement
   | .Slabel _ s => s
   | s => s
 
-/-- In `sSafeLoopBody`, step 9 is `safe_match_copy_body: if (checkOffset && ...) ...`. -/
+/-- In `sSafeLoopBody`, step 9 is `safe_match_copy_body: { matchStatus = LZ4_decompress_copyMatchSafe(...); ... }`. -/
 abbrev sSafeMatchStart : Statement := unlabel (headSeq 9 sSafeLoopBody)
-abbrev sSafeMatchRest : Statement := dropSeq 10 sSafeLoopBody
 
 /-! ## `findLabel` equations (all checked by `rfl`) -/
 
@@ -122,10 +121,6 @@ theorem findLabel_outputError :
 theorem findLabel_dstTooSmall :
     findLabel lblDstTooSmall fn_LZ4_decompress_generic.fnBody .Kstop =
       some (unlabel (bodyStep 35), .Kseq (bodyTail 36) .Kstop) := rfl
-
-theorem findLabel_offsetError :
-    findLabel lblOffsetError fn_LZ4_decompress_generic.fnBody .Kstop =
-      some (unlabel (bodyStep 37), .Kseq (bodyTail 38) .Kstop) := rfl
 
 theorem findLabel_incomplete :
     findLabel lblIncomplete fn_LZ4_decompress_generic.fnBody .Kstop =
@@ -142,7 +137,7 @@ theorem findLabel_safeMatchCopy :
 theorem findLabel_safeMatchCopyBody :
     findLabel lblSafeMatchCopyBody fn_LZ4_decompress_generic.fnBody .Kstop =
       some (sSafeMatchStart,
-        .Kseq sSafeMatchRest (.Kwhile2 eOne sSafeLoopBody (.Kseq (bodyTail 28) .Kstop))) := rfl
+        .Kwhile2 eOne sSafeLoopBody (.Kseq (bodyTail 28) .Kstop)) := rfl
 
 /-! ## Specification of `LZ4_decompress_generic` (`withPrefix64k`) and `LZ4_decompress_safe_withPrefix64k` -/
 
@@ -301,7 +296,7 @@ def decompressSafePartialWithPrefix64kSpec : WP.Spec where
     Decompress64kValid m y.toGeneric
   Post := fun y _ m t v m' => Decompress64kPost y.toGeneric m m' t v
 
-/-! ## Compact 61-slot local frame builder for `fn_LZ4_decompress_generic` -/
+/-! ## Compact 36-slot local frame builder for `fn_LZ4_decompress_generic` -/
 
 /-- Local variable values tracked across `LZ4_decompress_generic` in `withPrefix64k` mode.
     Unused locals (extDict / partialDecoding / incompleteInput / temporaries) stay `none` in `Loc`. -/
@@ -339,15 +334,12 @@ def frame64k (x : Decompress64kArgs)
   , none                                                                          -- [25] seqOp
   , fastIend.map fun v => .Vptr x.bSrc (Ptrofs.repr v)                            -- [26] fastIend
   , fastOend.map fun v => .Vptr x.bDst (Ptrofs.repr v)                            -- [27] fastOend
-  , none, none, none, none, none, none, none, none, none, none                    -- [28..37]
-  , none, none, none, none, none, none, none, none, none, none                    -- [38..47]
-  , none, none, none, none, none, none, none, none, none, none                    -- [48..57]
-  , none, none, none                                                              -- [58..60]
+  , none, none, none, none, none, none, none, none                                -- [28..35]
   ]
 
 theorem frame64k_length (x : Decompress64kArgs)
     (ip iend op oend si so rl rm mo off ml fo fi : Option Nat) :
-    (frame64k x ip iend op oend si so rl rm mo off ml fo fi).length = 61 := rfl
+    (frame64k x ip iend op oend si so rl rm mo off ml fo fi).length = 36 := rfl
 
 /-! ## Loop & label invariants for `LZ4_decompress_generic` (`withPrefix64k`) -/
 
@@ -361,7 +353,7 @@ def ErrInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace → Mem → P
       vs[9]? = some (some (.Vint (Wrd.repr 32 0))) ∧
       PermsGe (fun _ _ => True) m₀ m ∧
       Mem.Wf m ∧
-      m₀.nextblock + 61 ≤ m.nextblock
+      m₀.nextblock + 36 ≤ m.nextblock
 
 /-- Common memory/history state maintained at sequence boundaries `(ipRel, out)` when
     `0 < x.srcSize` and `0 < x.outputSize`. -/
@@ -375,7 +367,7 @@ def SeqMemInv (x : Decompress64kArgs) (m₀ m : Mem) (ipRel : Nat) (out : List U
   Lz4Consts m ∧
   PermsGe (fun _ _ => True) m₀ m ∧
   Mem.Wf m ∧
-  m₀.nextblock + 61 ≤ m.nextblock
+  m₀.nextblock + 36 ≤ m.nextblock
 
 /-- Invariant upon entering `safe_decode:` (before initializing `shortiend`/`shortoend`/etc.). -/
 def SafeEntryInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace → Mem → Prop :=
@@ -440,7 +432,7 @@ def SafeBreakInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace → Mem
       BytesIn m x.bDst x.dstOff out ∧
       PermsGe (fun _ _ => True) m₀ m ∧
       Mem.Wf m ∧
-      m₀.nextblock + 61 ≤ m.nextblock ∧
+      m₀.nextblock + 36 ≤ m.nextblock ∧
       ∃ vs : List (Option Val),
         Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m vs ∧
         vs[1]? = some (some (.Vptr x.bDst (Ptrofs.repr x.dstOff))) ∧
@@ -470,7 +462,7 @@ def SafeMatchBodyInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace →
       Lz4Consts m ∧
       PermsGe (fun _ _ => True) m₀ m ∧
       Mem.Wf m ∧
-      m₀.nextblock + 61 ≤ m.nextblock ∧
+      m₀.nextblock + 36 ≤ m.nextblock ∧
       ip0 ≤ x.srcOff + ipAfter ∧
       Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m
         (frame64k x
@@ -505,7 +497,7 @@ def SafeMatchCopyInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace →
       Lz4Consts m ∧
       PermsGe (fun _ _ => True) m₀ m ∧
       Mem.Wf m ∧
-      m₀.nextblock + 61 ≤ m.nextblock ∧
+      m₀.nextblock + 36 ≤ m.nextblock ∧
       Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m
         (frame64k x
           (some (x.srcOff + ipAfter))

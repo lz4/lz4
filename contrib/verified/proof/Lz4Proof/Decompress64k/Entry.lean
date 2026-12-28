@@ -174,7 +174,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
   refine wp_wf_state fun hwf1 => ?_
   have hK1 : PermsGe (fun _ _ => True) m₀ m1 := Loc.pk_entry hL_entry
   have hlink0 := loc_entry_link hL_entry hK1
-  have hnext1 : m₀.nextblock + 61 ≤ m1.nextblock := hL_entry.next
+  have hnext1 : m₀.nextblock + 36 ≤ m1.nextblock := hL_entry.next
   loc_norm at hL_entry
   have hL0 := hL_entry.mono (W' := outFootprint x) (fun _ _ h => h.elim)
   have hConsts1 : Lz4Consts m1 := by
@@ -416,7 +416,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink2 := local_store_link hst2
         have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
         have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-        have hnext2 : m₀.nextblock + 61 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+        have hnext2 : m₀.nextblock + 36 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
         have hConsts2 : Lz4Consts m2 :=
           consts_of_local_store hwf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
         have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -440,7 +440,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink3 := local_store_link hst3
         have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
         have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-        have hnext3 : m₀.nextblock + 61 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+        have hnext3 : m₀.nextblock + 36 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
         have hConsts3 : Lz4Consts m3 :=
           consts_of_local_store hwf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
         have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
@@ -457,7 +457,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink4 := local_store_link hst4
         have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
         have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
-        have hnext4 : m₀.nextblock + 61 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+        have hnext4 : m₀.nextblock + 36 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
         have hConsts4 : Lz4Consts m4 :=
           consts_of_local_store hwf₀ hConsts0 hConsts3 (Nat.le_trans (Nat.le_add_right _ _) hnext3) hst4
         have hSrc4 : BytesIn m4 x.bSrc x.srcOff x.srcBytes := hlink4.bytesIn hwf3 hSrc3 fun _ _ _ => hbSrc_lt
@@ -481,7 +481,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink5 := local_store_link hst5
         have hwf5 : Mem.Wf m5 := Mem.wf_store_of_success hwf4 hst5
         have hK5 : PermsGe (fun _ _ => True) m₀ m5 := pk_link hK4 hlink5
-        have hnext5 : m₀.nextblock + 61 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
+        have hnext5 : m₀.nextblock + 36 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
         have hConsts5 : Lz4Consts m5 :=
           consts_of_local_store hwf₀ hConsts0 hConsts4 (Nat.le_trans (Nat.le_add_right _ _) hnext4) hst5
         have hSrc5 : BytesIn m5 x.bSrc x.srcOff x.srcBytes := hlink5.bytesIn hwf4 hSrc4 fun _ _ _ => hbSrc_lt
@@ -506,7 +506,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink6 := local_store_link hst6
         have hwf6 : Mem.Wf m6 := Mem.wf_store_of_success hwf5 hst6
         have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hlink6
-        have hnext6 : m₀.nextblock + 61 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
+        have hnext6 : m₀.nextblock + 36 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
         have hConsts6 : Lz4Consts m6 :=
           consts_of_local_store hwf₀ hConsts0 hConsts5 (Nat.le_trans (Nat.le_add_right _ _) hnext5) hst6
         have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes := hlink6.bytesIn hwf5 hSrc5 fun _ _ _ => hbSrc_lt
@@ -529,7 +529,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink7 := local_store_link hst7
         have hwf7 : Mem.Wf m7 := Mem.wf_store_of_success hwf6 hst7
         have hK7 : PermsGe (fun _ _ => True) m₀ m7 := pk_link hK6 hlink7
-        have hnext7 : m₀.nextblock + 61 ≤ m7.nextblock := Nat.le_trans hnext6 hlink7.unch.nextblock
+        have hnext7 : m₀.nextblock + 36 ≤ m7.nextblock := Nat.le_trans hnext6 hlink7.unch.nextblock
         have hConsts7 : Lz4Consts m7 :=
           consts_of_local_store hwf₀ hConsts0 hConsts6 (Nat.le_trans (Nat.le_add_right _ _) hnext6) hst7
         have hSrc7 : BytesIn m7 x.bSrc x.srcOff x.srcBytes := hlink7.bytesIn hwf6 hSrc6 fun _ _ _ => hbSrc_lt
@@ -538,30 +538,52 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hW7 : Mem.rangePerm m7 x.bDst x.dstOff (x.dstOff + outCap x) .Cur .Writable = true :=
           hlink7.rangePerm hwf6 hW6 fun _ _ _ => trivial
         refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- Step 11: `seqIp = NULL;` (slot 24)
+        -- Step 11: `match = NULL;` (slot 21)
         refine wp_det det_seq (wp_det det_do ?_)
-        refine wp_set_loc_at' (C := id) rfl hL7 (x := 1504813980) (by decide) rfl rfl rfl rfl
+        refine wp_set_loc_at' (C := id) rfl hL7 (x := 1362219670) (by decide) rfl rfl rfl rfl
+          (ev_cast (.esr_val _ _) rfl) rfl rfl fun m7m hL7m hst7m => ?_
+        have hlink7m := local_store_link hst7m
+        have hwf7m : Mem.Wf m7m := Mem.wf_store_of_success hwf7 hst7m
+        have hK7m : PermsGe (fun _ _ => True) m₀ m7m := pk_link hK7 hlink7m
+        have hnext7m : m₀.nextblock + 36 ≤ m7m.nextblock := Nat.le_trans hnext7 hlink7m.unch.nextblock
+        have hConsts7m : Lz4Consts m7m :=
+          consts_of_local_store hwf₀ hConsts0 hConsts7 (Nat.le_trans (Nat.le_add_right _ _) hnext7) hst7m
+        have hSrc7m : BytesIn m7m x.bSrc x.srcOff x.srcBytes := hlink7m.bytesIn hwf7 hSrc7 fun _ _ _ => hbSrc_lt
+        have hHist7m : BytesIn m7m x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ []) :=
+          hlink7m.bytesIn hwf7 hHist7 fun _ _ _ => hbDst_lt
+        have hW7m : Mem.rangePerm m7m x.bDst x.dstOff (x.dstOff + outCap x) .Cur .Writable = true :=
+          hlink7m.rangePerm hwf7 hW7 fun _ _ _ => trivial
+        refine wp_det det_val_do (wp_det det_skip_seq ?_)
+        -- Step 12: `seqIp = NULL;` (slot 24)
+        refine wp_det det_seq (wp_det det_do ?_)
+        refine wp_set_loc_at' (C := id) rfl hL7m (x := 1504813980) (by decide) rfl rfl rfl rfl
           (ev_cast (.esr_val _ _) rfl) rfl rfl fun m8 hL8 hst8 => ?_
         have hlink8 := local_store_link hst8
-        have hwf8 : Mem.Wf m8 := Mem.wf_store_of_success hwf7 hst8
-        have hK8 : PermsGe (fun _ _ => True) m₀ m8 := pk_link hK7 hlink8
-        have hnext8 : m₀.nextblock + 61 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
+        have hwf8 : Mem.Wf m8 := Mem.wf_store_of_success hwf7m hst8
+        have hK8 : PermsGe (fun _ _ => True) m₀ m8 := pk_link hK7m hlink8
+        have hnext8 : m₀.nextblock + 36 ≤ m8.nextblock := Nat.le_trans hnext7m hlink8.unch.nextblock
         have hConsts8 : Lz4Consts m8 :=
-          consts_of_local_store hwf₀ hConsts0 hConsts7 (Nat.le_trans (Nat.le_add_right _ _) hnext7) hst8
-        have hSrc8 : BytesIn m8 x.bSrc x.srcOff x.srcBytes := hlink8.bytesIn hwf7 hSrc7 fun _ _ _ => hbSrc_lt
+          consts_of_local_store hwf₀ hConsts0 hConsts7m (Nat.le_trans (Nat.le_add_right _ _) hnext7m) hst8
+        have hSrc8 : BytesIn m8 x.bSrc x.srcOff x.srcBytes := hlink8.bytesIn hwf7m hSrc7m fun _ _ _ => hbSrc_lt
         have hHist8 : BytesIn m8 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ []) :=
-          hlink8.bytesIn hwf7 hHist7 fun _ _ _ => hbDst_lt
+          hlink8.bytesIn hwf7m hHist7m fun _ _ _ => hbDst_lt
         have hW8 : Mem.rangePerm m8 x.bDst x.dstOff (x.dstOff + outCap x) .Cur .Writable = true :=
-          hlink8.rangePerm hwf7 hW7 fun _ _ _ => trivial
+          hlink8.rangePerm hwf7m hW7m fun _ _ _ => trivial
+        have hseqIp8 : Mem.load .Mptr m8 (m₀.nextblock + 24) 0 = some (.Vlong (Wrd.repr 64 0)) := by
+          have h := Mem.load_store_same (by bomega) hst8
+          have hidx : idx fn_LZ4_decompress_generic 1504813980 = 24 := by decide
+          rw [hidx] at h
+          have hc0 : Val.loadResult .Mptr (.Vlong (castIntLong .Signed (Wrd.repr 32 0))) = .Vlong (Wrd.repr 64 0) := rfl
+          rwa [hc0] at h
         refine wp_det det_val_do (wp_det det_skip_seq ?_)
-        -- Step 12: `seqOp = NULL;` (slot 25)
+        -- Step 13: `seqOp = NULL;` (slot 25)
         refine wp_det det_seq (wp_det det_do ?_)
         refine wp_set_loc_at' (C := id) rfl hL8 (x := 1506386844) (by decide) rfl rfl rfl rfl
           (ev_cast (.esr_val _ _) rfl) rfl rfl fun m9 hL9_raw hst9 => ?_
         have hlink9 := local_store_link hst9
         have hwf9 : Mem.Wf m9 := Mem.wf_store_of_success hwf8 hst9
         have hK9 : PermsGe (fun _ _ => True) m₀ m9 := pk_link hK8 hlink9
-        have hnext9 : m₀.nextblock + 61 ≤ m9.nextblock := Nat.le_trans hnext8 hlink9.unch.nextblock
+        have hnext9 : m₀.nextblock + 36 ≤ m9.nextblock := Nat.le_trans hnext8 hlink9.unch.nextblock
         have hConsts9 : Lz4Consts m9 :=
           consts_of_local_store hwf₀ hConsts0 hConsts8 (Nat.le_trans (Nat.le_add_right _ _) hnext8) hst9
         have hSrc9 : BytesIn m9 x.bSrc x.srcOff x.srcBytes := hlink9.bytesIn hwf8 hSrc8 fun _ _ _ => hbSrc_lt
@@ -569,6 +591,16 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           hlink9.bytesIn hwf8 hHist8 fun _ _ _ => hbDst_lt
         have hW9 : Mem.rangePerm m9 x.bDst x.dstOff (x.dstOff + outCap x) .Cur .Writable = true :=
           hlink9.rangePerm hwf8 hW8 fun _ _ _ => trivial
+        have hseqIp9 : Mem.load .Mptr m9 (m₀.nextblock + 24) 0 = some (.Vlong (Wrd.repr 64 0)) := by
+          have hidx : idx fn_LZ4_decompress_generic 1506386844 = 25 := by decide
+          exact load_unchanged (link_store_block hst9).unch (by simp [Mem.validBlock]; bomega)
+            (fun _ _ _ => by rw [hidx]; bomega) hseqIp8
+        have hseqOp9 : Mem.load .Mptr m9 (m₀.nextblock + 25) 0 = some (.Vlong (Wrd.repr 64 0)) := by
+          have h := Mem.load_store_same (by bomega) hst9
+          have hidx : idx fn_LZ4_decompress_generic 1506386844 = 25 := by decide
+          rw [hidx] at h
+          have hc0 : Val.loadResult .Mptr (.Vlong (castIntLong .Signed (Wrd.repr 32 0))) = .Vlong (Wrd.repr 64 0) := rfl
+          rwa [hc0] at h
         have hL9 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m9
             (frame64k x
               (some (x.srcOff + 0)) (some (x.srcOff + x.srcBytes.length))
@@ -578,9 +610,8 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           match i with
           | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
           | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 |
-            33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45
-          | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 => cases hv
-          | _ + 61 => cases hv
+            33 | 34 | 35 => cases hv
+          | _ + 36 => cases hv
         refine wp_det det_val_do (wp_det det_skip_seq ?_)
         -- Step 13: `(void)0` (`assert(lowPrefix <= op)`)
         refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
@@ -689,7 +720,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           have hlink9b := local_store_link hst9b
           have hwf9b : Mem.Wf m9b := Mem.wf_store_of_success hwf9 hst9b
           have hK9b : PermsGe (fun _ _ => True) m₀ m9b := pk_link hK9 hlink9b
-          have hnext9b : m₀.nextblock + 61 ≤ m9b.nextblock := Nat.le_trans hnext9 hlink9b.unch.nextblock
+          have hnext9b : m₀.nextblock + 36 ≤ m9b.nextblock := Nat.le_trans hnext9 hlink9b.unch.nextblock
           have hConsts9b : Lz4Consts m9b :=
             consts_of_local_store hwf₀ hConsts0 hConsts9 (Nat.le_trans (Nat.le_add_right _ _) hnext9) hst9b
           have hSrc9b : BytesIn m9b x.bSrc x.srcOff x.srcBytes := hlink9b.bytesIn hwf9 hSrc9 fun _ _ _ => hbSrc_lt
@@ -728,7 +759,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           have hlink10 := local_store_link hst10
           have hwf10 : Mem.Wf m10 := Mem.wf_store_of_success hwf9b hst10
           have hK10 : PermsGe (fun _ _ => True) m₀ m10 := pk_link hK9b hlink10
-          have hnext10 : m₀.nextblock + 61 ≤ m10.nextblock := Nat.le_trans hnext9b hlink10.unch.nextblock
+          have hnext10 : m₀.nextblock + 36 ≤ m10.nextblock := Nat.le_trans hnext9b hlink10.unch.nextblock
           have hConsts10 : Lz4Consts m10 :=
             consts_of_local_store hwf₀ hConsts0 hConsts9b (Nat.le_trans (Nat.le_add_right _ _) hnext9b) hst10
           have hSrc10 : BytesIn m10 x.bSrc x.srcOff x.srcBytes := hlink10.bytesIn hwf9b hSrc9b fun _ _ _ => hbSrc_lt
@@ -737,134 +768,362 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           have hW10 : Mem.rangePerm m10 x.bDst x.dstOff (x.dstOff + outCap x) .Cur .Writable = true :=
             hlink10.rangePerm hwf9b hW9b fun _ _ _ => trivial
           refine wp_det det_val_do (wp_det det_skip_seq ?_)
-          -- 16c: `dictFloor = ((dict == 2 && ...) ? ... : 0);` (slot 28, `25721448508474509`)
-          refine wp_det det_seq (wp_det det_do ?_)
-          have hev_dict10 := ev_loc_of_getElem? hL10 (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_dict_ne2_10 : Cstrategy.EvalSimpleRvalue ge e m10
-              (.Ebinop .Oeq (.Evalof (.Evar 24429709 T17) T17) (.Eval (.Vint (Wrd.repr 32 2)) T17) T17)
-              (Val.ofBool false) :=
-            ev_binop hev_dict10 (.esr_val _ _) rfl
-          refine wp_seqand_at
-            (C := fun r => .Eassign (.Evar 25721448508474509 T8) (.Econdition r _ _ T8) T8)
-            rfl hev_dict_ne2_10 (b := false) rfl ?_
-          refine wp_condition_at (C := fun r => .Eassign (.Evar 25721448508474509 T8) r T8)
-            rfl (.esr_val _ _) (b := false) rfl ?_
-          refine wp_paren_at (C := fun r => .Eassign (.Evar 25721448508474509 T8) r T8)
-            rfl (.esr_val _ _) (show semCast (.Vint (Wrd.repr 32 0)) T17 T8 m10 = some (.Vlong (Wrd.repr 64 0)) from rfl) ?_
-          refine wp_set_loc_at' (C := id) rfl hL10 (x := 25721448508474509) (by decide) rfl rfl rfl rfl
-            (.esr_val _ _) rfl rfl fun m11 hL11 hst11 => ?_
-          have hlink11 := local_store_link hst11
-          have hwf11 : Mem.Wf m11 := Mem.wf_store_of_success hwf10 hst11
-          have hK11 : PermsGe (fun _ _ => True) m₀ m11 := pk_link hK10 hlink11
-          have hnext11 : m₀.nextblock + 61 ≤ m11.nextblock := Nat.le_trans hnext10 hlink11.unch.nextblock
-          have hConsts11 : Lz4Consts m11 :=
-            consts_of_local_store hwf₀ hConsts0 hConsts10 (Nat.le_trans (Nat.le_add_right _ _) hnext10) hst11
-          have hSrc11 : BytesIn m11 x.bSrc x.srcOff x.srcBytes := hlink11.bytesIn hwf10 hSrc10 fun _ _ _ => hbSrc_lt
-          have hHist11 : BytesIn m11 x.bDst ((x.dstOff - 65535 : Nat) : Int) (x.prefix64k ++ []) :=
-            hlink11.bytesIn hwf10 hHist10 fun _ _ _ => hbDst_lt
-          have hW11 : Mem.rangePerm m11 x.bDst x.dstOff (x.dstOff + outCap x) .Cur .Writable = true :=
-            hlink11.rangePerm hwf10 hW10 fun _ _ _ => trivial
-          refine wp_det det_val_do (wp_det det_skip_seq ?_)
-          -- 16d: `(void)dictFloor;`
-          refine wp_det det_seq (wp_det det_do ?_)
-          have hev_df := ev_loc_of_getElem? hL11 (x := 25721448508474509) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
-          refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := ev_cast hev_df rfl) ?_
-          refine wp_det det_val_do (wp_det det_skip_seq ?_)
-          -- 16e: `if (likely(ip < fastIend) && likely(op < fastOend)) sFastDoWhile` -> step 17 (`goto safe_decode;`)!
-          have hL11_fast : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m11
+          have hidx26 : idx fn_LZ4_decompress_generic 340245907620495 = 26 := by decide
+          have hidx27 : idx fn_LZ4_decompress_generic 340246008283791 = 27 := by decide
+          have hseqIp9b : Mem.load .Mptr m9b (m₀.nextblock + 24) 0 = some (.Vlong (Wrd.repr 64 0)) :=
+            load_unchanged (link_store_block hst9b).unch (by simp [Mem.validBlock]; bomega)
+              (fun _ _ _ => by rw [hidx26]; bomega) hseqIp9
+          have hseqOp9b : Mem.load .Mptr m9b (m₀.nextblock + 25) 0 = some (.Vlong (Wrd.repr 64 0)) :=
+            load_unchanged (link_store_block hst9b).unch (by simp [Mem.validBlock]; bomega)
+              (fun _ _ _ => by rw [hidx26]; bomega) hseqOp9
+          have hseqIp10 : Mem.load .Mptr m10 (m₀.nextblock + 24) 0 = some (.Vlong (Wrd.repr 64 0)) :=
+            load_unchanged (link_store_block hst10).unch (by simp [Mem.validBlock]; bomega)
+              (fun _ _ _ => by rw [hidx27]; bomega) hseqIp9b
+          have hseqOp10 : Mem.load .Mptr m10 (m₀.nextblock + 25) 0 = some (.Vlong (Wrd.repr 64 0)) :=
+            load_unchanged (link_store_block hst10).unch (by simp [Mem.validBlock]; bomega)
+              (fun _ _ _ => by rw [hidx27]; bomega) hseqOp9b
+          -- Clean `hL10` to `frame64k` with `fastIend` and `fastOend`
+          have hL10_fast : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m10
               (frame64k x
                 (some (x.srcOff + 0)) (some (x.srcOff + x.srcBytes.length))
                 (some (x.dstOff + ([] : List UInt8).length)) (some (x.dstOff + outCap x))
                 none none none none none none none
                 (some (x.dstOff + outCap x - 64))
                 (some (x.srcOff + x.srcBytes.length - 23))) := by
-            refine loc_weaken_vals hL11 rfl fun i v hv => ?_
+            refine loc_weaken_vals hL10 rfl fun i v hv => ?_
             match i with
             | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 26 | 27 => exact hv
-            | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 |
-              34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45
-            | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 => cases hv
-            | _ + 61 => cases hv
-          have hL11_safe : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m11
-              (frame64k x
-                (some (x.srcOff + 0)) (some (x.srcOff + x.srcBytes.length))
-                (some (x.dstOff + ([] : List UInt8).length)) (some (x.dstOff + outCap x))
-                none none none none none none none none) := by
-            refine loc_weaken_vals hL11_fast rfl fun i v hv => ?_
-            match i with
-            | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
-            | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 |
-              34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45
-            | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 => cases hv
-            | _ + 61 => cases hv
-          have hAfterFast : Conts (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v)
-              fn_LZ4_decompress_generic e (.Kseq (bodyTail 17) .Kstop) n
-              (SafeEntryInv x e m₀) (fun _ _ => False) (fun _ _ => False) :=
-            ⟨fun t m hSE => fun j hj =>
-              wp_det det_skip_seq (wp_det det_seq
-                (wp_goto_lbl (lbl := lblSafeDecode) rfl hj hLbl findLabel_safeDecode
-                  (by simpa [labelInv] using hSE))),
-              fun _ _ h => h.elim, fun _ _ h => h.elim⟩
-          have hskip_to_safe :
-              Wp (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v) n E0
-                (.State fn_LZ4_decompress_generic .Sskip (.Kseq (bodyTail 17) .Kstop) e m11) :=
-            hAfterFast.normal E0 m11 ⟨rfl, hsrcPos, houtPos, 0, [],
-              ⟨by omega, by simp, Lz4Steps.refl 0 [], hHist11, hSrc11, hW11, hConsts11, hK11, hwf11, hnext11⟩,
-              by omega, hL11_safe⟩ n (Nat.le_refl _)
-          -- Step 4 of `sFastBlock`: `if ((dict == noDict) && (incompleteInput == complete_input)) { ... }` -> `dict == 1 != 0`, false!
+            | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => cases hv
+            | _ + 36 => cases hv
+          -- 17c: `if ((dict == noDict) && (incompleteInput == complete_input)) { ... } else { status = LZ4_decompress_fastloop_generic(...); }`
           refine wp_det det_seq (wp_det det_if ?_)
-          have hev_dict11 := ev_loc_of_getElem? hL11_fast (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
-          refine wp_seqand_at (C := id) (b := false) rfl (ev_binop hev_dict11 (.esr_val _ _) rfl) rfl ?_
-          refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
-          refine wp_det det_if ?_
-          have hev_ip11 := ev_loc_of_getElem? hL11_fast (x := 5714) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_fi11 := ev_loc_of_getElem? hL11_fast (x := 340245907620495) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_op11 := ev_loc_of_getElem? hL11_fast (x := 5720) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-          have hev_fo11 := ev_loc_of_getElem? hL11_fast (x := 340246008283791) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
-          have hw_ip11 : Mem.weakValidPointer m11 x.bSrc ((x.srcOff + 0 : Nat) : Int) = true :=
-            weakValid_of_bytesIn hSrc11 (by omega) (by omega) (by omega)
-          have hw_fi11 : Mem.weakValidPointer m11 x.bSrc ((x.srcOff + x.srcBytes.length - 23 : Nat) : Int) = true :=
-            weakValid_of_bytesIn hSrc11 (by omega) (by omega) (by omega)
-          have hw_op11 : Mem.weakValidPointer m11 x.bDst ((x.dstOff + ([] : List UInt8).length : Nat) : Int) = true :=
-            weakValid_of_rangePerm_le hW11 (by omega) (by omega) (by omega)
-          have hw_fo11 : Mem.weakValidPointer m11 x.bDst ((x.dstOff + outCap x - 64 : Nat) : Int) = true :=
-            weakValid_of_rangePerm_le hW11 (by omega) (by omega) (by omega)
-          have hev_ip_lt_fi : Cstrategy.EvalSimpleRvalue ge e m11
-              (.Ebinop .One (.Ebinop .Olt (.Evalof (.Evar 5714 T3) T3) (.Evalof (.Evar 340245907620495 T3) T3) T17)
-                (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
-              (Val.ofBool (decide (((x.srcOff + 0 : Nat) : Int) < ((x.srcOff + x.srcBytes.length - 23 : Nat) : Int)))) :=
-            ev_binop (ev_binop hev_ip11 hev_fi11
-                (semLt_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_ip11 hw_fi11))
-              (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m11)
-          by_cases hsrc24 : 23 < x.srcBytes.length
-          · rw [show decide (((x.srcOff + 0 : Nat) : Int) < ((x.srcOff + x.srcBytes.length - 23 : Nat) : Int)) = true by
-              simp; omega] at hev_ip_lt_fi
-            refine wp_seqand_at (C := id) rfl hev_ip_lt_fi (b := true) rfl ?_
-            have hev_op_lt_fo : Cstrategy.EvalSimpleRvalue ge e m11
-                (.Ebinop .One (.Ebinop .Olt (.Evalof (.Evar 5720 T3) T3) (.Evalof (.Evar 340246008283791 T3) T3) T17)
-                  (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
-                (Val.ofBool (decide (((x.dstOff + ([] : List UInt8).length : Nat) : Int) <
-                  ((x.dstOff + outCap x - 64 : Nat) : Int)))) :=
-              ev_binop (ev_binop hev_op11 hev_fo11
-                  (semLt_T3 ge.genvCenv ⟨by omega, by omega⟩ ⟨by omega, by omega⟩ hw_op11 hw_fo11))
-                (.esr_val _ _) (sem_ne0_ofBool ge.genvCenv _ m11)
-            by_cases hout65 : 64 < outCap x
-            · rw [show decide (((x.dstOff + ([] : List UInt8).length : Nat) : Int) <
-                ((x.dstOff + outCap x - 64 : Nat) : Int)) = true by simp; omega] at hev_op_lt_fo
-              refine wp_paren_at (C := id) rfl hev_op_lt_fo rfl ?_
+          have hev_dict10 := ev_loc_of_getElem? hL10_fast (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+          refine wp_seqand_at (C := id) (b := false) rfl (ev_binop hev_dict10 (.esr_val _ _) rfl) rfl ?_
+          refine wp_det (det_val_if (b := false) rfl) (wp_det det_do ?_)
+          -- Prepare validAccess & initial loads for the 5 writable local cells (`ip`=11, `op`=13, `match`=21, `offset`=22, `ml`=23)
+          have cell_va : ∀ (j : Nat) (hj : j < (decls fn_LZ4_decompress_generic).length)
+              (ch : MemoryChunk), ch.size = 8 → sizeof ge.genvCenv (decls fn_LZ4_decompress_generic)[j].2 = 8 →
+              Mem.validAccess m10 ch (m₀.nextblock + j) 0 .Writable = true := by
+            intro j hj ch hchsz hsz
+            obtain ⟨hbk, _⟩ := hL10_fast.frame.blk j hj
+            unfold Mem.validAccess
+            refine Bool.and_eq_true_iff.2 ⟨(rangePerm_iff m10 _ .Cur .Writable 0 (0 + ch.size)).2 fun o h1 h2 => ?_, by
+              cases ch <;> simp [MemoryChunk.size] at hchsz ⊢ <;> decide⟩
+            exact perm_of_freeable (hbk.perm o h1 (by rw [hsz]; omega))
+          obtain ⟨hip_ld10, hip_va10⟩ := ip_cell_of_loc hL10_fast (bSrc := x.bSrc) (ipOff := x.srcOff + 0) rfl
+          obtain ⟨hop_ld10, hop_va10⟩ := op_cell_of_loc hL10_fast (bDst := x.bDst) (opOff := x.dstOff + ([] : List UInt8).length) rfl
+          have hm_va10 := cell_va 21 (by decide) .Mptr rfl rfl
+          have hoff_va10 := cell_va 22 (by decide) .Mint64 rfl rfl
+          have hml_va10 := cell_va 23 (by decide) .Mint64 rfl rfl
+          have hValid10 : Decompress64kValid m10 x := by
+            obtain ⟨_, hbInc, hbDec, hbRvl, hss1, hss2, hos1, hos2, h64, hpl, _, hsv, hov, hwS0, hwD0, hdisj, hsb, hdb⟩ := hValid0
+            refine ⟨hConsts10, hbInc, hbDec, hbRvl, hss1, hss2, hos1, hos2, h64, hpl,
+              by simpa using hHist10, fun _ => ⟨(hsv hsrcPos).1, hSrc10, (hsv hsrcPos).2.2⟩,
+              fun _ => ⟨by rw [← hcap_eq]; exact hW10, (hov houtPos).2⟩,
+              ?_, ?_, hdisj, hsb, hdb⟩
+            · unfold Mem.weakValidPointer Mem.validPointer at hwS0 ⊢
+              rcases Bool.or_eq_true_iff.1 hwS0 with h | h
+              · exact Bool.or_eq_true_iff.2 (Or.inl (hK10 _ _ .Cur .Nonempty trivial h))
+              · exact Bool.or_eq_true_iff.2 (Or.inr (hK10 _ _ .Cur .Nonempty trivial h))
+            · unfold Mem.weakValidPointer Mem.validPointer at hwD0 ⊢
+              rcases Bool.or_eq_true_iff.1 hwD0 with h | h
+              · exact Bool.or_eq_true_iff.2 (Or.inl (hK10 _ _ .Cur .Nonempty trivial h))
+              · exact Bool.or_eq_true_iff.2 (Or.inr (hK10 _ _ .Cur .Nonempty trivial h))
+          let flArgs : FastLoop64kArgs :=
+            { x := x
+              bIpPtr := m₀.nextblock + 11
+              bOpPtr := m₀.nextblock + 13
+              bSeqIpPtr := m₀.nextblock + 24
+              bSeqOpPtr := m₀.nextblock + 25
+              bMatchPtr := m₀.nextblock + 21
+              bOffsetPtr := m₀.nextblock + 22
+              bMlPtr := m₀.nextblock + 23 }
+          obtain ⟨hInc_lt, hDec_lt, hRvl_lt⟩ := hConsts0.blocks hwf₀
+          have hev_fl_fn : Cstrategy.EvalSimpleRvalue ge e m10
+              (.Evalof (.Evar 116910861341353631526313800767722742748318730854610784111 T45) T45)
+              (.Vptr LZ4_decompress_fastloop_generic_blk Ptrofs.zero) :=
+            ev_ref (lv_global (hL10_fast.get_none (by decide)) symb_LZ4_decompress_fastloop_generic) rfl rfl rfl
+          have hev_a_ip : Cstrategy.EvalSimpleRvalue ge e m10 (.Eaddrof (.Evar 5714 T3) T37) (.Vptr (m₀.nextblock + 11) Ptrofs.zero) :=
+            ev_addrof (lv_local (hL10_fast.get (by decide) rfl rfl))
+          have hev_a_op : Cstrategy.EvalSimpleRvalue ge e m10 (.Eaddrof (.Evar 5720 T3) T37) (.Vptr (m₀.nextblock + 13) Ptrofs.zero) :=
+            ev_addrof (lv_local (hL10_fast.get (by decide) rfl rfl))
+          have hev_a_sip : Cstrategy.EvalSimpleRvalue ge e m10 (.Eaddrof (.Evar 1504813980 T3) T37) (.Vptr (m₀.nextblock + 24) Ptrofs.zero) :=
+            ev_addrof (lv_local (hL10_fast.get (by decide) rfl rfl))
+          have hev_a_sop : Cstrategy.EvalSimpleRvalue ge e m10 (.Eaddrof (.Evar 1506386844 T3) T37) (.Vptr (m₀.nextblock + 25) Ptrofs.zero) :=
+            ev_addrof (lv_local (hL10_fast.get (by decide) rfl rfl))
+          have hev_a_m : Cstrategy.EvalSimpleRvalue ge e m10 (.Eaddrof (.Evar 1362219670 T3) T37) (.Vptr (m₀.nextblock + 21) Ptrofs.zero) :=
+            ev_addrof (lv_local (hL10_fast.get (by decide) rfl rfl))
+          have hev_a_off : Cstrategy.EvalSimpleRvalue ge e m10 (.Eaddrof (.Evar 100100273112 T8) T40) (.Vptr (m₀.nextblock + 22) Ptrofs.zero) :=
+            ev_addrof (lv_local (hL10_fast.get (by decide) rfl rfl))
+          have hev_a_ml : Cstrategy.EvalSimpleRvalue ge e m10 (.Eaddrof (.Evar 5462 T8) T40) (.Vptr (m₀.nextblock + 23) Ptrofs.zero) :=
+            ev_addrof (lv_local (hL10_fast.get (by decide) rfl rfl))
+          have hev_v_iend := ev_loc_of_getElem? hL10_fast (x := 20280210) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_v_oend := ev_loc_of_getElem? hL10_fast (x := 20280216) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_v_fi := ev_loc_of_getElem? hL10_fast (x := 340245907620495) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_v_fo := ev_loc_of_getElem? hL10_fast (x := 340246008283791) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_v_low := ev_loc_of_getElem? hL10_fast (x := 27383283869156885) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_v_de := ev_loc_of_getElem? hL10_fast (x := 5316774511757) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_v_ds := ev_loc_of_getElem? hL10_fast (x := 345473050526861) (ty := T8) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_v_chk := ev_loc_of_getElem? hL10_fast (x := 107481849862433072204) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+          have hev_v_inc := ev_loc_of_getElem? hL10_fast (x := 1808068370485178052319954386) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+          refine wp_call_ok (c := ctx S hS) (fd := fdC_LZ4_decompress_fastloop_generic) (sp := fastLoop64kSpec)
+            (C := fun r => .Eassign (.Evar 99295209308 T17) r T17) rfl rfl hev_fl_fn
+            (evl_cons hev_a_ip rfl (evl_cons hev_a_op rfl (evl_cons hev_a_sip rfl (evl_cons hev_a_sop rfl
+              (evl_cons hev_v_iend rfl (evl_cons hev_v_oend rfl (evl_cons hev_v_fi rfl (evl_cons hev_v_fo rfl
+                (evl_cons hev_dict10 rfl (evl_cons hev_v_low rfl (evl_cons hev_v_de rfl (evl_cons hev_v_ds rfl
+                  (evl_cons hev_v_chk rfl (evl_cons hev_v_inc rfl (evl_cons hev_a_m rfl
+                    (evl_cons hev_a_off rfl (evl_cons hev_a_ml rfl evl_nil)))))))))))))))))
+            (findFunct_ptr fptr_LZ4_decompress_fastloop_generic) rfl
+            (LZ4_decompress_fastloop_generic_64k_ok S hS hC) ?_
+          refine ⟨flArgs, ?_, ?_⟩
+          · dsimp only [fastLoop64kSpec]
+            refine ⟨rfl, hValid10, hsrcPos, houtPos, hlarge.2, hlarge.1,
+              by dsimp [flArgs]; bomega, by dsimp [flArgs]; bomega, by dsimp [flArgs]; bomega, by dsimp [flArgs]; bomega,
+              by dsimp [flArgs]; bomega, by dsimp [flArgs]; bomega, by dsimp [flArgs]; bomega,
+              by dsimp [flArgs]; bomega, by dsimp [flArgs]; bomega, by dsimp [flArgs]; bomega,
+              fun b hb => ?_,
+              by simpa [flArgs, Nat.add_zero] using hip_ld10,
+              by simpa [flArgs, Nat.add_zero] using hop_ld10,
+              hseqIp10, hseqOp10, hip_va10, hop_va10, hm_va10, hoff_va10, hml_va10⟩
+            simp only [flArgs, List.mem_cons, List.not_mem_nil, or_false] at hb
+            rcases hb with rfl | rfl | rfl | rfl | rfl <;>
+              exact ⟨by dsimp [flArgs]; bomega, by dsimp [flArgs]; bomega, by bomega, by bomega, by bomega⟩
+          · intro t11 v11 m11 hpost11 _
+            apply wp_mem_wf; intro hwf11
+            dsimp only [fastLoop64kSpec, FastLoop64kPost] at hpost11
+            rcases hpost11 with ⟨rfl, hmod11, hcases⟩
+            have hK11 := pk_link hK10 hmod11
+            have hnext11 : m₀.nextblock + 36 ≤ m11.nextblock := Nat.le_trans hnext10 hmod11.unch.nextblock
+            have hConsts11 : Lz4Consts m11 := by
+              obtain ⟨_, hbInc, hbDec, hbRvl, _⟩ := hValid0
+              have hP : ∀ b o, b < m₀.nextblock → b ≠ x.bDst → ¬ fastLoop64kModif flArgs b o := by
+                intro b o hblt hne h
+                rcases h with ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs] at hEq; bomega
+                · exact hne hEq
+              exact ⟨fun i hi => load_unchanged hmod11.unch (by simp [Mem.validBlock]; bomega)
+                  (fun _ _ _ => hP _ _ hInc_lt hbInc.symm) (hConsts10.inc32 i hi),
+                fun i hi => load_unchanged hmod11.unch (by simp [Mem.validBlock]; bomega)
+                  (fun _ _ _ => hP _ _ hDec_lt hbDec.symm) (hConsts10.dec64 i hi),
+                load_unchanged hmod11.unch (by simp [Mem.validBlock]; bomega)
+                  (fun _ _ _ => hP _ _ hRvl_lt hbRvl.symm) hConsts10.rvlErr⟩
+            have hSrc11 : BytesIn m11 x.bSrc x.srcOff x.srcBytes := by
+              obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hdisj, _, _⟩ := hValid0
+              exact hmod11.bytesIn hwf10 hSrc10 fun o ho1 ho2 h => by
+                rcases h with ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, h1, h2⟩
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs] at hEq; bomega
+                · dsimp [flArgs, outFootprint] at hEq h1 h2
+                  rcases hdisj hsrcPos houtPos with hne | hle | hge
+                  · exact hne hEq
+                  · omega
+                  · rw [hcap_eq] at h2; omega
+            have hW11 : Mem.rangePerm m11 x.bDst x.dstOff (x.dstOff + outCap x) .Cur .Writable = true :=
+              hmod11.rangePerm hwf10 hW10 (fun _ _ _ => trivial)
+            -- Helper: rebuild `Loc` after `fastloop_generic` modified only the 5 local cells & `outFootprint x`.
+            have hL11_base : ∀ (vsNew : List (Option Val)),
+                vsNew.length = 36 →
+                (∀ i, i < 36 → i ∉ ([11, 13, 21, 22, 23] : List Nat) →
+                  ∀ w, vsNew[i]? = some (some w) →
+                    (frame64k x (some (x.srcOff + 0)) (some (x.srcOff + x.srcBytes.length))
+                      (some (x.dstOff + ([] : List UInt8).length)) (some (x.dstOff + outCap x))
+                      none none none none none none none
+                      (some (x.dstOff + outCap x - 64)) (some (x.srcOff + x.srcBytes.length - 23)))[i]? = some (some w)) →
+                (∀ i ∈ ([11, 13, 21, 22, 23] : List Nat), ∀ w, vsNew[i]? = some (some w) →
+                  ∃ ch, declChunk ge.genvCenv (decls fn_LZ4_decompress_generic)[i]!.2 = some ch ∧
+                    Mem.load ch m11 (m₀.nextblock + i) 0 = some w) →
+                Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m11 vsNew := by
+              intro vsNew hlen hkeep hupd
+              refine ⟨⟨hlen, fun i hi => ?_⟩,
+                Mem.unchangedOn_trans hL10_fast.fr (Mem.unchangedOn_mono hmod11.unch fun b o hb _ => by
+                  intro h
+                  rcases h with ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | h
+                  · dsimp [flArgs] at hEq; have := hb.1; bomega
+                  · dsimp [flArgs] at hEq; have := hb.1; bomega
+                  · dsimp [flArgs] at hEq; have := hb.1; bomega
+                  · dsimp [flArgs] at hEq; have := hb.1; bomega
+                  · dsimp [flArgs] at hEq; have := hb.1; bomega
+                  · exact hb.2 h),
+                hL10_fast.wf₀, Nat.le_trans hL10_fast.next hmod11.unch.nextblock, hL10_fast.ent⟩
+              obtain ⟨hbk, hl'⟩ := hL10_fast.frame.blk i hi
+              have hv : Mem.validBlock m10 (m₀.nextblock + i) = true := by
+                have := hL10_fast.next; simp [Mem.validBlock]; bomega
+              by_cases hmem : i ∈ ([11, 13, 21, 22, 23] : List Nat)
+              · refine ⟨⟨hbk.pos, fun o h1 h2 => hmod11.perm _ o _ _ trivial (hbk.perm o h1 h2)⟩, fun w hw => ?_⟩
+                obtain ⟨ch, hcm, hld⟩ := hupd i hmem w hw
+                exact ⟨ch, by simpa [getElem!_pos (decls fn_LZ4_decompress_generic) i hi] using hcm, hld⟩
+              · have hP : ∀ o, ¬ fastLoop64kModif flArgs (m₀.nextblock + i) o := by
+                  intro o h
+                  rcases h with ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩ | ⟨hEq, _, _⟩
+                  · dsimp [flArgs] at hEq; apply hmem; simp; bomega
+                  · dsimp [flArgs] at hEq; apply hmem; simp; bomega
+                  · dsimp [flArgs] at hEq; apply hmem; simp; bomega
+                  · dsimp [flArgs] at hEq; apply hmem; simp; bomega
+                  · dsimp [flArgs] at hEq; apply hmem; simp; bomega
+                  · dsimp [flArgs, outFootprint] at hEq; bomega
+                refine ⟨lblock_unchanged hmod11.unch hbk hv (fun o _ _ => hP o), fun w hw => ?_⟩
+                obtain ⟨ch, hcm, hld⟩ := hl' w (hkeep i hi hmem w hw)
+                exact ⟨ch, hcm, load_unchanged hmod11.unch hv (fun _ _ _ => hP _) hld⟩
+            rcases hcases with rfl | ⟨rfl, ipRel, out, hip_lt, hout_le, hsteps, hHist11, hldIp11, hldOp11⟩
+              | ⟨rfl, ipBefore, ipAfter, mid, lits, offset, ml, hip_lt, hcur_le, hml4, hml_bound, hoff_lt,
+                 hSteps11, hStep11, hHist11, hldIp11, hldOp11, hldM11, hldOff11, hldMl11⟩
+            · -- Case 1: `status = -1` (`LZ4_dec_outputError`)
+              have hL11 := hL11_base
+                (frame64k x none (some (x.srcOff + x.srcBytes.length)) none (some (x.dstOff + outCap x))
+                  none none none none none none none none)
+                rfl
+                (fun i _ hmem w hw => by
+                  match i with
+                  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 12 | 14 | 15 | 16 => exact hw
+                  | 11 | 13 | 21 | 22 | 23 => exact absurd (by simp) hmem
+                  | 17 | 18 | 19 | 20 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => cases hw)
+                (fun i hmem w hw => by
+                  simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+                  rcases hmem with rfl | rfl | rfl | rfl | rfl <;> cases hw)
+              refine wp_set_loc_at' (C := id) rfl hL11 (x := 99295209308) (by decide) rfl rfl rfl rfl
+                (.esr_val _ _) rfl rfl fun m12 hL12 hst12 => ?_
+              have hK12 := pk_link hK11 (local_store_link hst12)
+              refine wp_det det_val_do (wp_det det_skip_seq ?_)
+              -- `if (status == 2) goto safe_match_copy;` -> false
+              refine wp_det det_seq (wp_det det_if ?_)
+              have hev_st12 := ev_loc_of_getElem? hL12 (x := 99295209308) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+              refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h)
+                (hev := ev_binop hev_st12 (.esr_val _ _) rfl) ?_
+              refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+              -- `if (status < 0) { if (incompleteInput) goto _incomplete; return (int)status; }` -> true!
+              refine wp_det det_seq (wp_det det_if ?_)
+              refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h)
+                (hev := ev_binop hev_st12 (.esr_val _ _) rfl) ?_
+              refine wp_det (det_val_if (b := true) rfl) (wp_det det_seq (wp_det det_if ?_))
+              have hev_inc12 := ev_loc_of_getElem? hL12 (x := 1808068370485178052319954386) (ty := T17)
+                (by decide) rfl rfl rfl rfl rfl rfl
+              refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := hev_inc12) ?_
+              refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq (wp_det det_return_some ?_))
+              refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h) (hev := ev_cast hev_st12 rfl) ?_
+              apply wp_ret_loc' hL12 rfl rfl
+              intro m' hu' hu''
+              exact ⟨rfl, ⟨-1, by omega, by omega, rfl, fun h => by omega⟩, ret_modif hL12 hK12 hu' hu''⟩
+            · -- Case 2: `status = 0` (`LZ4_dec_ok`) -> `goto safe_decode;`
+              have hL11 := hL11_base
+                (frame64k x (some (x.srcOff + ipRel)) (some (x.srcOff + x.srcBytes.length))
+                  (some (x.dstOff + out.length)) (some (x.dstOff + outCap x))
+                  none none none none none none none none)
+                rfl
+                (fun i _ hmem w hw => by
+                  match i with
+                  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 12 | 14 | 15 | 16 => exact hw
+                  | 11 | 13 | 21 | 22 | 23 => exact absurd (by simp) hmem
+                  | 17 | 18 | 19 | 20 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => cases hw)
+                (fun i hmem w hw => by
+                  simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+                  rcases hmem with rfl | rfl | rfl | rfl | rfl
+                  · cases hw; exact ⟨.Mptr, rfl, hldIp11⟩
+                  · cases hw; exact ⟨.Mptr, rfl, hldOp11⟩
+                  · cases hw
+                  · cases hw
+                  · cases hw)
+              refine wp_set_loc_at' (C := id) rfl hL11 (x := 99295209308) (by decide) rfl rfl rfl rfl
+                (.esr_val _ _) rfl rfl fun m12 hL12_raw hst12 => ?_
+              have hlink12 := local_store_link hst12
+              have hwf12 := Mem.wf_store_of_success hwf11 hst12
+              have hK12 := pk_link hK11 hlink12
+              have hnext12 : m₀.nextblock + 36 ≤ m12.nextblock := Nat.le_trans hnext11 hlink12.unch.nextblock
+              have hConsts12 := consts_of_local_store hwf₀ hConsts0 hConsts11 (Nat.le_trans (Nat.le_add_right _ _) hnext11) hst12
+              have hSrc12 := hlink12.bytesIn hwf11 hSrc11 (fun _ _ _ => hbSrc_lt)
+              have hHist12 := hlink12.bytesIn hwf11 hHist11 (fun _ _ _ => hbDst_lt)
+              have hW12 := hlink12.rangePerm hwf11 hW11 (fun _ _ _ => trivial)
+              refine wp_det det_val_do (wp_det det_skip_seq ?_)
+              -- `if (status == 2) goto safe_match_copy;` -> false
+              refine wp_det det_seq (wp_det det_if ?_)
+              have hev_st12 := ev_loc_of_getElem? hL12_raw (x := 99295209308) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+              refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h)
+                (hev := ev_binop hev_st12 (.esr_val _ _) rfl) ?_
+              refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+              -- `if (status < 0) ...` -> false
+              refine wp_det det_seq (wp_det det_if ?_)
+              refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h)
+                (hev := ev_binop hev_st12 (.esr_val _ _) rfl) ?_
+              refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
+              -- `goto safe_decode;`
+              have hL12 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m12
+                  (frame64k x (some (x.srcOff + ipRel)) (some (x.srcOff + x.srcBytes.length))
+                    (some (x.dstOff + out.length)) (some (x.dstOff + outCap x))
+                    none none none none none none none none) := by
+                refine loc_weaken_vals hL12_raw rfl fun i v hv => ?_
+                match i with
+                | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
+                | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => cases hv
+                | _ + 36 => cases hv
+              exact wp_goto_lbl (lbl := lblSafeDecode) rfl (Nat.le_refl _) hLbl findLabel_safeDecode
+                (by
+                  simp only [labelInv, ite_true]
+                  exact ⟨rfl, hsrcPos, houtPos, ipRel, out,
+                    ⟨by dsimp [flArgs] at hip_lt; omega, hout_le, hsteps, hHist12, hSrc12, hW12, hConsts12, hK12, hwf12, hnext12⟩,
+                    hip_lt, hL12⟩)
+            · -- Case 3: `status = 2` (`LZ4_dec_safeMatch`) -> `goto safe_match_copy;`
+              have hL11 := hL11_base
+                (frame64k x (some (x.srcOff + ipAfter)) (some (x.srcOff + x.srcBytes.length))
+                  (some (x.dstOff + (mid ++ lits).length)) (some (x.dstOff + outCap x))
+                  none none none none
+                  (some (x.dstOff + (mid ++ lits).length - offset)) (some offset) (some ml)
+                  (some (x.dstOff + outCap x - 64)) (some (x.srcOff + x.srcBytes.length - 23)))
+                rfl
+                (fun i _ hmem w hw => by
+                  match i with
+                  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 12 | 14 | 15 | 16 | 26 | 27 => exact hw
+                  | 11 | 13 | 21 | 22 | 23 => exact absurd (by simp) hmem
+                  | 17 | 18 | 19 | 20 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => cases hw)
+                (fun i hmem w hw => by
+                  simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
+                  rcases hmem with rfl | rfl | rfl | rfl | rfl
+                  · cases hw; exact ⟨.Mptr, rfl, hldIp11⟩
+                  · cases hw; exact ⟨.Mptr, rfl, hldOp11⟩
+                  · cases hw; exact ⟨.Mptr, rfl, hldM11⟩
+                  · cases hw; exact ⟨.Mint64, rfl, hldOff11⟩
+                  · cases hw; exact ⟨.Mint64, rfl, hldMl11⟩)
+              refine wp_set_loc_at' (C := id) rfl hL11 (x := 99295209308) (by decide) rfl rfl rfl rfl
+                (.esr_val _ _) rfl rfl fun m12 hL12_raw hst12 => ?_
+              have hlink12 := local_store_link hst12
+              have hwf12 := Mem.wf_store_of_success hwf11 hst12
+              have hK12 := pk_link hK11 hlink12
+              have hnext12 : m₀.nextblock + 36 ≤ m12.nextblock := Nat.le_trans hnext11 hlink12.unch.nextblock
+              have hConsts12 := consts_of_local_store hwf₀ hConsts0 hConsts11 (Nat.le_trans (Nat.le_add_right _ _) hnext11) hst12
+              have hSrc12 := hlink12.bytesIn hwf11 hSrc11 (fun _ _ _ => hbSrc_lt)
+              have hHist12 := hlink12.bytesIn hwf11 hHist11 (fun _ _ _ => hbDst_lt)
+              have hW12 := hlink12.rangePerm hwf11 hW11 (fun _ _ _ => trivial)
+              refine wp_det det_val_do (wp_det det_skip_seq ?_)
+              -- `if (status == 2) goto safe_match_copy;` -> true!
+              refine wp_det det_seq (wp_det det_if ?_)
+              have hev_st12 := ev_loc_of_getElem? hL12_raw (x := 99295209308) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+              refine wp_simple (hs := rfl) (hnv := fun _ _ h => by cases h)
+                (hev := ev_binop hev_st12 (.esr_val _ _) rfl) ?_
               refine wp_det (det_val_if (b := true) rfl) ?_
-              exact fastDoWhile_triple S hS hC x e m₀ hValid0 (.Kseq (bodyTail 17) .Kstop) n rfl hLbl hAfterFast
-                E0 m11 ⟨rfl, hsrcPos, houtPos, hlarge.2, hlarge.1, 0, [],
-                  ⟨by omega, by simp, Lz4Steps.refl 0 [], hHist11, hSrc11, hW11, hConsts11, hK11, hwf11, hnext11⟩,
-                  by omega, by simp; omega, hL11_fast⟩ n (Nat.le_refl _)
-            · rw [show decide (((x.dstOff + ([] : List UInt8).length : Nat) : Int) <
-                ((x.dstOff + outCap x - 64 : Nat) : Int)) = false by simp; omega] at hev_op_lt_fo
-              refine wp_paren_at (C := id) rfl hev_op_lt_fo rfl ?_
-              exact wp_det (det_val_if (b := false) rfl) hskip_to_safe
-          · rw [show decide (((x.srcOff + 0 : Nat) : Int) < ((x.srcOff + x.srcBytes.length - 23 : Nat) : Int)) = false by
-              simp; omega] at hev_ip_lt_fi
-            refine wp_seqand_at (C := id) rfl hev_ip_lt_fi (b := false) rfl ?_
-            exact wp_det (det_val_if (b := false) rfl) hskip_to_safe
+              have hL12 : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m12
+                  (frame64k x (some (x.srcOff + ipAfter)) (some (x.srcOff + x.srcBytes.length))
+                    (some (x.dstOff + (mid ++ lits).length)) (some (x.dstOff + outCap x))
+                    none none none none
+                    (some (x.dstOff + (mid ++ lits).length - offset)) (some offset) (some ml)
+                    (some (x.dstOff + outCap x - 64)) (some (x.srcOff + x.srcBytes.length - 23))) := by
+                refine loc_weaken_vals hL12_raw rfl fun i v hv => ?_
+                match i with
+                | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 |
+                  21 | 22 | 23 | 26 | 27 => exact hv
+                | 17 | 18 | 19 | 20 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 => cases hv
+                | _ + 36 => cases hv
+              exact wp_goto_lbl (lbl := lblSafeMatchCopy) rfl (Nat.le_refl _) hLbl findLabel_safeMatchCopy
+                (by
+                  simp only [labelInv, show lblSafeMatchCopy ≠ lblSafeDecode by decide, ite_false, ite_true]
+                  exact ⟨rfl, hsrcPos, houtPos, hlarge.2, hlarge.1,
+                    ipBefore, ipAfter, mid, lits, offset, ml,
+                    hip_lt, hcur_le, hml4, hml_bound, hoff_lt,
+                    hSteps11, hStep11, hHist12, hSrc12, hW12, hConsts12, hK12, hwf12, hnext12, hL12⟩)
 
 /-- Complete `Transport.SpecOK` for `LZ4_decompress_generic` (`withPrefix64k`, full-block, complete-input)
     on all inputs (valid and malicious). -/
@@ -874,6 +1133,8 @@ theorem LZ4_decompress_generic_64k_ok (S : ExtSpec) (hS : LocalStore.ExtHides S)
   (LZ4_decompress_generic_64k_body S hS hC).ok
 
 /-! ## Public C API: `LZ4_decompress_safe_withPrefix64k` -/
+
+set_option maxRecDepth 100000
 
 /-- Body proof of `LZ4_decompress_safe_withPrefix64k(source, dest, compressedSize, maxOutputSize)`
     on **all inputs** (valid and malicious), directly on unmodified `lib/lz4.c` (`dev` @ `64307ea5`). -/
@@ -918,23 +1179,38 @@ theorem LZ4_decompress_safe_withPrefix64k_body (S : ExtSpec) (hS : LocalStore.Ex
       exact ⟨hlink0.rangePerm hwf₀ hw fun _ _ _ => trivial, hbd⟩
   -- `return LZ4_decompress_generic(source, dest, compressedSize, maxOutputSize, 0, 1, (BYTE*)dest - 65535, NULL, 0, 0, NULL);`
   refine wp_det det_return_some ?_
-  csp_call (LZ4_decompress_generic_64k_ok S hS hC)
+  have hev_fn : Cstrategy.EvalSimpleRvalue ge e m1
+      (.Evalof (.Evar 6489856504496496657884473816934140890991 T49) T49)
+      (.Vptr LZ4_decompress_generic_blk Ptrofs.zero) :=
+    ev_ref (lv_global (hL0.get_none (by decide)) symb_LZ4_decompress_generic) rfl rfl rfl
+  have hev_s := ev_loc_of_getElem? hL0 (x := 83960391196) (ty := T19) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_d := ev_loc_of_getElem? hL0 (x := 24494989) (ty := T19) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_cs := ev_loc_of_getElem? hL0 (x := 23740726970973177583592972) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_mo := ev_loc_of_getElem? hL0 (x := 370948863495219461100182) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+  have hev_low : Cstrategy.EvalSimpleRvalue ge e m1
+      (.Ebinop .Osub (.Ecast (.Evalof (.Evar 24494989 T19) T19) T3)
+        (.Eval (.Vint (Wrd.repr 32 65535)) T17) T3)
+      (.Vptr x.bDst (Ptrofs.repr ((x.dstOff - 65535 : Nat) : Int))) := by
+    refine ev_binop (ev_cast hev_d rfl) (.esr_val _ _) ?_
+    have h := semSub_T3_int ge.genvCenv (b := x.bDst) (s := x.dstOff) (d := 65535) ⟨by omega, by omega⟩ m1
+    have heq : (x.dstOff : Int) - 65535 = ((x.dstOff - 65535 : Nat) : Int) := by omega
+    rwa [heq] at h
+  have hev_null : Cstrategy.EvalSimpleRvalue ge e m1
+      (.Ecast (.Eval (.Vint (Wrd.repr 32 0)) T17) T13) (.Vlong (Wrd.repr 64 0)) :=
+    ev_cast (.esr_val _ _) rfl
+  refine wp_call_ok (c := ctx S hS) (fd := fdC_LZ4_decompress_generic) (sp := decompressGeneric64kSpec)
+    (C := id) rfl rfl hev_fn
+    (evl_cons hev_s rfl (evl_cons hev_d rfl (evl_cons hev_cs rfl (evl_cons hev_mo rfl
+      (evl_cons (.esr_val _ _) rfl (evl_cons (.esr_val _ _) rfl (evl_cons hev_low rfl
+        (evl_cons hev_null rfl (evl_cons (.esr_val _ _) rfl
+          (evl_cons (.esr_val _ _) rfl (evl_cons hev_null rfl evl_nil)))))))))))
+    (findFunct_ptr fptr_LZ4_decompress_generic) rfl
+    (LZ4_decompress_generic_64k_ok S hS hC) ?_
   refine ⟨x, ?_, ?_⟩
-  · spec_open
+  · dsimp only [decompressGeneric64kSpec]
     refine ⟨?_, hValid1⟩
-    have hszT2 : sizeof (ctx S hS).ge.genvCenv T2 = 1 := rfl
-    have hsub65535 : (Ptrofs.repr (x.dstOff : Int)).sub
-        ((Ptrofs.repr (sizeof (ctx S hS).ge.genvCenv T2)).mul
-          (ptrofsOfInt .Signed (Wrd.repr 32 65535))) =
-        Ptrofs.repr ((x.dstOff - 65535 : Nat) : Int) := by
-      rw [hszT2]
-      have hmul : (Ptrofs.repr 1).mul (ptrofsOfInt .Signed (Wrd.repr 32 65535)) = Ptrofs.repr 65535 := by
-        decide
-      rw [hmul]
-      simp only [Ptrofs.sub, Ptrofs.repr, sub_repr]
-      congr 1; omega
-    have hnull : castIntLong .Signed (Wrd.repr 32 0) = Wrd.repr 64 0 := rfl
-    simp only [hsub65535, hnull, partialInt, hpd_f, Bool.false_eq_true, ite_false]
+    simp only [partialInt, hpd_f, Bool.false_eq_true, ↓reduceIte]
+    rfl
   · intro t' v' m2 hpost2 _
     apply wp_mem_wf; intro hwf2
     dsimp only [decompressGeneric64kSpec] at hpost2
@@ -1038,23 +1314,39 @@ theorem LZ4_decompress_safe_partial_withPrefix64k_body (S : ExtSpec) (hS : Local
         obtain ⟨hw, hbd⟩ := hOV hop
         exact ⟨hlink_a.rangePerm hwf₀ hw fun _ _ _ => trivial, hbd⟩
     refine wp_det det_return_some ?_
-    csp_call (LZ4_decompress_generic_64k_ok S hS hC)
+    have hev_fn : Cstrategy.EvalSimpleRvalue ge e m_a
+        (.Evalof (.Evar 6489856504496496657884473816934140890991 T49) T49)
+        (.Vptr LZ4_decompress_generic_blk Ptrofs.zero) :=
+      ev_ref (lv_global (hL_a.get_none (by decide)) symb_LZ4_decompress_generic) rfl rfl rfl
+    have hev_s := ev_loc_of_getElem? hL_a (x := 83960391196) (ty := T19) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_d := ev_loc_of_getElem? hL_a (x := 24494989) (ty := T19) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_cs := ev_loc_of_getElem? hL_a (x := 23740726970973177583592972) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_dc := ev_loc_of_getElem? hL_a (x := 113513845048601073421) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+    have hev_low : Cstrategy.EvalSimpleRvalue ge e m_a
+        (.Ebinop .Osub (.Ecast (.Evalof (.Evar 24494989 T19) T19) T3)
+          (.Eval (.Vint (Wrd.repr 32 65535)) T17) T3)
+        (.Vptr y.bDst (Ptrofs.repr ((y.dstOff - 65535 : Nat) : Int))) := by
+      refine ev_binop (ev_cast hev_d rfl) (.esr_val _ _) ?_
+      have hy64 : 65535 ≤ y.dstOff := h64
+      have h := semSub_T3_int ge.genvCenv (b := y.bDst) (s := y.dstOff) (d := 65535) ⟨by omega, by omega⟩ m_a
+      have heq : (y.dstOff : Int) - 65535 = ((y.dstOff - 65535 : Nat) : Int) := by omega
+      rwa [heq] at h
+    have hev_null : Cstrategy.EvalSimpleRvalue ge e m_a
+        (.Ecast (.Eval (.Vint (Wrd.repr 32 0)) T17) T13) (.Vlong (Wrd.repr 64 0)) :=
+      ev_cast (.esr_val _ _) rfl
+    refine wp_call_ok (c := ctx S hS) (fd := fdC_LZ4_decompress_generic) (sp := decompressGeneric64kSpec)
+      (C := id) rfl rfl hev_fn
+      (evl_cons hev_s rfl (evl_cons hev_d rfl (evl_cons hev_cs rfl (evl_cons hev_dc rfl
+        (evl_cons (.esr_val _ _) rfl (evl_cons (.esr_val _ _) rfl (evl_cons hev_low rfl
+          (evl_cons hev_null rfl (evl_cons (.esr_val _ _) rfl
+            (evl_cons (.esr_val _ _) rfl (evl_cons hev_null rfl evl_nil)))))))))))
+      (findFunct_ptr fptr_LZ4_decompress_generic) rfl
+      (LZ4_decompress_generic_64k_ok S hS hC) ?_
     refine ⟨x, ?_, ?_⟩
-    · spec_open
+    · dsimp only [decompressGeneric64kSpec]
       refine ⟨?_, hValid_a⟩
-      have hszT2 : sizeof (ctx S hS).ge.genvCenv T2 = 1 := rfl
-      have hsub65535 : (Ptrofs.repr (y.dstOff : Int)).sub
-          ((Ptrofs.repr (sizeof (ctx S hS).ge.genvCenv T2)).mul
-            (ptrofsOfInt .Signed (Wrd.repr 32 65535))) =
-          Ptrofs.repr ((y.dstOff - 65535 : Nat) : Int) := by
-        rw [hszT2]
-        have hmul : (Ptrofs.repr 1).mul (ptrofsOfInt .Signed (Wrd.repr 32 65535)) = Ptrofs.repr 65535 := by
-          decide
-        rw [hmul]
-        simp only [Ptrofs.sub, Ptrofs.repr, sub_repr]
-        congr 1; have hy64 : 65535 ≤ y.dstOff := h64; omega
-      have hnull : castIntLong .Signed (Wrd.repr 32 0) = Wrd.repr 64 0 := rfl
-      simp only [hsub65535, hnull, x, DecompressPartial64kArgs.toGeneric, partialInt, ite_true]
+      simp only [x, DecompressPartial64kArgs.toGeneric, partialInt, ↓reduceIte]
+      rfl
     · intro t' v' m2 hpost2 _
       apply wp_mem_wf; intro hwf2
       dsimp only [decompressGeneric64kSpec] at hpost2

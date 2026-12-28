@@ -2354,6 +2354,435 @@ LZ4_copyMatchFast(BYTE* op, const BYTE* match, BYTE* cpy, size_t offset)
 
 static int LZ4_decompress_safe_partial_withPrefix64k(const char* source, char* dest, int compressedSize, int targetOutputSize, int dstCapacity);
 
+/* Internal status returned by LZ4_decompress_generic() helper loops.
+ * Negative values match the public LZ4_decompress_safe() error codes. */
+typedef enum {
+    LZ4_dec_ok = 0,
+    LZ4_dec_done = 1,          /* partialDecoding reached oend */
+    LZ4_dec_safeMatch = 2,     /* fast loop handed off a decoded (offset, ml) match */
+    LZ4_dec_outputError = -1,
+    LZ4_dec_dstTooSmall = -2,
+    LZ4_dec_offsetError = -3
+} LZ4_decStatus_t;
+
+/* LZ4_decompress_copyMatchSafe() :
+ * Validate `offset` and copy a decoded match of length `ml` (>= MINMATCH) without
+ * writing past `oend`. Shared by the safe loop and fast-loop match handoff. */
+LZ4_FORCE_INLINE LZ4_decStatus_t
+LZ4_decompress_copyMatchSafe(
+                 BYTE** const opPtr,
+                 const BYTE* const oend,
+                 const BYTE* match,
+                 size_t const offset,
+                 size_t ml,
+                 earlyEnd_directive partialDecoding,
+                 dict_directive dict,
+                 const BYTE* const lowPrefix,
+                 const BYTE* const dictEnd,
+                 size_t const dictSize,
+                 int const checkOffset)
+{
+    BYTE* op = *opPtr;
+
+    assert(op <= oend);
+    if (dict == usingExtDict) {
+        size_t const inPrefix = (size_t)(op - lowPrefix);
+        if (offset > inPrefix) {
+            size_t const inDict = offset - inPrefix;
+            if (checkOffset && unlikely(inDict > dictSize)) {
+                return LZ4_dec_offsetError;
+            }
+            if (unlikely(ml + LASTLITERALS > (size_t)(oend - op))) {
+                if (partialDecoding) ml = MIN(ml, (size_t)(oend - op));
+                else return LZ4_dec_dstTooSmall;
+            }
+            assert(dictEnd != NULL);
+            op = LZ4_copyExtDictMatch(op, inDict, ml, lowPrefix, dictEnd);
+            *opPtr = op;
+            return LZ4_dec_ok;
+        }
+        match = op - offset;
+    } else if (dict == noDict) {
+        if (unlikely(offset > (size_t)(op - lowPrefix))) {
+            return LZ4_dec_offsetError;   /* Error : offset outside buffers */
+        }
+        match = op - offset;
+    } else {
+        /* withPrefix64k : caller already formed valid in-bounds `match = op - offset` */
+        assert(match == op - offset);
+    }
+    assert(match >= lowPrefix);
+
+    /* close to block end : check LASTLITERALS and avoid wild copy */
+    LZ4_STATIC_ASSERT(MATCH_SAFEGUARD_DISTANCE >= LASTLITERALS);
+    if (unlikely(ml + MATCH_SAFEGUARD_DISTANCE > (size_t)(oend - op))) {
+        if (ml + LASTLITERALS > (size_t)(oend - op)) {
+            if (partialDecoding) ml = MIN(ml, (size_t)(oend - op));   /* partialDecoding : may end anywhere */
+            else return LZ4_dec_dstTooSmall;
+        }
+        op = LZ4_copyMatchExact(op, match, ml);
+        *opPtr = op;
+        if (op == oend) { return LZ4_dec_done; }   /* partialDecoding : output buffer full */
+        return LZ4_dec_ok;
+    }
+
+    /* copy match within block */
+    {   BYTE* const cpy = op + ml;
+        LZ4_memcpy_using_offset_base(op, match, cpy, offset);
+        *opPtr = cpy;   /* wildcopy correction */
+    }
+    return LZ4_dec_ok;
+}
+
+#if LZ4_FAST_DEC_LOOP
+/* Fast loop for noDict (including withSmallPrefix) with complete input :
+ * Track the output offset `pos` from `lowPrefix` so `offset > pos` validates the match
+ * distance in a single comparison without forming an out-of-bounds pointer `op - offset`
+ * (strictly C11 UB-free). Materializing `opPtr = base + pos` locally inside match copies
+ * avoids indexed SIB addressing on the 6 copy18 loads/stores. */
+LZ4_FORCE_INLINE LZ4_decStatus_t
+LZ4_decompress_fastloop_noDict(
+                 const BYTE** const ipPtr,
+                 BYTE** const opPtr,
+                 const BYTE* const iend,
+                 const BYTE* const oend,
+                 const BYTE* const fastIend,
+                 const BYTE* const fastOend,
+                 const BYTE* const lowPrefix,
+                 size_t* const offsetPtr,
+                 size_t* const mlPtr)
+{
+    const BYTE* ip = *ipPtr;
+    BYTE* const dst = *opPtr;
+    size_t const prefixSize = (size_t)((const BYTE*)dst - lowPrefix);
+    BYTE* const base = dst - prefixSize;
+    size_t pos = prefixSize;
+    size_t const fastOendPos = (size_t)(fastOend - lowPrefix);
+    size_t const oendPos = (size_t)(oend - lowPrefix);
+
+    DEBUGLOG(6, "using noDict fast decode loop");
+    if (likely(ip < fastIend) && likely(pos < fastOendPos)) do {
+        unsigned const token = *ip++;
+        size_t ll = token >> ML_BITS;
+        size_t offset;
+        size_t ml;
+
+        assert(oendPos - pos >= FASTLOOP_SAFE_DISTANCE);
+        assert(ip <= fastIend);
+        DEBUGLOG(7, "blockPos%6u: litLength token = %u", (unsigned)(pos - prefixSize), (unsigned)ll);
+
+        if (unlikely(ll == RUN_MASK)) {
+            const BYTE* const tokenPos = ip - 1;
+            size_t const addl = read_variable_length(&ip, iend - RUN_MASK);
+            if (addl == rvl_error) {
+                DEBUGLOG(6, "error reading long literal length");
+                return LZ4_dec_outputError;
+            }
+            ll += addl;
+            LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
+            if ((ll + LZ4_FAST_WILDCOPY_LEN > oendPos - pos)
+             || (ll + LZ4_FAST_WILDCOPY_LEN > (size_t)(iend - ip))) {
+                ip = tokenPos; break;
+            }
+            LZ4_wildCopyFast(base + pos, ip, base + pos + ll);
+            ip += ll; pos += ll;
+            offset = LZ4_readLE16(ip); ip += 2;
+        } else {
+            DEBUGLOG(7, "copy %u bytes in a 16-bytes stripe", (unsigned)ll);
+            LZ4_memcpy(base + pos, ip, 16);
+            offset = LZ4_readLE16(ip + ll);
+            ip += ll + 2; pos += ll;
+        }
+
+        DEBUGLOG(6, "blockPos%6u: offset = %u", (unsigned)(pos - prefixSize), (unsigned)offset);
+        if (unlikely(offset > pos)) {
+            DEBUGLOG(5, "Error : pos=%zu, offset=%zu => outside buffers", pos, offset);
+            return LZ4_dec_offsetError;
+        }
+
+        ml = token & ML_MASK;
+        DEBUGLOG(7, "  match length token = %u (len==%u)", (unsigned)ml, (unsigned)ml + MINMATCH);
+        if (likely(ml != ML_MASK)) {
+            ml += MINMATCH;
+            if (likely(offset >= 8)) {
+                BYTE* const opLocal = base + pos;
+                assert(opLocal + 18 <= oend);
+                LZ4_copy18(opLocal, opLocal - offset);
+                pos += ml;
+                continue;
+            }
+            if (unlikely(pos + ml >= fastOendPos)) {
+                DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
+                *ipPtr = ip;
+                *opPtr = base + pos;
+                *offsetPtr = offset;
+                *mlPtr = ml;
+                return LZ4_dec_safeMatch;
+            }
+        } else {
+            unsigned const s = *ip++;
+            assert(ip <= iend - (1 + LASTLITERALS));
+            ml = ML_MASK + MINMATCH + s;
+            if (likely(s != 255)) {
+                if (likely((s <= 45) && (offset >= 32))
+                    && likely((pos < fastOendPos) && (ml < fastOendPos - pos))) {
+                    BYTE* const opLocal = base + pos;
+                    const BYTE* const m64 = opLocal - offset;
+                    assert(opLocal + 64 <= oend);
+                    LZ4_memcpy(opLocal, m64, 32);
+                    LZ4_memcpy(opLocal + 32, m64 + 32, 32);
+                    pos += ml;
+                    continue;
+                }
+            } else {
+                size_t const addl = read_variable_length(&ip, iend - (1 + LASTLITERALS));
+                if (addl == rvl_error) {
+                    DEBUGLOG(5, "error reading long match length");
+                    return LZ4_dec_outputError;
+                }
+                if (unlikely(addl > (size_t)(-1) - (ML_MASK + MINMATCH + 255 + MATCH_SAFEGUARD_DISTANCE))) {
+                    return LZ4_dec_outputError;
+                }
+                ml += addl;
+            }
+            DEBUGLOG(7, "  long match length == %u", (unsigned)ml);
+            if ((pos >= fastOendPos) || (ml >= fastOendPos - pos)) {
+                DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
+                *ipPtr = ip;
+                *opPtr = base + pos;
+                *offsetPtr = offset;
+                *mlPtr = ml;
+                return LZ4_dec_safeMatch;
+            }
+        }
+
+        assert(pos + ml < oendPos - FASTLOOP_SAFE_DISTANCE);
+        {   BYTE* const opLocal = base + pos;
+            LZ4_copyMatchFast(opLocal, opLocal - offset, opLocal + ml, offset);
+        }
+        pos += ml;
+    } while (likely((ip < fastIend) & (pos < fastOendPos)));
+
+    *ipPtr = ip;
+    *opPtr = base + pos;
+    return LZ4_dec_ok;
+}
+
+/* Fast loop for withPrefix64k, usingExtDict, and incompleteInput :
+ * Decode sequences as long as ip < fastIend and op < fastOend.
+ * Entry invariant guarantees oend - op > 64 and iend - ip > 23, so short literals (<= 14)
+ * plus a short match (<= 18) stay strictly within [dst, oend - 32] without per-sequence
+ * output-bound checks, and ip always leaves >= 1 + LASTLITERALS bytes after offset. */
+LZ4_FORCE_INLINE LZ4_decStatus_t
+LZ4_decompress_fastloop_generic(
+                 const BYTE** const ipPtr,
+                 BYTE** const opPtr,
+                 const BYTE** const seqIpPtr,
+                 BYTE** const seqOpPtr,
+                 const BYTE* const iend,
+                 const BYTE* const oend,
+                 const BYTE* const fastIend,
+                 const BYTE* const fastOend,
+                 dict_directive dict,
+                 const BYTE* const lowPrefix,
+                 const BYTE* const dictEnd,
+                 size_t const dictSize,
+                 int const checkOffset,
+                 inputEnd_directive incompleteInput,
+                 const BYTE** const matchPtr,
+                 size_t* const offsetPtr,
+                 size_t* const mlPtr)
+{
+    const BYTE* ip = *ipPtr;
+    BYTE* op = *opPtr;
+    const BYTE* seqIp = *seqIpPtr;
+    BYTE* seqOp = *seqOpPtr;
+    /* Lower bound on valid match addresses in usingExtDict : 0 when dictSize >= 64 KB */
+    const uptrval dictFloor = ((dict == usingExtDict) && (dictSize < (64 KB)))
+        ? ((uptrval)lowPrefix - dictSize) : 0;
+    (void)dictFloor;
+
+    DEBUGLOG(6, "using fast decode loop");
+    if (likely(ip < fastIend) && likely(op < fastOend)) do {
+        unsigned token;
+        size_t ll;   /* literal length */
+        size_t offset;
+        size_t ml;
+        const BYTE* match;
+        BYTE* cpy;
+
+        /* Main fastloop assertion: We can always wildcopy FASTLOOP_SAFE_DISTANCE */
+        assert(oend - op >= FASTLOOP_SAFE_DISTANCE);
+        assert(ip < fastIend);
+        seqIp = ip; seqOp = op;
+        token = *ip++;
+        ll = token >> ML_BITS;
+        DEBUGLOG(7, "blockPos%6u: litLength token = %u", (unsigned)(op - lowPrefix), (unsigned)ll);
+
+        /* decode literal length */
+        if (unlikely(ll == RUN_MASK)) {
+            /* literal length >= RUN_MASK means >= RUN_MASK literal bytes follow the extension bytes,
+             * so extension bytes cannot reach the last RUN_MASK bytes of input */
+            const BYTE* const tokenPos = ip - 1;
+            size_t const addl = read_variable_length(&ip, iend - RUN_MASK);
+            if (addl == rvl_error) {
+                DEBUGLOG(6, "error reading long literal length");
+                if (incompleteInput) { *seqIpPtr = seqIp; *seqOpPtr = seqOp; }
+                return LZ4_dec_outputError;
+            }
+            ll += addl;
+
+            /* copy literals, unless too close to the end for a wild copy :
+             * nothing is written yet, so the safe loop can restart this sequence.
+             * read_variable_length() bounds addl <= SIZE_MAX/2 on 32-bit (and << SIZE_MAX on 64-bit),
+             * so ll + 64 cannot overflow size_t. */
+            LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
+            if ((ll + LZ4_FAST_WILDCOPY_LEN > (size_t)(oend - op))
+             || (ll + LZ4_FAST_WILDCOPY_LEN > (size_t)(iend - ip))) {
+                ip = tokenPos; break;
+            }
+            cpy = op + ll;
+            LZ4_wildCopyFast(op, ip, cpy);
+            ip += ll; op = cpy;
+            offset = LZ4_readLE16(ip); ip += 2;
+        } else {
+            DEBUGLOG(7, "copy %u bytes in a 16-bytes stripe", (unsigned)ll);
+            /* Literals can only be <= 14, but hope compilers optimize better when copy by a register size */
+            LZ4_memcpy(op, ip, 16);
+            offset = LZ4_readLE16(ip + ll);
+            ip += ll + 2; op += ll;
+        }
+
+        /* get offset */
+        DEBUGLOG(6, "blockPos%6u: offset = %u", (unsigned)(op - lowPrefix), (unsigned)offset);
+        match = op - offset;
+        assert(match <= op);  /* overflow check */
+
+        /* get matchlength */
+        ml = token & ML_MASK;
+        DEBUGLOG(7, "  match length token = %u (len==%u)", (unsigned)ml, (unsigned)ml + MINMATCH);
+
+        if (likely(ml != ML_MASK)) {
+            ml += MINMATCH;
+            /* match length from token only (<= 18), no overlap : copy 18 bytes.
+             * Entry invariant ensures oend - op > 50, so writing 18 bytes is always in-bounds. */
+            if (likely(offset >= 8)) {
+                if ((dict == withPrefix64k) || ((dict == noDict) && likely(match >= lowPrefix))) {
+                    assert(match >= lowPrefix);
+                    assert(match <= op);
+                    assert(op + 18 <= oend);
+                    LZ4_copy18(op, match);
+                    op += ml;
+                    continue;
+                }
+                if (dict == usingExtDict) {
+                    /* branchless select between prefix (match) and external dictionary (dictEnd - inDict) */
+                    if (unlikely((uptrval)match < dictFloor)) {
+                        if (incompleteInput) { *seqIpPtr = seqIp; *seqOpPtr = seqOp; }
+                        return LZ4_dec_offsetError;
+                    }
+                    {   uptrval const inDict = (uptrval)lowPrefix - (uptrval)match;
+                        if (likely((uptrval)(inDict - 1) >= 17)) {
+                            const BYTE* const m = (match < lowPrefix) ? (dictEnd - inDict) : match;
+                            assert(op + 18 <= oend);
+                            LZ4_copy18(op, m);
+                            op += ml;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (unlikely(op + ml >= fastOend)) {
+                DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
+                *ipPtr = ip;
+                *opPtr = op;
+                if (incompleteInput) { *seqIpPtr = seqIp; *seqOpPtr = seqOp; }
+                *matchPtr = match;
+                *offsetPtr = offset;
+                *mlPtr = ml;
+                return LZ4_dec_safeMatch;
+            }
+        } else {
+            /* fastIend leaves >= 1 + LASTLITERALS bytes after offset, so *ip is in-bounds */
+            unsigned const s = *ip++;
+            assert(ip <= iend - (1 + LASTLITERALS));
+            ml = ML_MASK + MINMATCH + s;
+            if (likely(s != 255)) {
+                /* Fast 1-byte match-length extension (~99% of long matches):
+                 * copy 19..64 bytes directly when offset >= 32 and output has >= 64 bytes left */
+                if ((dict != usingExtDict) && likely((s <= 45) && (offset >= 32))
+                    && ((dict == withPrefix64k) || likely(match >= lowPrefix))
+                    && likely((op < fastOend) && (ml < (size_t)(fastOend - op)))) {
+                    assert(op + 64 <= oend);
+                    LZ4_memcpy(op, match, 32);
+                    LZ4_memcpy(op + 32, match + 32, 32);
+                    op += ml;
+                    continue;
+                }
+            } else {
+                /* after match length extension bytes, at least 1 token + LASTLITERALS literals must remain */
+                size_t const addl = read_variable_length(&ip, iend - (1 + LASTLITERALS));
+                if (addl == rvl_error) {
+                    DEBUGLOG(5, "error reading long match length");
+                    if (incompleteInput) { *seqIpPtr = seqIp; *seqOpPtr = seqOp; }
+                    return LZ4_dec_outputError;
+                }
+                if (unlikely(addl > (size_t)(-1) - (ML_MASK + MINMATCH + 255 + MATCH_SAFEGUARD_DISTANCE))) {
+                    if (incompleteInput) { *seqIpPtr = seqIp; *seqOpPtr = seqOp; }
+                    return LZ4_dec_outputError;
+                }
+                ml += addl;
+            }
+            DEBUGLOG(7, "  long match length == %u", (unsigned)ml);
+            if ((op >= fastOend) || (ml >= (size_t)(fastOend - op))) {
+                DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
+                *ipPtr = ip;
+                *opPtr = op;
+                if (incompleteInput) { *seqIpPtr = seqIp; *seqOpPtr = seqOp; }
+                *matchPtr = match;
+                *offsetPtr = offset;
+                *mlPtr = ml;
+                return LZ4_dec_safeMatch;
+            }
+        }
+
+        /* match ends far from oend : no end-of-block condition to check */
+        assert(op + ml < oend - FASTLOOP_SAFE_DISTANCE);
+
+        if ( (dict == usingExtDict) ? unlikely((uptrval)match < dictFloor)
+                                    : (checkOffset && unlikely(match + dictSize < lowPrefix)) ) {
+            DEBUGLOG(5, "Error : pos=%zi, offset=%zi => outside buffers", op - lowPrefix, op - match);
+            if (incompleteInput) { *seqIpPtr = seqIp; *seqOpPtr = seqOp; }
+            return LZ4_dec_offsetError;
+        }
+        /* match starting within external dictionary */
+        if ((dict == usingExtDict) && (match < lowPrefix)) {
+            size_t const inDict = (size_t)(lowPrefix - match);
+            assert(dictEnd != NULL);
+            if (ml + 16 <= inDict) {
+                /* match within dictionary, followed by 16 more bytes of dictionary : wild copy */
+                LZ4_wildCopy16(op, dictEnd - inDict, op + ml);
+                op += ml;
+                continue;
+            }
+            op = LZ4_copyExtDictMatch(op, inDict, ml, lowPrefix, dictEnd);
+            continue;
+        }
+
+        /* copy match within block */
+        cpy = op + ml;
+        assert((op <= oend) && (oend - op >= 64));
+        LZ4_copyMatchFast(op, match, cpy, offset);
+        op = cpy;   /* wildcopy correction */
+    } while (likely((ip < fastIend) & (op < fastOend)));
+
+    *ipPtr = ip;
+    *opPtr = op;
+    if (incompleteInput) { *seqIpPtr = seqIp; *seqOpPtr = seqOp; }
+    return LZ4_dec_ok;
+}
+#endif
+
 LZ4_FORCE_INLINE int
 LZ4_decompress_generic(
                  const char* const src,
@@ -2385,11 +2814,11 @@ LZ4_decompress_generic(
     assert(dst != NULL);
     assert((dict != usingExtDict) || (dictSize == 0) || (dictStart != NULL));
 
-    {   const BYTE* ip = (const BYTE*) src;
+    {   const BYTE* ip = (const BYTE*)src;
         const BYTE* const iend = ip + srcSize;
 
-        BYTE* op = (BYTE*) dst;
-        BYTE* const oend = op + outputSize;
+        BYTE* op = (BYTE*)dst;
+        const BYTE* const oend = op + outputSize;
 
         const BYTE* const dictEnd = (dictStart == NULL) ? NULL : dictStart + dictSize;
 
@@ -2403,10 +2832,10 @@ LZ4_decompress_generic(
         const BYTE* iendRvlLit;
         const BYTE* iendRvlMatch;
 
-        /* shared by both loops : the fast loop can hand over a decoded match (safe_match_copy) */
-        const BYTE* match;
+        /* shared by fast loop handoff and safe loop */
+        const BYTE* match = NULL;
         size_t offset;
-        size_t ml;   /* match length */
+        size_t ml;
 
         /* incompleteInput : start of the current sequence, where decoding stops if it can't be completed */
         const BYTE* seqIp = NULL;
@@ -2414,10 +2843,6 @@ LZ4_decompress_generic(
 
         assert(lowPrefix <= op);
 
-    /* LZ4_FAST_DEC_LOOP:
-     * designed for modern OoO performance cpus,
-     * where copying reliably 32-bytes is preferable to an unpredictable branch.
-     * note : fast loop may show a regression for some client arm chips. */
 #if LZ4_FAST_DEC_LOOP
         /* Guard fast-loop entry so every end-minus-margin pointer stays in-bounds:
          * output >= FASTLOOP_SAFE_DISTANCE (64), input >= 23 (1 token + 14 lit + 2 offset + 1 ml ext + 5 LASTLITERALS).
@@ -2427,291 +2852,38 @@ LZ4_decompress_generic(
             DEBUGLOG(6, "move to safe decode loop");
             goto safe_decode;
         }
-        /* Ring buffer restarting at its beginning : the oldest referenced history (max distance behind op)
-         * lies in the external dictionary, ahead of op, always at the same distance.
-         * Rings sized with the former LZ4_DECODER_RING_BUFFER_SIZE() (margin 14, up to v1.10.0)
-         * still work, but leave as little as 16 bytes :
-         * the fast loop's wide copies could overwrite it, the safe loop's can't. */
-        if ( (dict==usingExtDict)
+        if ( (dict == usingExtDict)
           && ( ((uptrval)lowPrefix < (64 KB))
             || ((uptrval)dictEnd - (uptrval)lowPrefix - LZ4_DISTANCE_ABSOLUTE_MAX < FASTLOOP_SAFE_DISTANCE) ) ) {
             DEBUGLOG(6, "history just ahead or low address : move to safe decode loop");
             goto safe_decode;
         }
 
-        /* Fast loop : decode sequences as long as ip < fastIend and op < fastOend.
-         * Entry invariant guarantees oend - op > 64 and iend - ip > 23, so short literals (<= 14)
-         * plus a short match (<= 18) stay strictly within [dst, oend - 32] without per-sequence
-         * output-bound checks, and ip always leaves >= 1 + LASTLITERALS bytes after offset.
-         * It hands over to the safe loop either at a sequence start (loop exit / break),
-         * or once a match is fully decoded (goto safe_match_copy). */
         {   const BYTE* const fastIend = iend - (16 + 1 + 1 + LASTLITERALS);
             const BYTE* const fastOend =
                 ((dict != withPrefix64k) && (incompleteInput == complete_input)
                  && ((size_t)(oend - lowPrefix) > (64 KB) + FASTLOOP_SAFE_DISTANCE))
                 ? (lowPrefix + (64 KB)) : (oend - FASTLOOP_SAFE_DISTANCE);
-            /* Lower bound on valid match addresses in usingExtDict : 0 when dictSize >= 64 KB */
-            const uptrval dictFloor = ((dict == usingExtDict) && (dictSize < (64 KB)))
-                ? ((uptrval)lowPrefix - dictSize) : 0;
-            (void)dictFloor;
-        /* Fast loop for noDict (including withSmallPrefix) with complete input :
-         * Track the output offset `pos` from `lowPrefix` so `offset > pos` validates the match
-         * distance in a single comparison without forming an out-of-bounds pointer `op - offset`
-         * (strictly C11 UB-free). Materializing `opPtr = base + pos` locally inside match copies
-         * avoids indexed SIB addressing on the 6 copy18 loads/stores. */
-        if ((dict == noDict) && (incompleteInput == complete_input)) {
-            size_t const prefixSize = (size_t)((const BYTE*)dst - lowPrefix);
-            BYTE* const base = (BYTE*)dst - prefixSize;
-            size_t pos = prefixSize;
-            size_t const fastOendPos = (size_t)(fastOend - lowPrefix);
-            size_t const oendPos = (size_t)(oend - lowPrefix);
-            DEBUGLOG(6, "using noDict fast decode loop");
-            if (likely(ip < fastIend) && likely(pos < fastOendPos)) do {
-                unsigned const token = *ip++;
-                size_t ll = token >> ML_BITS;
-                assert(oendPos - pos >= FASTLOOP_SAFE_DISTANCE);
-                assert(ip <= fastIend);
-                DEBUGLOG(7, "blockPos%6u: litLength token = %u", (unsigned)(pos - prefixSize), (unsigned)ll);
+            LZ4_decStatus_t status;
 
-                if (unlikely(ll == RUN_MASK)) {
-                    const BYTE* const tokenPos = ip - 1;
-                    size_t const addl = read_variable_length(&ip, iend - RUN_MASK);
-                    if (addl == rvl_error) {
-                        DEBUGLOG(6, "error reading long literal length");
-                        goto _output_error;
-                    }
-                    ll += addl;
-                    LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
-                    if ((ll + LZ4_FAST_WILDCOPY_LEN > oendPos - pos)
-                     || (ll + LZ4_FAST_WILDCOPY_LEN > (size_t)(iend - ip))) {
-                        ip = tokenPos; break;
-                    }
-                    LZ4_wildCopyFast(base + pos, ip, base + pos + ll);
-                    ip += ll; pos += ll;
-                    offset = LZ4_readLE16(ip); ip += 2;
-                } else {
-                    DEBUGLOG(7, "copy %u bytes in a 16-bytes stripe", (unsigned)ll);
-                    LZ4_memcpy(base + pos, ip, 16);
-                    offset = LZ4_readLE16(ip + ll);
-                    ip += ll + 2; pos += ll;
-                }
+            if ((dict == noDict) && (incompleteInput == complete_input)) {
+                status = LZ4_decompress_fastloop_noDict(
+                    &ip, &op, iend, oend, fastIend, fastOend, lowPrefix, &offset, &ml);
+            } else {
+                status = LZ4_decompress_fastloop_generic(
+                    &ip, &op, &seqIp, &seqOp, iend, oend, fastIend, fastOend,
+                    dict, lowPrefix, dictEnd, dictSize, checkOffset, incompleteInput,
+                    &match, &offset, &ml);
+            }
 
-                DEBUGLOG(6, "blockPos%6u: offset = %u", (unsigned)(pos - prefixSize), (unsigned)offset);
-                if (unlikely(offset > pos)) {
-                    DEBUGLOG(5, "Error : pos=%zu, offset=%zu => outside buffers", pos, offset);
-                    goto _offset_error;
-                }
-
-                ml = token & ML_MASK;
-                DEBUGLOG(7, "  match length token = %u (len==%u)", (unsigned)ml, (unsigned)ml + MINMATCH);
-                if (likely(ml != ML_MASK)) {
-                    ml += MINMATCH;
-                    if (likely(offset >= 8)) {
-                        BYTE* const opPtr = base + pos;
-                        assert(opPtr + 18 <= oend);
-                        LZ4_copy18(opPtr, opPtr - offset);
-                        pos += ml;
-                        continue;
-                    }
-                    if (unlikely(pos + ml >= fastOendPos)) {
-                        DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
-                        op = base + pos;
-                        match = op - offset;
-                        goto safe_match_copy;
-                    }
-                } else {
-                    unsigned const s = *ip++;
-                    assert(ip <= iend - (1 + LASTLITERALS));
-                    ml = ML_MASK + MINMATCH + s;
-                    if (likely(s != 255)) {
-                        if (likely((s <= 45) && (offset >= 32))
-                            && likely((pos < fastOendPos) && (ml < fastOendPos - pos))) {
-                            BYTE* const opPtr = base + pos;
-                            const BYTE* const m64 = opPtr - offset;
-                            assert(opPtr + 64 <= oend);
-                            LZ4_memcpy(opPtr, m64, 32);
-                            LZ4_memcpy(opPtr + 32, m64 + 32, 32);
-                            pos += ml;
-                            continue;
-                        }
-                    } else {
-                        size_t const addl = read_variable_length(&ip, iend - (1 + LASTLITERALS));
-                        if (addl == rvl_error) {
-                            DEBUGLOG(5, "error reading long match length");
-                            goto _output_error;
-                        }
-                        if (unlikely(addl > (size_t)(-1) - (ML_MASK + MINMATCH + 255 + MATCH_SAFEGUARD_DISTANCE))) { goto _output_error; }
-                        ml += addl;
-                    }
-                    DEBUGLOG(7, "  long match length == %u", (unsigned)ml);
-                    if ((pos >= fastOendPos) || (ml >= fastOendPos - pos)) {
-                        DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
-                        op = base + pos;
-                        match = op - offset;
-                        goto safe_match_copy;
-                    }
-                }
-
-                assert(pos + ml < oendPos - FASTLOOP_SAFE_DISTANCE);
-                {   BYTE* const opPtr = base + pos;
-                    LZ4_copyMatchFast(opPtr, opPtr - offset, opPtr + ml, offset);
-                }
-                pos += ml;
-            } while (likely((ip < fastIend) & (pos < fastOendPos)));
-            op = base + pos;
+            if (status == LZ4_dec_safeMatch) goto safe_match_copy;
+            if (status < 0) {
+                if (incompleteInput) goto _incomplete;
+                return (int)status;
+            }
             goto safe_decode;
         }
-        DEBUGLOG(6, "using fast decode loop");
-        if (likely(ip < fastIend) && likely(op < fastOend)) do {
-            unsigned token;
-            size_t ll;   /* literal length */
-            BYTE* cpy;
-            /* Main fastloop assertion: We can always wildcopy FASTLOOP_SAFE_DISTANCE */
-            assert(oend - op >= FASTLOOP_SAFE_DISTANCE);
-            assert(ip < fastIend);
-            seqIp = ip; seqOp = op;
-            token = *ip++;
-            ll = token >> ML_BITS;
-            DEBUGLOG(7, "blockPos%6u: litLength token = %u", (unsigned)(op-(BYTE*)dst), (unsigned)ll);
 
-            /* decode literal length */
-            if (unlikely(ll == RUN_MASK)) {
-                /* literal length >= RUN_MASK means >= RUN_MASK literal bytes follow the extension bytes,
-                 * so extension bytes cannot reach the last RUN_MASK bytes of input */
-                const BYTE* const tokenPos = ip-1;
-                size_t const addl = read_variable_length(&ip, iend - RUN_MASK);
-                if (addl == rvl_error) {
-                    DEBUGLOG(6, "error reading long literal length");
-                    goto _output_error;
-                }
-                ll += addl;
-
-                /* copy literals, unless too close to the end for a wild copy :
-                 * nothing is written yet, so the safe loop can restart this sequence.
-                 * read_variable_length() bounds addl <= SIZE_MAX/2 on 32-bit (and << SIZE_MAX on 64-bit),
-                 * so ll + 64 cannot overflow size_t. */
-                LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
-                if ((ll + LZ4_FAST_WILDCOPY_LEN > (size_t)(oend - op))
-                 || (ll + LZ4_FAST_WILDCOPY_LEN > (size_t)(iend - ip))) {
-                    ip = tokenPos; break;
-                }
-                cpy = op + ll;
-                LZ4_wildCopyFast(op, ip, cpy);
-                ip += ll; op = cpy;
-                offset = LZ4_readLE16(ip); ip += 2;
-            } else {
-                DEBUGLOG(7, "copy %u bytes in a 16-bytes stripe", (unsigned)ll);
-                /* Literals can only be <= 14, but hope compilers optimize better when copy by a register size */
-                LZ4_memcpy(op, ip, 16);
-                offset = LZ4_readLE16(ip + ll);
-                ip += ll + 2; op += ll;
-            }
-
-            /* get offset */
-            DEBUGLOG(6, "blockPos%6u: offset = %u", (unsigned)(op-(BYTE*)dst), (unsigned)offset);
-            match = op - offset;
-            assert(match <= op);  /* overflow check */
-
-            /* get matchlength */
-            ml = token & ML_MASK;
-            DEBUGLOG(7, "  match length token = %u (len==%u)", (unsigned)ml, (unsigned)ml+MINMATCH);
-
-            if (likely(ml != ML_MASK)) {
-                ml += MINMATCH;
-                /* match length from token only (<= 18), no overlap : copy 18 bytes.
-                 * Entry invariant ensures oend - op > 50, so writing 18 bytes is always in-bounds. */
-                if (likely(offset >= 8)) {
-                    if ((dict == withPrefix64k) || ((dict == noDict) && likely(match >= lowPrefix))) {
-                        assert(match >= lowPrefix);
-                        assert(match <= op);
-                        assert(op + 18 <= oend);
-                        LZ4_copy18(op, match);
-                        op += ml;
-                        continue;
-                    }
-                    if (dict == usingExtDict) {
-                        /* branchless select between prefix (match) and external dictionary (dictEnd - inDict) */
-                        if (unlikely((uptrval)match < dictFloor)) goto _offset_error;
-                        {   uptrval const inDict = (uptrval)lowPrefix - (uptrval)match;
-                            if (likely((uptrval)(inDict - 1) >= 17)) {
-                                const BYTE* const m = (match < lowPrefix) ? (dictEnd - inDict) : match;
-                                assert(op + 18 <= oend);
-                                LZ4_copy18(op, m);
-                                op += ml;
-                                continue;
-                            }
-                        }
-                    }
-                }
-                if (unlikely(op + ml >= fastOend)) {
-                    DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
-                    goto safe_match_copy;
-                }
-            } else {
-                /* fastIend leaves >= 1 + LASTLITERALS bytes after offset, so *ip is in-bounds */
-                unsigned const s = *ip++;
-                assert(ip <= iend - (1 + LASTLITERALS));
-                ml = ML_MASK + MINMATCH + s;
-                if (likely(s != 255)) {
-                    /* Fast 1-byte match-length extension (~99% of long matches):
-                     * copy 19..64 bytes directly when offset >= 32 and output has >= 64 bytes left */
-                    if ((dict != usingExtDict) && likely((s <= 45) && (offset >= 32))
-                        && ((dict == withPrefix64k) || likely(match >= lowPrefix))
-                        && likely((op < fastOend) && (ml < (size_t)(fastOend - op)))) {
-                        assert(op + 64 <= oend);
-                        LZ4_memcpy(op, match, 32);
-                        LZ4_memcpy(op + 32, match + 32, 32);
-                        op += ml;
-                        continue;
-                    }
-                } else {
-                    /* after match length extension bytes, at least 1 token + LASTLITERALS literals must remain */
-                    size_t const addl = read_variable_length(&ip, iend - (1 + LASTLITERALS));
-                    if (addl == rvl_error) {
-                        DEBUGLOG(5, "error reading long match length");
-                        goto _output_error;
-                    }
-                    if (unlikely(addl > (size_t)(-1) - (ML_MASK + MINMATCH + 255 + MATCH_SAFEGUARD_DISTANCE))) { goto _output_error; }
-                    ml += addl;
-                }
-                DEBUGLOG(7, "  long match length == %u", (unsigned)ml);
-                if ((op >= fastOend) || (ml >= (size_t)(fastOend - op))) {
-                    DEBUGLOG(7, "moving to safe_match_copy (ml==%u)", (unsigned)ml);
-                    goto safe_match_copy;
-                }
-            }
-
-            /* match ends far from oend : no end-of-block condition to check */
-            assert(op + ml < oend - FASTLOOP_SAFE_DISTANCE);
-
-            if ( (dict == usingExtDict) ? unlikely((uptrval)match < dictFloor)
-                                        : (checkOffset && unlikely(match + dictSize < lowPrefix)) ) {
-                DEBUGLOG(5, "Error : pos=%zi, offset=%zi => outside buffers", op-lowPrefix, op-match);
-                goto _offset_error;
-            }
-            /* match starting within external dictionary */
-            if ((dict==usingExtDict) && (match < lowPrefix)) {
-                size_t const inDict = (size_t)(lowPrefix - match);
-                assert(dictEnd != NULL);
-                if (ml + 16 <= inDict) {
-                    /* match within dictionary, followed by 16 more bytes of dictionary : wild copy */
-                    LZ4_wildCopy16(op, dictEnd - inDict, op + ml);
-                    op += ml;
-                    continue;
-                }
-                op = LZ4_copyExtDictMatch(op, inDict, ml, lowPrefix, dictEnd);
-                continue;
-            }
-
-            /* copy match within block */
-            cpy = op + ml;
-
-            assert((op <= oend) && (oend-op >= 64));
-            LZ4_copyMatchFast(op, match, cpy, offset);
-
-            op = cpy;   /* wildcopy correction */
-        } while (likely((ip < fastIend) & (op < fastOend)));   }
-        goto safe_decode;
     safe_match_copy:
         /* Fast loop guaranteed srcSize >= 18 and outputSize >= 64, so all limits are in-bounds. */
         shortiend    = iend - 14 /*maxLL*/ - 2 /*offset*/;
@@ -2723,11 +2895,7 @@ LZ4_decompress_generic(
 #endif
 
         /* Safe loop : decode remaining sequences, without writing beyond oend nor reading beyond iend.
-         * With LZ4_FAST_DEC_LOOP, that's the end of the block (or a block too small for the fast loop),
-         * entered at a sequence start, or at safe_match_copy with a decoded match.
-         * Without it, that's the whole block.
-         * Clamp limit pointers in-bounds for small remaining buffers : when (oend - op) < 32 or
-         * (iend - ip) < 16, shortiend == ip (entry) so (ip < shortiend) is always false after *ip++. */
+         * Clamp limit pointers in-bounds for small remaining buffers. */
         shortiend    = (((iend - ip) >= 14 + 2) && ((oend - op) >= 14 + 18))
                      ? (iend - 14 /*maxLL*/ - 2 /*offset*/) : ip;
         shortoend    = ((oend - op) >= 14 + 18)
@@ -2738,7 +2906,7 @@ LZ4_decompress_generic(
         while (1) {
             unsigned token;
             size_t ll;   /* literal length */
-            BYTE* cpy;
+
             assert(ip < iend);
             /* Once 64 KB have been decoded from lowPrefix, every valid offset lands within [lowPrefix, op)
              * (and any external dictionary is unreachable) : hand off to the faster withPrefix64k decoder. */
@@ -2753,173 +2921,102 @@ LZ4_decompress_generic(
             seqIp = ip; seqOp = op;
             token = *ip++;
             ll = token >> ML_BITS;
-            DEBUGLOG(7, "blockPos%6u: litLength token = %u", (unsigned)(op-(BYTE*)dst), (unsigned)ll);
+            DEBUGLOG(7, "blockPos%6u: litLength token = %u", (unsigned)(op - (BYTE*)dst), (unsigned)ll);
 
-            /* A two-stage shortcut for the most common case:
-             * 1) If the literal length is 0..14, and there is enough space,
-             * enter the shortcut and copy 16 bytes on behalf of the literals.
-             * 2) Further if the match length is 4..18, copy 18 bytes in a similar
-             * manner; but we ensure that there's enough space in the output for
-             * those 18 bytes earlier, upon entering the shortcut (in other words,
-             * there is a combined check for both stages).
-             */
             if ( (ll != RUN_MASK)
-                /* strictly "less than" on input, to re-enter the loop with at least one byte */
               && likely((ip < shortiend) & (op <= shortoend)) ) {
-                /* Copy the literals */
                 LZ4_memcpy(op, ip, 16);
                 op += ll; ip += ll;
 
-                /* The second stage: prepare for match copying, decode full info.
-                 * If it doesn't work out, the info won't be wasted. */
                 offset = LZ4_readLE16(ip); ip += 2;
                 ml = token & ML_MASK;
-                DEBUGLOG(7, "blockPos%6u: matchLength token = %u (len=%u)", (unsigned)(op-(BYTE*)dst), (unsigned)ml, (unsigned)ml + 4);
+                if (dict == withPrefix64k) match = op - offset;
+                DEBUGLOG(7, "blockPos%6u: matchLength token = %u (len=%u)", (unsigned)(op - (BYTE*)dst), (unsigned)ml, (unsigned)ml + 4);
 
-                /* Do not deal with overlapping matches. */
                 if ( (ml != ML_MASK)
                   && (offset >= 8)
-                  && (dict==withPrefix64k || offset <= (size_t)(op - lowPrefix)) ) {
-                    /* Copy the match. */
+                  && (dict == withPrefix64k || offset <= (size_t)(op - lowPrefix)) ) {
                     LZ4_copy18(op, op - offset);
                     op += ml + MINMATCH;
-                    /* Both stages worked, load the next token. */
                     continue;
                 }
-                /* For noDict, defer forming `op - offset` until offset is validated below (C11 UB-free). */
-                match = (dict == noDict) ? NULL : (op - offset);
-                /* The second stage didn't work out, but the info is ready for the match copy below. */
             } else {
-                /* decode literal length */
                 if (ll == RUN_MASK) {
-                    /* literal length >= RUN_MASK means >= RUN_MASK literal bytes follow the extension bytes,
-                     * so extension bytes cannot reach the last RUN_MASK bytes of input */
                     size_t const addl = read_variable_length(&ip, iendRvlLit);
                     if (addl == rvl_error) { goto _output_error; }
                     ll += addl;
                     if (unlikely(ll > (size_t)(-1) - MFLIMIT)) { goto _output_error; }
                 }
 
-                /* copy literals */
                 LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
                 if ((ll + MFLIMIT > (size_t)(oend - op)) || (ll + (2+1+LASTLITERALS) > (size_t)(iend - ip))) {
-                    /* close to input or output end : these must be the last literals of the block,
-                     * except with partialDecoding, which can also stop within them,
-                     * and incompleteInput, which stops before them : the block goes on */
                     if (incompleteInput) goto _incomplete;
                     if (partialDecoding) {
-                        /* stop at input end, or when output is full */
-                        ll = MIN(ll, (size_t)(iend-ip));
-                        ll = MIN(ll, (size_t)(oend-op));
-                    } else if ((ll != (size_t)(iend-ip)) || (ll > (size_t)(oend-op))) {
-                        /* last literals must end exactly at input end, within output */
+                        ll = MIN(ll, (size_t)(iend - ip));
+                        ll = MIN(ll, (size_t)(oend - op));
+                    } else if ((ll != (size_t)(iend - ip)) || (ll > (size_t)(oend - op))) {
                         DEBUGLOG(5, "invalid last literals : they end at iend%+lli and oend%+lli",
-                                 (long long)ll - (long long)(iend-ip), (long long)ll - (long long)(oend-op));
-                        if ((ll <= (size_t)(iend-ip)) && (ll + MFLIMIT > (size_t)(oend-op))) goto _dst_too_small;   /* output full, input left */
+                                 (long long)ll - (long long)(iend - ip), (long long)ll - (long long)(oend - op));
+                        if ((ll <= (size_t)(iend - ip)) && (ll + MFLIMIT > (size_t)(oend - op))) goto _dst_too_small;
                         goto _output_error;
                     }
-                    LZ4_memmove(op, ip, ll);  /* supports overlapping memory regions, for in-place decompression scenarios */
+                    LZ4_memmove(op, ip, ll);
                     ip += ll;
                     op += ll;
-                    /* end of block, unless partialDecoding can go on : output not full, input left for a match */
                     if (!partialDecoding || (op == oend) || ((size_t)(iend - ip) <= 2)) {
                         break;
                     }
                 } else {
-                    cpy = op + ll;
-                    LZ4_wildCopy8(op, ip, cpy);   /* can overwrite up to 8 bytes beyond cpy */
+                    BYTE* const cpy = op + ll;
+                    LZ4_wildCopy8(op, ip, cpy);
                     ip += ll; op = cpy;
                 }
 
-                /* get offset */
-                offset = LZ4_readLE16(ip); ip+=2;
-                match = (dict == noDict) ? NULL : (op - offset);
-
-                /* get matchlength */
+                offset = LZ4_readLE16(ip); ip += 2;
+                if (dict == withPrefix64k) match = op - offset;
                 ml = token & ML_MASK;
-                DEBUGLOG(7, "blockPos%6u: matchLength token = %u", (unsigned)(op-(BYTE*)dst), (unsigned)ml);
+                DEBUGLOG(7, "blockPos%6u: matchLength token = %u", (unsigned)(op - (BYTE*)dst), (unsigned)ml);
             }
 
-            /* literals copied, offset decoded, ml == match length token */
             if (ml == ML_MASK) {
-                /* after match length extension bytes, at least 1 token + LASTLITERALS literals must remain */
                 size_t const addl = read_variable_length(&ip, iendRvlMatch);
                 if (addl == rvl_error) { goto _output_error; }
                 ml += addl;
-                if (unlikely(ml > (size_t)(-1) - (MINMATCH + MATCH_SAFEGUARD_DISTANCE))) goto _output_error;
+                if (unlikely(ml > (size_t)(-1) - (MINMATCH + MATCH_SAFEGUARD_DISTANCE))) { goto _output_error; }
             }
             ml += MINMATCH;
 
 #if LZ4_FAST_DEC_LOOP
         safe_match_copy_body:
 #endif
-            /* literals copied, match fully decoded (ml includes MINMATCH), offset not validated yet */
-            assert(op <= oend);
-            if (dict == usingExtDict) {
-                if (match < lowPrefix) {
-                    size_t const inDict = (size_t)(lowPrefix - match);
-                    if (checkOffset && unlikely(inDict > dictSize)) goto _offset_error;
-                    if (unlikely(ml + LASTLITERALS > (size_t)(oend - op))) {
-                        if (partialDecoding) ml = MIN(ml, (size_t)(oend-op));
-                        else goto _dst_too_small;
-                    }
-                    assert(dictEnd != NULL);
-                    op = LZ4_copyExtDictMatch(op, inDict, ml, lowPrefix, dictEnd);
-                    continue;
-                }
-            } else if (dict == noDict) {
-                if (unlikely(offset > (size_t)(op - lowPrefix))) {
-                    goto _offset_error;   /* Error : offset outside buffers */
-                }
-                match = op - offset;
-            } else if (checkOffset && unlikely(match < lowPrefix)) {
-                goto _offset_error;   /* Error : offset outside buffers */
+            {   LZ4_decStatus_t const matchStatus = LZ4_decompress_copyMatchSafe(
+                    &op, oend, match, offset, ml,
+                    partialDecoding, dict, lowPrefix, dictEnd, dictSize, checkOffset);
+                if (matchStatus == LZ4_dec_ok) continue;
+                if (matchStatus == LZ4_dec_done) break;
+                if (incompleteInput) goto _incomplete;
+                return (int)matchStatus;
             }
-            assert(match >= lowPrefix);
-
-            /* close to block end : check LASTLITERALS and avoid wild copy */
-            LZ4_STATIC_ASSERT(MATCH_SAFEGUARD_DISTANCE >= LASTLITERALS);
-            if (unlikely(ml + MATCH_SAFEGUARD_DISTANCE > (size_t)(oend - op))) {
-                if (ml + LASTLITERALS > (size_t)(oend - op)) {
-                    if (partialDecoding) ml = MIN(ml, (size_t)(oend-op));   /* partialDecoding : may end anywhere */
-                    else goto _dst_too_small;
-                }
-                op = LZ4_copyMatchExact(op, match, ml);
-                if (op == oend) { break; }   /* partialDecoding : output buffer full */
-                continue;
-            }
-
-            /* copy match within block */
-            cpy = op + ml;
-            LZ4_memcpy_using_offset_base(op, match, cpy, offset);
-            op = cpy;   /* wildcopy correction */
         }
 
         /* end of decoding */
-        assert(!incompleteInput);   /* never ends the block : stops before its last literals */
-        DEBUGLOG(5, "decoded %i bytes", (int) (((char*)op)-dst));
-        return (int) (((char*)op)-dst);     /* Nb of output bytes decoded */
+        assert(!incompleteInput);
+        DEBUGLOG(5, "decoded %i bytes", (int)(op - (BYTE*)dst));
+        return (int)(op - (BYTE*)dst);
 
-    _incomplete:   /* incompleteInput : stop before the current sequence, which can't be decoded yet */
+    _incomplete:
         DEBUGLOG(5, "incomplete input : decoded %i bytes", (int)(seqOp - (BYTE*)dst));
         *srcEndPtr = (const char*)seqIp;
         return (int)(seqOp - (BYTE*)dst);
 
-        /* errors : see LZ4_decompress_safe() in lz4.h
-         * incompleteInput : input ends within the current sequence, or output is full,
-         * or the sequence is invalid (reported once the block is complete) : stop before it */
     _output_error:
         if (incompleteInput) goto _incomplete;
         return -1;
     _dst_too_small:
         if (incompleteInput) goto _incomplete;
         return -2;
-    _offset_error:
-        if (incompleteInput) goto _incomplete;
-        return -3;
     }
 }
-
 
 /*===== Instantiate the API decoding functions. =====*/
 

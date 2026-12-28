@@ -729,7 +729,7 @@ private def id_sd_internal : Ident :=
   | _ => 0
 
 private def id_sd_union : Ident :=
-  match T48 with
+  match T52 with
   | .Tunion id _ => id
   | _ => 0
 
@@ -862,26 +862,26 @@ private theorem streamWritable_of_permsGe {m m' : Mem} {bStream : Block} {sOff :
   intro o ho1 ho2
   exact hK bStream o .Cur .Writable trivial (hrp o ho1 ho2)
 
-/-- Helper: lvalue evaluation of `&LZ4_streamDecode->internal_donotuse` (`T52`). -/
+/-- Helper: lvalue evaluation of `&LZ4_streamDecode->internal_donotuse` (`T56`). -/
 private theorem ev_addrof_internal {e : CEnv} {m : Mem} {bStream : Block} {sOff : Nat}
     (hev_sd : Cstrategy.EvalSimpleRvalue ge e m
-      (.Evalof (.Evar 96818090936435788305340583791 T49) T49)
+      (.Evalof (.Evar 96818090936435788305340583791 T53) T53)
       (.Vptr bStream (Ptrofs.repr sOff))) :
     Cstrategy.EvalSimpleRvalue ge e m
-      (.Eaddrof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 96818090936435788305340583791 T49) T49) T48) T48)
-        6215048161380034099522811057618 T10) T52)
+      (.Eaddrof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 96818090936435788305340583791 T53) T53) T52) T52)
+        6215048161380034099522811057618 T10) T56)
       (.Vptr bStream (Ptrofs.repr sOff)) := by
   have hlv_deref : Cstrategy.EvalSimpleLvalue ge e m
-      (.Ederef (.Evalof (.Evar 96818090936435788305340583791 T49) T49) T48)
+      (.Ederef (.Evalof (.Evar 96818090936435788305340583791 T53) T53) T52)
       bStream (Ptrofs.repr sOff) .Full :=
-    .esl_deref _ T48 bStream (Ptrofs.repr sOff) hev_sd
+    .esl_deref _ T52 bStream (Ptrofs.repr sOff) hev_sd
   have hrv_union := ev_copy hlv_deref rfl rfl rfl
   have hlv_field : Cstrategy.EvalSimpleLvalue ge e m
-      (.Efield (.Evalof (.Ederef (.Evalof (.Evar 96818090936435788305340583791 T49) T49) T48) T48)
+      (.Efield (.Evalof (.Ederef (.Evalof (.Evar 96818090936435788305340583791 T53) T53) T52) T52)
         6215048161380034099522811057618 T10)
       bStream (Ptrofs.repr sOff) .Full := by
     have h := Cstrategy.EvalSimpleLvalue.esl_field_union
-      (.Evalof (.Ederef (.Evalof (.Evar 96818090936435788305340583791 T49) T49) T48) T48)
+      (.Evalof (.Ederef (.Evalof (.Evar 96818090936435788305340583791 T53) T53) T52) T52)
       6215048161380034099522811057618 T10 bStream (Ptrofs.repr sOff)
       id_sd_union co_sd_union noattr 0 .Full hrv_union rfl uoff_sd_internal get_co_sd_union
     have h0 : Ptrofs.add (Ptrofs.repr sOff) (Ptrofs.repr 0) = Ptrofs.repr sOff := by
@@ -892,19 +892,19 @@ private theorem ev_addrof_internal {e : CEnv} {m : Mem} {bStream : Block} {sOff 
 /-- Helper: lvalue evaluation of `lz4sd->field` at offset `delta`. -/
 private theorem lv_sd_field {e : CEnv} {m : Mem} {bStream : Block} {sOff : Nat} {delta : Int}
     {fId : Ident} {fTy : CType}
-    (hev_lz4sd : Cstrategy.EvalSimpleRvalue ge e m (.Evalof (.Evar 1299204309 T52) T52)
+    (hev_lz4sd : Cstrategy.EvalSimpleRvalue ge e m (.Evalof (.Evar 1299204309 T56) T56)
       (.Vptr bStream (Ptrofs.repr sOff)))
     (hfoff : fieldOffset ge.genvCenv fId co_sd_internal.coMembers = .OK (delta, .Full)) :
     Cstrategy.EvalSimpleLvalue ge e m
-      (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10) fId fTy)
+      (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10) fId fTy)
       bStream (Ptrofs.repr ((sOff : Int) + delta)) .Full := by
   have hlv_deref : Cstrategy.EvalSimpleLvalue ge e m
-      (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10)
+      (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10)
       bStream (Ptrofs.repr sOff) .Full :=
     .esl_deref _ T10 bStream (Ptrofs.repr sOff) hev_lz4sd
   have hrv_struct := ev_copy hlv_deref rfl rfl rfl
   have h := Cstrategy.EvalSimpleLvalue.esl_field_struct
-    (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10)
+    (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10)
     fId fTy bStream (Ptrofs.repr sOff) id_sd_internal co_sd_internal noattr delta .Full
     hrv_struct rfl get_co_sd_internal hfoff
   have hadd : Ptrofs.add (Ptrofs.repr sOff) (Ptrofs.repr delta) =
@@ -1023,7 +1023,7 @@ theorem LZ4_setStreamDecode_body (S : ExtSpec) (hS : LocalStore.ExtHides S) :
     streamWritable_of_permsGe hSW0 hK1 (Nat.le_trans (Nat.le_add_right _ _) hL_entry.next)
   -- Step 1: `lz4sd = &LZ4_streamDecode->internal_donotuse;`
   refine wp_det det_seq (wp_det det_do ?_)
-  have hev_sd1 := ev_loc_of_getElem? hL_entry (x := 96818090936435788305340583791) (ty := T49)
+  have hev_sd1 := ev_loc_of_getElem? hL_entry (x := 96818090936435788305340583791) (ty := T53)
     (by decide) rfl rfl rfl rfl rfl rfl
   refine wp_set_loc_at' (C := id) rfl hL_entry (x := 1299204309) (by decide) rfl rfl rfl rfl
     (ev_addrof_internal hev_sd1) rfl rfl fun m2 hL2 hst2 => ?_
@@ -1062,7 +1062,7 @@ theorem LZ4_setStreamDecode_body (S : ExtSpec) (hS : LocalStore.ExtHides S) :
       hL2.mono (fun _ _ h => h.elim)
     -- Step 3: `lz4sd->prefixSize = (size_t)dictSize;` (offset 24, `Mint64`)
     refine wp_det det_seq (wp_det det_do ?_)
-    have hev_lz4sd2 := ev_loc_of_getElem? hL2s (x := 1299204309) (ty := T52)
+    have hev_lz4sd2 := ev_loc_of_getElem? hL2s (x := 1299204309) (ty := T56)
       (by decide) rfl rfl rfl rfl rfl rfl
     have hlv_ps2 := lv_sd_field (fTy := T8) hev_lz4sd2 foff_sd_prefixSize
     have hcast_ds : semCast (.Vint (Wrd.repr 32 y.dictSize)) T17 T8 m2 =
@@ -1113,16 +1113,16 @@ theorem LZ4_setStreamDecode_body (S : ExtSpec) (hS : LocalStore.ExtHides S) :
               [.Vptr y.bStream (Ptrofs.repr y.sOff), y.dictVal, .Vint (Wrd.repr 32 y.dictSize)] m₀) n E0
             (.State fn_LZ4_setStreamDecode .Sskip
               (.Kseq (.Ssequence
-                (.Sdo (.Eassign (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10)
+                (.Sdo (.Eassign (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10)
                   6876359183243822094414 T3) (.Ecast (.Eval (.Vint (Wrd.repr 32 0)) T17) T13) T3))
                 (.Ssequence
-                  (.Sdo (.Eassign (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10)
+                  (.Sdo (.Eassign (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10)
                     90563687357320386638 T8) (.Eval (.Vint (Wrd.repr 32 0)) T17) T8))
                   (.Sreturn (some (.Eval (.Vint (Wrd.repr 32 1)) T17))))) .Kstop) e m4) := by
       intro m4 hSW4 hK4 hld_pe4 hld_ps4 hL4
       refine wp_det det_skip_seq (wp_det det_seq (wp_det det_do ?_))
       -- Step 5: `lz4sd->externalDict = NULL;` (offset 0, `Mptr`)
-      have hev_lz4sd4 := ev_loc_of_getElem? hL4 (x := 1299204309) (ty := T52)
+      have hev_lz4sd4 := ev_loc_of_getElem? hL4 (x := 1299204309) (ty := T56)
         (by decide) rfl rfl rfl rfl rfl rfl
       have hlv_ed4 := lv_sd_field (fTy := T3) hev_lz4sd4 foff_sd_extDict
       obtain ⟨m5, hst5⟩ := stream_store_exists (Or.inl rfl) (Or.inl rfl) hSW4 (.Vlong (Wrd.repr 64 0))
@@ -1149,7 +1149,7 @@ theorem LZ4_setStreamDecode_body (S : ExtSpec) (hS : LocalStore.ExtHides S) :
       refine wp_det det_val_do (wp_det det_skip_seq ?_)
       -- Step 6: `lz4sd->extDictSize = 0;` (offset 16, `Mint64`)
       refine wp_det det_seq (wp_det det_do ?_)
-      have hev_lz4sd5 := ev_loc_of_getElem? hL5 (x := 1299204309) (ty := T52)
+      have hev_lz4sd5 := ev_loc_of_getElem? hL5 (x := 1299204309) (ty := T56)
         (by decide) rfl rfl rfl rfl rfl rfl
       have hlv_eds5 := lv_sd_field (fTy := T8) hev_lz4sd5 foff_sd_extDictSize
       obtain ⟨m6, hst6⟩ := stream_store_exists (Or.inr rfl) (Or.inr (Or.inr (Or.inl rfl))) hSW5
@@ -1213,7 +1213,7 @@ theorem LZ4_setStreamDecode_body (S : ExtSpec) (hS : LocalStore.ExtHides S) :
       obtain ⟨hdictV, hdict_bd⟩ := hposDict hpos
       refine wp_det (det_val_if (b := true) hb_true) (wp_det det_seq (step_void_zero (wp_det det_skip_seq ?_)))
       refine wp_det det_do ?_
-      have hev_lz4sd3 := ev_loc_of_getElem? hL3 (x := 1299204309) (ty := T52)
+      have hev_lz4sd3 := ev_loc_of_getElem? hL3 (x := 1299204309) (ty := T56)
         (by decide) rfl rfl rfl rfl rfl rfl
       have hlv_pe3 := lv_sd_field (fTy := T3) hev_lz4sd3 foff_sd_prefixEnd
       have hev_dict3 := ev_loc_of_getElem? hL3 (x := 1773056465392944269) (ty := T19)
@@ -1264,7 +1264,7 @@ theorem LZ4_setStreamDecode_body (S : ExtSpec) (hS : LocalStore.ExtHides S) :
       have hb_false : boolVal (.Vint (Wrd.repr 32 y.dictSize)) T17 m3 = some false := by
         rw [hzero]; rfl
       refine wp_det (det_val_if (b := false) hb_false) (wp_det det_do ?_)
-      have hev_lz4sd3 := ev_loc_of_getElem? hL3 (x := 1299204309) (ty := T52)
+      have hev_lz4sd3 := ev_loc_of_getElem? hL3 (x := 1299204309) (ty := T56)
         (by decide) rfl rfl rfl rfl rfl rfl
       have hlv_pe3 := lv_sd_field (fTy := T3) hev_lz4sd3 foff_sd_prefixEnd
       have hev_dict3 := ev_loc_of_getElem? hL3 (x := 1773056465392944269) (ty := T19)
@@ -1408,7 +1408,7 @@ theorem LZ4_decompress_safe_continue_body (S : ExtSpec) (hS : LocalStore.ExtHide
      load_unchanged hL_entry.fr hvb0_s (fun _ _ _ => ⟨hnb0, not_false⟩) hSD0.2.2.2⟩
   -- Step 1: `lz4sd = &LZ4_streamDecode->internal_donotuse;`
   refine wp_det det_seq (wp_det det_do ?_)
-  have hev_sd1 := ev_loc_of_getElem? hL_entry (x := 96818090936435788305340583791) (ty := T49)
+  have hev_sd1 := ev_loc_of_getElem? hL_entry (x := 96818090936435788305340583791) (ty := T53)
     (by decide) rfl rfl rfl rfl rfl rfl
   refine wp_set_loc_at' (C := id) rfl hL_entry (x := 1299204309) (by decide) rfl rfl rfl rfl
     (ev_addrof_internal hev_sd1) rfl rfl fun m2 hL2 hst2 => ?_
@@ -1452,18 +1452,18 @@ theorem LZ4_decompress_safe_continue_body (S : ExtSpec) (hS : LocalStore.ExtHide
   refine wp_det det_val_do (wp_det det_skip_seq ?_)
   -- Step 2: `if (lz4sd->prefixSize == 0)` -> false (`prefixSize ≥ 65535`)
   refine wp_det det_seq (wp_det det_if ?_)
-  have hev_lz4sd2 := ev_loc_of_getElem? hL2 (x := 1299204309) (ty := T52)
+  have hev_lz4sd2 := ev_loc_of_getElem? hL2 (x := 1299204309) (ty := T56)
     (by decide) rfl rfl rfl rfl rfl rfl
   have hu24 := ptrofs_unsigned_sd hsOff_bd (delta := 24) ⟨by omega, by omega⟩
   have hu8 := ptrofs_unsigned_sd hsOff_bd (delta := 8) ⟨by omega, by omega⟩
   have hev_ps2 : Cstrategy.EvalSimpleRvalue ge e m2
-      (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10)
+      (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10)
         1415057619352872665 T8) T8)
       (.Vlong (Wrd.repr 64 y.prefixSize)) :=
     ev_load (lv_sd_field (fTy := T8) hev_lz4sd2 foff_sd_prefixSize) rfl rfl rfl
       (by simp only [Mem.loadv, hu24]; exact hSD2.2.2.2)
   have hev_ps_eq0 : Cstrategy.EvalSimpleRvalue ge e m2
-      (.Ebinop .Oeq (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10)
+      (.Ebinop .Oeq (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10)
         1415057619352872665 T8) T8) (.Eval (.Vint (Wrd.repr 32 0)) T17) T17)
       (Val.ofBool false) := by
     have h := sem_u64_cmp_i32 ge.genvCenv .Oeq .Ceq (Or.inl ⟨rfl, rfl⟩)
@@ -1475,7 +1475,7 @@ theorem LZ4_decompress_safe_continue_body (S : ExtSpec) (hS : LocalStore.ExtHide
   refine wp_det (det_val_if (b := false) rfl) (wp_det det_if ?_)
   -- Step 3: `else if (lz4sd->prefixEnd == (BYTE*)dest)` -> true
   have hev_pe2 : Cstrategy.EvalSimpleRvalue ge e m2
-      (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10)
+      (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10)
         21777512795006681 T3) T3)
       (.Vptr y.x.bDst (Ptrofs.repr y.x.dstOff)) :=
     ev_load (lv_sd_field (fTy := T3) hev_lz4sd2 foff_sd_prefixEnd) rfl rfl rfl
@@ -1483,7 +1483,7 @@ theorem LZ4_decompress_safe_continue_body (S : ExtSpec) (hS : LocalStore.ExtHide
   have hev_dest2 := ev_loc_of_getElem? hL2 (x := 24494989) (ty := T19)
     (by decide) rfl rfl rfl rfl rfl rfl
   have hev_pe_eq_dest : Cstrategy.EvalSimpleRvalue ge e m2
-      (.Ebinop .Oeq (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10)
+      (.Ebinop .Oeq (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10)
         21777512795006681 T3) T3)
         (.Ecast (.Evalof (.Evar 24494989 T19) T19) T3) T17)
       (Val.ofBool true) := by
@@ -1503,7 +1503,7 @@ theorem LZ4_decompress_safe_continue_body (S : ExtSpec) (hS : LocalStore.ExtHide
     ev_binop (ev_binop (.esr_val _ _) (ev_binop (.esr_val _ _) (.esr_val _ _) rfl) rfl)
       (.esr_val _ _) rfl
   have hev_ps_ge64 : Cstrategy.EvalSimpleRvalue ge e m2
-      (.Ebinop .Oge (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T52) T52) T10) T10)
+      (.Ebinop .Oge (.Evalof (.Efield (.Evalof (.Ederef (.Evalof (.Evar 1299204309 T56) T56) T10) T10)
         1415057619352872665 T8) T8)
         (.Ebinop .Osub (.Ebinop .Omul (.Eval (.Vint (Wrd.repr 32 64)) T17)
           (.Ebinop .Oshl (.Eval (.Vint (Wrd.repr 32 1)) T17)
@@ -1612,7 +1612,7 @@ theorem LZ4_decompress_safe_continue_body (S : ExtSpec) (hS : LocalStore.ExtHide
       refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
       -- Step 7: `lz4sd->prefixSize += (size_t)result;` (offset 24, `Mint64`)
       refine wp_det det_seq (wp_det det_do ?_)
-      have hev_lz4sd4 := ev_loc_of_getElem? hL4 (x := 1299204309) (ty := T52)
+      have hev_lz4sd4 := ev_loc_of_getElem? hL4 (x := 1299204309) (ty := T56)
         (by decide) rfl rfl rfl rfl rfl rfl
       have hlv_ps4 := lv_sd_field (fTy := T8) hev_lz4sd4 foff_sd_prefixSize
       have hderef_ps4 : DerefLoc ge T8 m4 y.bStream (Ptrofs.repr ((y.sOff : Int) + 24)) .Full E0
@@ -1677,7 +1677,7 @@ theorem LZ4_decompress_safe_continue_body (S : ExtSpec) (hS : LocalStore.ExtHide
       refine wp_det det_val_do (wp_det det_skip_seq ?_)
       -- Step 8: `lz4sd->prefixEnd += result;` (offset 8, `Mptr`)
       refine wp_det det_do ?_
-      have hev_lz4sd5 := ev_loc_of_getElem? hL5 (x := 1299204309) (ty := T52)
+      have hev_lz4sd5 := ev_loc_of_getElem? hL5 (x := 1299204309) (ty := T56)
         (by decide) rfl rfl rfl rfl rfl rfl
       have hev_res5 := ev_loc_of_getElem? hL5 (x := 100218291099) (ty := T17)
         (by decide) rfl rfl rfl rfl rfl rfl
