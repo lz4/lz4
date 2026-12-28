@@ -395,6 +395,38 @@ TEST(frameHeader_contentSize64)
     ASSERT_EQ(frameInfo.contentSize, contentSize);
 }
 
+/* a declared content size of 0 declares an empty frame : any block contradicts it */
+TEST(decompress_declaredContentSizeZero)
+{
+    static const BYTE header[] = { 0x04, 0x22, 0x4D, 0x18, 0x48, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0x67 };
+    static const BYTE uncompressedBlock[] = { 0x05, 0, 0, 0x80, 'h', 'e', 'l', 'l', 'o' };
+    static const BYTE compressedBlock[] = { 0x06, 0, 0, 0, 0x50, 'h', 'e', 'l', 'l', 'o' };
+    static const BYTE endMark[] = { 0, 0, 0, 0 };
+    BYTE dst[16];
+    size_t dSize, srcSize;
+    {   LZ4F_dctx* const dctx = newDctx();
+        dSize = sizeof(dst); srcSize = sizeof(header);
+        LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, header, &srcSize, NULL));
+        ASSERT_EQ(dSize, 0);
+        ASSERT_EQ(srcSize, sizeof(header));
+        dSize = sizeof(dst); srcSize = sizeof(endMark);
+        LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, endMark, &srcSize, NULL));
+        ASSERT_EQ(dSize, 0);
+    }
+    {   LZ4F_dctx* const dctx = newDctx();
+        dSize = sizeof(dst); srcSize = sizeof(header);
+        LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, header, &srcSize, NULL));
+        dSize = sizeof(dst); srcSize = sizeof(uncompressedBlock);
+        ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx, dst, &dSize, uncompressedBlock, &srcSize, NULL), LZ4F_ERROR_frameSize_wrong);
+    }
+    {   LZ4F_dctx* const dctx = newDctx();
+        dSize = sizeof(dst); srcSize = sizeof(header);
+        LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, header, &srcSize, NULL));
+        dSize = sizeof(dst); srcSize = sizeof(compressedBlock);
+        ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx, dst, &dSize, compressedBlock, &srcSize, NULL), LZ4F_ERROR_frameSize_wrong);
+    }
+}
+
 /* LZ4F_headerSize() : skippable frames have an 8-byte header ; errors */
 TEST(headerSize_errors)
 {
