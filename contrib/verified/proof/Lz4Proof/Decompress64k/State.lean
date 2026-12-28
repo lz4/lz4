@@ -74,7 +74,7 @@ theorem sSafeWhile_eq : sSafeWhile = .Swhile eOne sSafeLoopBody := rfl
 abbrev sFastBlock : Statement := bodyStep 16
 
 /-- The `if (likely(ip < fastIend) && likely(op < fastOend)) do { ... } while (...)` inside `sFastBlock`. -/
-abbrev sFastIf : Statement := dropSeq 4 sFastBlock
+abbrev sFastIf : Statement := dropSeq 5 sFastBlock
 
 /-- The entry guard expression `likely(ip < fastIend) && likely(op < fastOend)`. -/
 def eFastIfCond : Expr :=
@@ -301,7 +301,7 @@ def decompressSafePartialWithPrefix64kSpec : WP.Spec where
     Decompress64kValid m y.toGeneric
   Post := fun y _ m t v m' => Decompress64kPost y.toGeneric m m' t v
 
-/-! ## Compact 46-slot local frame builder for `fn_LZ4_decompress_generic` -/
+/-! ## Compact 61-slot local frame builder for `fn_LZ4_decompress_generic` -/
 
 /-- Local variable values tracked across `LZ4_decompress_generic` in `withPrefix64k` mode.
     Unused locals (extDict / partialDecoding / incompleteInput / temporaries) stay `none` in `Loc`. -/
@@ -340,12 +340,14 @@ def frame64k (x : Decompress64kArgs)
   , fastIend.map fun v => .Vptr x.bSrc (Ptrofs.repr v)                            -- [26] fastIend
   , fastOend.map fun v => .Vptr x.bDst (Ptrofs.repr v)                            -- [27] fastOend
   , none, none, none, none, none, none, none, none, none, none                    -- [28..37]
-  , none, none, none, none, none, none, none, none                                -- [38..45]
+  , none, none, none, none, none, none, none, none, none, none                    -- [38..47]
+  , none, none, none, none, none, none, none, none, none, none                    -- [48..57]
+  , none, none, none                                                              -- [58..60]
   ]
 
 theorem frame64k_length (x : Decompress64kArgs)
     (ip iend op oend si so rl rm mo off ml fo fi : Option Nat) :
-    (frame64k x ip iend op oend si so rl rm mo off ml fo fi).length = 46 := rfl
+    (frame64k x ip iend op oend si so rl rm mo off ml fo fi).length = 61 := rfl
 
 /-! ## Loop & label invariants for `LZ4_decompress_generic` (`withPrefix64k`) -/
 
@@ -359,7 +361,7 @@ def ErrInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace → Mem → P
       vs[9]? = some (some (.Vint (Wrd.repr 32 0))) ∧
       PermsGe (fun _ _ => True) m₀ m ∧
       Mem.Wf m ∧
-      m₀.nextblock + 46 ≤ m.nextblock
+      m₀.nextblock + 61 ≤ m.nextblock
 
 /-- Common memory/history state maintained at sequence boundaries `(ipRel, out)` when
     `0 < x.srcSize` and `0 < x.outputSize`. -/
@@ -373,7 +375,7 @@ def SeqMemInv (x : Decompress64kArgs) (m₀ m : Mem) (ipRel : Nat) (out : List U
   Lz4Consts m ∧
   PermsGe (fun _ _ => True) m₀ m ∧
   Mem.Wf m ∧
-  m₀.nextblock + 46 ≤ m.nextblock
+  m₀.nextblock + 61 ≤ m.nextblock
 
 /-- Invariant upon entering `safe_decode:` (before initializing `shortiend`/`shortoend`/etc.). -/
 def SafeEntryInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace → Mem → Prop :=
@@ -438,7 +440,7 @@ def SafeBreakInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace → Mem
       BytesIn m x.bDst x.dstOff out ∧
       PermsGe (fun _ _ => True) m₀ m ∧
       Mem.Wf m ∧
-      m₀.nextblock + 46 ≤ m.nextblock ∧
+      m₀.nextblock + 61 ≤ m.nextblock ∧
       ∃ vs : List (Option Val),
         Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m vs ∧
         vs[1]? = some (some (.Vptr x.bDst (Ptrofs.repr x.dstOff))) ∧
@@ -468,7 +470,7 @@ def SafeMatchBodyInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace →
       Lz4Consts m ∧
       PermsGe (fun _ _ => True) m₀ m ∧
       Mem.Wf m ∧
-      m₀.nextblock + 46 ≤ m.nextblock ∧
+      m₀.nextblock + 61 ≤ m.nextblock ∧
       ip0 ≤ x.srcOff + ipAfter ∧
       Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m
         (frame64k x
@@ -503,7 +505,7 @@ def SafeMatchCopyInv (x : Decompress64kArgs) (e : CEnv) (m₀ : Mem) : Trace →
       Lz4Consts m ∧
       PermsGe (fun _ _ => True) m₀ m ∧
       Mem.Wf m ∧
-      m₀.nextblock + 46 ≤ m.nextblock ∧
+      m₀.nextblock + 61 ≤ m.nextblock ∧
       Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m
         (frame64k x
           (some (x.srcOff + ipAfter))

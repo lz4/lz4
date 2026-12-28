@@ -52,6 +52,7 @@ open Lz4Proof in
   LZ4_memcpy_using_offset_base_zero_ok
   LZ4_memcpy_using_offset_ok
   LZ4_memcpy_using_offset_zero_ok
+  Decompress64k.LZ4_copyMatchFast_ok
   Decompress64k.LZ4_decompress_generic_64k_ok
   Decompress64k.LZ4_decompress_safe_withPrefix64k_ok
   Decompress64k.LZ4_decompress_safe_partial_withPrefix64k_ok

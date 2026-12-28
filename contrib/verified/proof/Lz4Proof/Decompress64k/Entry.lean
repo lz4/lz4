@@ -174,7 +174,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
   refine wp_wf_state fun hwf1 => ?_
   have hK1 : PermsGe (fun _ _ => True) m₀ m1 := Loc.pk_entry hL_entry
   have hlink0 := loc_entry_link hL_entry hK1
-  have hnext1 : m₀.nextblock + 46 ≤ m1.nextblock := hL_entry.next
+  have hnext1 : m₀.nextblock + 61 ≤ m1.nextblock := hL_entry.next
   loc_norm at hL_entry
   have hL0 := hL_entry.mono (W' := outFootprint x) (fun _ _ h => h.elim)
   have hConsts1 : Lz4Consts m1 := by
@@ -416,7 +416,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink2 := local_store_link hst2
         have hwf2 : Mem.Wf m2 := Mem.wf_store_of_success hwf1 hst2
         have hK2 : PermsGe (fun _ _ => True) m₀ m2 := pk_link hK1 hlink2
-        have hnext2 : m₀.nextblock + 46 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
+        have hnext2 : m₀.nextblock + 61 ≤ m2.nextblock := Nat.le_trans hnext1 hlink2.unch.nextblock
         have hConsts2 : Lz4Consts m2 :=
           consts_of_local_store hwf₀ hConsts0 hConsts1 (Nat.le_trans (Nat.le_add_right _ _) hnext1) hst2
         have hSrc2 : BytesIn m2 x.bSrc x.srcOff x.srcBytes := hlink2.bytesIn hwf1 hSrc1 fun _ _ _ => hbSrc_lt
@@ -440,7 +440,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink3 := local_store_link hst3
         have hwf3 : Mem.Wf m3 := Mem.wf_store_of_success hwf2 hst3
         have hK3 : PermsGe (fun _ _ => True) m₀ m3 := pk_link hK2 hlink3
-        have hnext3 : m₀.nextblock + 46 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
+        have hnext3 : m₀.nextblock + 61 ≤ m3.nextblock := Nat.le_trans hnext2 hlink3.unch.nextblock
         have hConsts3 : Lz4Consts m3 :=
           consts_of_local_store hwf₀ hConsts0 hConsts2 (Nat.le_trans (Nat.le_add_right _ _) hnext2) hst3
         have hSrc3 : BytesIn m3 x.bSrc x.srcOff x.srcBytes := hlink3.bytesIn hwf2 hSrc2 fun _ _ _ => hbSrc_lt
@@ -457,7 +457,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink4 := local_store_link hst4
         have hwf4 : Mem.Wf m4 := Mem.wf_store_of_success hwf3 hst4
         have hK4 : PermsGe (fun _ _ => True) m₀ m4 := pk_link hK3 hlink4
-        have hnext4 : m₀.nextblock + 46 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
+        have hnext4 : m₀.nextblock + 61 ≤ m4.nextblock := Nat.le_trans hnext3 hlink4.unch.nextblock
         have hConsts4 : Lz4Consts m4 :=
           consts_of_local_store hwf₀ hConsts0 hConsts3 (Nat.le_trans (Nat.le_add_right _ _) hnext3) hst4
         have hSrc4 : BytesIn m4 x.bSrc x.srcOff x.srcBytes := hlink4.bytesIn hwf3 hSrc3 fun _ _ _ => hbSrc_lt
@@ -481,7 +481,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink5 := local_store_link hst5
         have hwf5 : Mem.Wf m5 := Mem.wf_store_of_success hwf4 hst5
         have hK5 : PermsGe (fun _ _ => True) m₀ m5 := pk_link hK4 hlink5
-        have hnext5 : m₀.nextblock + 46 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
+        have hnext5 : m₀.nextblock + 61 ≤ m5.nextblock := Nat.le_trans hnext4 hlink5.unch.nextblock
         have hConsts5 : Lz4Consts m5 :=
           consts_of_local_store hwf₀ hConsts0 hConsts4 (Nat.le_trans (Nat.le_add_right _ _) hnext4) hst5
         have hSrc5 : BytesIn m5 x.bSrc x.srcOff x.srcBytes := hlink5.bytesIn hwf4 hSrc4 fun _ _ _ => hbSrc_lt
@@ -506,7 +506,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink6 := local_store_link hst6
         have hwf6 : Mem.Wf m6 := Mem.wf_store_of_success hwf5 hst6
         have hK6 : PermsGe (fun _ _ => True) m₀ m6 := pk_link hK5 hlink6
-        have hnext6 : m₀.nextblock + 46 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
+        have hnext6 : m₀.nextblock + 61 ≤ m6.nextblock := Nat.le_trans hnext5 hlink6.unch.nextblock
         have hConsts6 : Lz4Consts m6 :=
           consts_of_local_store hwf₀ hConsts0 hConsts5 (Nat.le_trans (Nat.le_add_right _ _) hnext5) hst6
         have hSrc6 : BytesIn m6 x.bSrc x.srcOff x.srcBytes := hlink6.bytesIn hwf5 hSrc5 fun _ _ _ => hbSrc_lt
@@ -529,7 +529,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink7 := local_store_link hst7
         have hwf7 : Mem.Wf m7 := Mem.wf_store_of_success hwf6 hst7
         have hK7 : PermsGe (fun _ _ => True) m₀ m7 := pk_link hK6 hlink7
-        have hnext7 : m₀.nextblock + 46 ≤ m7.nextblock := Nat.le_trans hnext6 hlink7.unch.nextblock
+        have hnext7 : m₀.nextblock + 61 ≤ m7.nextblock := Nat.le_trans hnext6 hlink7.unch.nextblock
         have hConsts7 : Lz4Consts m7 :=
           consts_of_local_store hwf₀ hConsts0 hConsts6 (Nat.le_trans (Nat.le_add_right _ _) hnext6) hst7
         have hSrc7 : BytesIn m7 x.bSrc x.srcOff x.srcBytes := hlink7.bytesIn hwf6 hSrc6 fun _ _ _ => hbSrc_lt
@@ -545,7 +545,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink8 := local_store_link hst8
         have hwf8 : Mem.Wf m8 := Mem.wf_store_of_success hwf7 hst8
         have hK8 : PermsGe (fun _ _ => True) m₀ m8 := pk_link hK7 hlink8
-        have hnext8 : m₀.nextblock + 46 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
+        have hnext8 : m₀.nextblock + 61 ≤ m8.nextblock := Nat.le_trans hnext7 hlink8.unch.nextblock
         have hConsts8 : Lz4Consts m8 :=
           consts_of_local_store hwf₀ hConsts0 hConsts7 (Nat.le_trans (Nat.le_add_right _ _) hnext7) hst8
         have hSrc8 : BytesIn m8 x.bSrc x.srcOff x.srcBytes := hlink8.bytesIn hwf7 hSrc7 fun _ _ _ => hbSrc_lt
@@ -561,7 +561,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
         have hlink9 := local_store_link hst9
         have hwf9 : Mem.Wf m9 := Mem.wf_store_of_success hwf8 hst9
         have hK9 : PermsGe (fun _ _ => True) m₀ m9 := pk_link hK8 hlink9
-        have hnext9 : m₀.nextblock + 46 ≤ m9.nextblock := Nat.le_trans hnext8 hlink9.unch.nextblock
+        have hnext9 : m₀.nextblock + 61 ≤ m9.nextblock := Nat.le_trans hnext8 hlink9.unch.nextblock
         have hConsts9 : Lz4Consts m9 :=
           consts_of_local_store hwf₀ hConsts0 hConsts8 (Nat.le_trans (Nat.le_add_right _ _) hnext8) hst9
         have hSrc9 : BytesIn m9 x.bSrc x.srcOff x.srcBytes := hlink9.bytesIn hwf8 hSrc8 fun _ _ _ => hbSrc_lt
@@ -578,8 +578,9 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           match i with
           | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
           | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 |
-            33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
-          | _ + 46 => cases hv
+            33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45
+          | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 => cases hv
+          | _ + 61 => cases hv
         refine wp_det det_val_do (wp_det det_skip_seq ?_)
         -- Step 13: `(void)0` (`assert(lowPrefix <= op)`)
         refine wp_det det_seq (step_void_zero_stmt (wp_det det_skip_seq ?_))
@@ -688,7 +689,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           have hlink9b := local_store_link hst9b
           have hwf9b : Mem.Wf m9b := Mem.wf_store_of_success hwf9 hst9b
           have hK9b : PermsGe (fun _ _ => True) m₀ m9b := pk_link hK9 hlink9b
-          have hnext9b : m₀.nextblock + 46 ≤ m9b.nextblock := Nat.le_trans hnext9 hlink9b.unch.nextblock
+          have hnext9b : m₀.nextblock + 61 ≤ m9b.nextblock := Nat.le_trans hnext9 hlink9b.unch.nextblock
           have hConsts9b : Lz4Consts m9b :=
             consts_of_local_store hwf₀ hConsts0 hConsts9 (Nat.le_trans (Nat.le_add_right _ _) hnext9) hst9b
           have hSrc9b : BytesIn m9b x.bSrc x.srcOff x.srcBytes := hlink9b.bytesIn hwf9 hSrc9 fun _ _ _ => hbSrc_lt
@@ -727,7 +728,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           have hlink10 := local_store_link hst10
           have hwf10 : Mem.Wf m10 := Mem.wf_store_of_success hwf9b hst10
           have hK10 : PermsGe (fun _ _ => True) m₀ m10 := pk_link hK9b hlink10
-          have hnext10 : m₀.nextblock + 46 ≤ m10.nextblock := Nat.le_trans hnext9b hlink10.unch.nextblock
+          have hnext10 : m₀.nextblock + 61 ≤ m10.nextblock := Nat.le_trans hnext9b hlink10.unch.nextblock
           have hConsts10 : Lz4Consts m10 :=
             consts_of_local_store hwf₀ hConsts0 hConsts9b (Nat.le_trans (Nat.le_add_right _ _) hnext9b) hst10
           have hSrc10 : BytesIn m10 x.bSrc x.srcOff x.srcBytes := hlink10.bytesIn hwf9b hSrc9b fun _ _ _ => hbSrc_lt
@@ -755,7 +756,7 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
           have hlink11 := local_store_link hst11
           have hwf11 : Mem.Wf m11 := Mem.wf_store_of_success hwf10 hst11
           have hK11 : PermsGe (fun _ _ => True) m₀ m11 := pk_link hK10 hlink11
-          have hnext11 : m₀.nextblock + 46 ≤ m11.nextblock := Nat.le_trans hnext10 hlink11.unch.nextblock
+          have hnext11 : m₀.nextblock + 61 ≤ m11.nextblock := Nat.le_trans hnext10 hlink11.unch.nextblock
           have hConsts11 : Lz4Consts m11 :=
             consts_of_local_store hwf₀ hConsts0 hConsts10 (Nat.le_trans (Nat.le_add_right _ _) hnext10) hst11
           have hSrc11 : BytesIn m11 x.bSrc x.srcOff x.srcBytes := hlink11.bytesIn hwf10 hSrc10 fun _ _ _ => hbSrc_lt
@@ -781,8 +782,9 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
             match i with
             | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 26 | 27 => exact hv
             | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 28 | 29 | 30 | 31 | 32 | 33 |
-              34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
-            | _ + 46 => cases hv
+              34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45
+            | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 => cases hv
+            | _ + 61 => cases hv
           have hL11_safe : Loc ge fn_LZ4_decompress_generic e m₀ (outFootprint x) m11
               (frame64k x
                 (some (x.srcOff + 0)) (some (x.srcOff + x.srcBytes.length))
@@ -792,8 +794,9 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
             match i with
             | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 => exact hv
             | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 |
-              34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 => cases hv
-            | _ + 46 => cases hv
+              34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45
+            | 46 | 47 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 => cases hv
+            | _ + 61 => cases hv
           have hAfterFast : Conts (ctx S hS) (fun t v m' => Decompress64kPost x m₀ m' t v)
               fn_LZ4_decompress_generic e (.Kseq (bodyTail 17) .Kstop) n
               (SafeEntryInv x e m₀) (fun _ _ => False) (fun _ _ => False) :=
@@ -808,6 +811,11 @@ theorem LZ4_decompress_generic_64k_body (S : ExtSpec) (hS : LocalStore.ExtHides 
             hAfterFast.normal E0 m11 ⟨rfl, hsrcPos, houtPos, 0, [],
               ⟨by omega, by simp, Lz4Steps.refl 0 [], hHist11, hSrc11, hW11, hConsts11, hK11, hwf11, hnext11⟩,
               by omega, hL11_safe⟩ n (Nat.le_refl _)
+          -- Step 4 of `sFastBlock`: `if ((dict == noDict) && (incompleteInput == complete_input)) { ... }` -> `dict == 1 != 0`, false!
+          refine wp_det det_seq (wp_det det_if ?_)
+          have hev_dict11 := ev_loc_of_getElem? hL11_fast (x := 24429709) (ty := T17) (by decide) rfl rfl rfl rfl rfl rfl
+          refine wp_seqand_at (C := id) (b := false) rfl (ev_binop hev_dict11 (.esr_val _ _) rfl) rfl ?_
+          refine wp_det (det_val_if (b := false) rfl) (wp_det det_skip_seq ?_)
           refine wp_det det_if ?_
           have hev_ip11 := ev_loc_of_getElem? hL11_fast (x := 5714) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl
           have hev_fi11 := ev_loc_of_getElem? hL11_fast (x := 340245907620495) (ty := T3) (by decide) rfl rfl rfl rfl rfl rfl

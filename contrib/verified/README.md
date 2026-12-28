@@ -76,7 +76,7 @@ ported to Lean 4), covering **all inputs including malicious ones**:
   `LZ4_write16`/`LZ4_writeLE16`/`LZ4_write32`, `LZ4_putIndexOnHash`/
   `LZ4_getIndexOnHash`/`LZ4_clearHash`, `LZ4_resetStream`, `LZ4_prepareTable`,
   and `LZ4_resetStream_fast`.
-- `proof/Lz4Proof/Audit.lean` audits all 59 theorems under
+- `proof/Lz4Proof/Audit.lean` audits all 60 theorems under
   `#assert_standard_axioms` (`propext`, `Classical.choice`, `Quot.sound` only,
   `0 sorry`), replayed by `leanchecker`.
 
@@ -139,7 +139,7 @@ make test       # builds C reference tools + proof gate + unit tests + different
 make test-proofs
 make test-unit
 make test-differential
-make test-c-proof   # extracts lib/lz4.c and checks all 59 ProofCert theorems + leanchecker
+make test-c-proof   # extracts lib/lz4.c and checks all 60 ProofCert theorems + leanchecker
 ```
 
 Override toolchain paths if needed:
