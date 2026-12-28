@@ -1611,6 +1611,18 @@ static int LZ4_outputMayWrap(const char* dst, int srcSize)
     return (sizeof(void*) == 4) && ((size_t)0 - (uptrval)dst < (size_t)LZ4_COMPRESSBOUND(srcSize));
 }
 
+/* 32-bit : byPtr (used for srcSize >= LZ4_64Klimit) compares match + LZ4_DISTANCE_MAX
+ * and prev + 1 + LZ4_DISTANCE_MAX with ip ; these can wrap if src + srcSize lies in
+ * the last LZ4_DISTANCE_MAX bytes of the address space.
+ * Tested by thin public functions, out of the functions holding inlined compressors. */
+static int LZ4_byPtrInputMayWrap(const char* src, int srcSize)
+{
+    (void)src; (void)srcSize;   /* unused on 64-bit systems (MSVC C4100) */
+    return (sizeof(void*) == 4) &&
+           (srcSize >= LZ4_64Klimit && (U32)srcSize <= (U32)LZ4_MAX_INPUT_SIZE &&
+            (size_t)0 - (uptrval)src <= (size_t)srcSize + LZ4_DISTANCE_MAX);
+}
+
 /* An external match's virtual end is src + offset, with offset <= LZ4_DISTANCE_MAX.
  * Only a source starting in the last window of the 32-bit address space can wrap.
  * Keep this check outside the functions holding the inlined compressors. */
@@ -1660,7 +1672,8 @@ LZ4_SEPARATE_FUNCTION int LZ4_compress_fastReset_unguarded(void* state, const ch
 int LZ4_compress_fast_extState_fastReset(void* state, const char* src, char* dst, int srcSize, int dstCapacity, int acceleration)
 {
     if ((U32)srcSize > (U32)LZ4_MAX_INPUT_SIZE) return 0;
-    if (LZ4_outputMayWrap(dst, srcSize)) return LZ4_compress_exact((LZ4_stream_t*)state, src, dst, srcSize, dstCapacity, acceleration);
+    if (LZ4_outputMayWrap(dst, srcSize) || LZ4_byPtrInputMayWrap(src, srcSize))
+        return LZ4_compress_exact((LZ4_stream_t*)state, src, dst, srcSize, dstCapacity, acceleration);
     return LZ4_compress_fastReset_unguarded(state, src, dst, srcSize, dstCapacity, acceleration);
 }
 
@@ -1730,9 +1743,46 @@ LZ4_SEPARATE_FUNCTION int LZ4_compress_destSize_extState_unguarded(void* state, 
     return r;
 }
 
+/* 32-bit fallback for destSize when src + *srcSizePtr may wrap under byPtr :
+ * single non-inlined byU32 instance, outside the fast paths. */
+LZ4_FORCE_NOINLINE int LZ4_compress_destSize_byU32(void* state, const char* src, char* dst, int* srcSizePtr, int targetDstSize, int acceleration)
+{
+    LZ4_stream_t* ctx = (LZ4_stream_t*)state;
+#if (LZ4_HEAPMODE)
+    LZ4_stream_t* heapCtx = NULL;
+#else
+    LZ4_stream_t stackCtx;
+#endif
+    int r;
+    if (ctx == NULL) {
+#if (LZ4_HEAPMODE)
+        heapCtx = (LZ4_stream_t*)ALLOC(sizeof(LZ4_stream_t));
+        if (heapCtx == NULL) return 0;
+        ctx = heapCtx;
+#else
+        ctx = &stackCtx;
+#endif
+    }
+    if (targetDstSize >= LZ4_compressBound(*srcSizePtr)) {
+        r = LZ4_compress_exact(ctx, src, dst, *srcSizePtr, targetDstSize, acceleration);
+    } else {
+        LZ4_stream_t* const s = LZ4_initStream(ctx, sizeof(*ctx));
+        assert(s != NULL);
+        r = LZ4_compress_generic(&s->internal_donotuse, src, dst, *srcSizePtr, srcSizePtr, targetDstSize, fillOutput,
+                    byU32, noDict, noDictIssue, LZ4_clampAcceleration(acceleration), 0);
+    }
+    if (state != NULL) LZ4_initStream(state, sizeof(LZ4_stream_t));
+#if (LZ4_HEAPMODE)
+    if (heapCtx != NULL) FREEMEM(heapCtx);
+#endif
+    return r;
+}
+
 int LZ4_compress_destSize_extState(void* state, const char* src, char* dst, int* srcSizePtr, int targetDstSize, int acceleration)
 {
     LZ4_destSize_limitInput(dst, srcSizePtr);
+    if (LZ4_byPtrInputMayWrap(src, *srcSizePtr))
+        return LZ4_compress_destSize_byU32(state, src, dst, srcSizePtr, targetDstSize, acceleration);
     return LZ4_compress_destSize_extState_unguarded(state, src, dst, srcSizePtr, targetDstSize, acceleration);
 }
 
@@ -1758,6 +1808,8 @@ LZ4_SEPARATE_FUNCTION int LZ4_compress_destSize_unguarded(const char* src, char*
 int LZ4_compress_destSize(const char* src, char* dst, int* srcSizePtr, int targetDstSize)
 {
     LZ4_destSize_limitInput(dst, srcSizePtr);
+    if (LZ4_byPtrInputMayWrap(src, *srcSizePtr))
+        return LZ4_compress_destSize_byU32(NULL, src, dst, srcSizePtr, targetDstSize, 1);
     return LZ4_compress_destSize_unguarded(src, dst, srcSizePtr, targetDstSize);
 }
 

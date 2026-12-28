@@ -1322,6 +1322,42 @@ TEST(compress_srcNearAddressSpaceEnd)
             }
         }
     }
+
+    /* Compressible data near the top of the 32-bit address space :
+     * byPtr would wrap match + LZ4_DISTANCE_MAX and reject matches in the last window. */
+    {   int const bound = LZ4_COMPRESSBOUND(highInputSize);
+        char* const ref = (char*)UT_malloc(highInputSize);
+        int refSize, cSize, destTarget, refDest;
+        int refConsumed = highInputSize, consumed = highInputSize;
+        memcpy(ref, UT_fixedSample(highInputSize), highInputSize);
+        memcpy(mapping, ref, highInputSize);
+
+        refSize = LZ4_compress_default(ref, compressed, highInputSize, bound);
+        ASSERT(refSize > 64 && refSize < highInputSize);
+
+        cSize = LZ4_compress_default(mapping, compressed, highInputSize, bound);
+        ASSERT_EQ(cSize, refSize);
+        ASSERT_EQ(LZ4_decompress_safe(compressed, decoded, cSize, highInputSize), highInputSize);
+        ASSERT_MEMEQ(decoded, ref, highInputSize);
+
+        ASSERT(LZ4_initStream(stream, sizeof(*stream)) != NULL);
+        cSize = LZ4_compress_fast_extState_fastReset(stream, mapping, compressed, highInputSize, refSize + 64, 1);
+        ASSERT_EQ(cSize, refSize);
+
+        destTarget = refSize - 16;
+        refDest = LZ4_compress_destSize(ref, compressed, &refConsumed, destTarget);
+        cSize = LZ4_compress_destSize(mapping, compressed, &consumed, destTarget);
+        ASSERT(refDest > 0);
+        ASSERT_EQ(cSize, refDest);
+        ASSERT_EQ(consumed, refConsumed);
+        ASSERT_EQ(LZ4_decompress_safe(compressed, decoded, cSize, consumed), consumed);
+        ASSERT_MEMEQ(decoded, ref, (size_t)consumed);
+
+        consumed = highInputSize;
+        cSize = LZ4_compress_destSize_extState(stream, mapping, compressed, &consumed, destTarget, 1);
+        ASSERT_EQ(cSize, refDest);
+        ASSERT_EQ(consumed, refConsumed);
+    }
 }
 
 /* A source in the last address-space window cannot use the normal extDict path.
