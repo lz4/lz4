@@ -1722,6 +1722,60 @@ TEST(decompress_blockExceedsContentSize)
     }
 }
 
+/* declared content size == 0 : empty frame decodes (and resets for a following frame),
+ * while any non-empty compressed or uncompressed block is rejected with frameSize_wrong */
+TEST(decompress_declaredContentSizeZero)
+{
+    static const BYTE headerZero[] = {
+        0x04, 0x22, 0x4D, 0x18, 0x48, 0x40, /* magic, FLG (C.Size=1), BD (64 KB) */
+        0, 0, 0, 0, 0, 0, 0, 0,             /* contentSize = 0 */
+        0x67                                /* header checksum */
+    };
+    static const BYTE endMark[] = { 0, 0, 0, 0 };
+    static const BYTE rawBlock[] = { 0x05, 0, 0, 0x80, 'h', 'e', 'l', 'l', 'o' };
+    static const BYTE compBlock[] = { 0x06, 0, 0, 0, 0x50, 'h', 'e', 'l', 'l', 'o' };
+    BYTE* const dst = (BYTE*)UT_malloc(64 KB);
+    size_t dSize, sSize;
+
+    /* 1. Empty declared-0 frame completes cleanly, then a concatenated frame decodes normally */
+    {   LZ4F_dctx* const dctx = newDctx();
+        const char msg[] = "after-empty";
+        BYTE nextFrame[64];
+        size_t const nextSize = LZ4F_OK(LZ4F_compressFrame(nextFrame, sizeof(nextFrame), msg, sizeof(msg), NULL));
+        dSize = 16; sSize = sizeof(headerZero);
+        ASSERT(LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, headerZero, &sSize, NULL)) > 0);
+        ASSERT_EQ(dSize, 0);
+        dSize = 16; sSize = sizeof(endMark);
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, endMark, &sSize, NULL)), 0);
+        ASSERT_EQ(dSize, 0);
+        dSize = sizeof(msg); sSize = nextSize;
+        ASSERT_EQ(LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, nextFrame, &sSize, NULL)), 0);
+        ASSERT_EQ(dSize, sizeof(msg));
+        ASSERT_MEMEQ(dst, msg, sizeof(msg));
+    }
+    /* 2. Uncompressed block after declared-0 header is rejected before copying */
+    {   LZ4F_dctx* const dctx = newDctx();
+        dSize = 16; sSize = sizeof(headerZero);
+        LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, headerZero, &sSize, NULL));
+        dSize = 16; sSize = sizeof(rawBlock);
+        ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx, dst, &dSize, rawBlock, &sSize, NULL), LZ4F_ERROR_frameSize_wrong);
+        ASSERT_EQ(dSize, 0);
+    }
+    /* 3. Compressed block after declared-0 header is rejected (both small dst and full-block dst without tmpOut) */
+    {   size_t const caps[2] = { 16, 64 KB };
+        int i;
+        for (i = 0; i < 2; i++) {
+            LZ4F_dctx* const dctx = newDctx();
+            size_t const baseSize = LZ4F_dctx_size(dctx);
+            dSize = caps[i]; sSize = sizeof(headerZero);
+            LZ4F_OK(LZ4F_decompress(dctx, dst, &dSize, headerZero, &sSize, NULL));
+            dSize = caps[i]; sSize = sizeof(compBlock);
+            ASSERT_LZ4F_ERROR(LZ4F_decompress(dctx, dst, &dSize, compBlock, &sSize, NULL), LZ4F_ERROR_frameSize_wrong);
+            ASSERT_EQ(dSize, 0);
+            if (caps[i] >= 64 KB) ASSERT_EQ(LZ4F_dctx_size(dctx), baseSize);
+    }   }
+}
+
 /* #1227 : after a reset, an unfinished session doesn't affect the next frame */
 TEST(decompress_resetUnfinishedFrame)
 {

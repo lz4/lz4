@@ -2875,6 +2875,7 @@ struct LZ4F_dctx_s {
     int    skipBlockChecksum;
     int    skipContentChecksum;
     unsigned frameEnded;     /* a frame just ended : frameInfo still describes it (see LZ4F_getFrameInfo()) */
+    unsigned hasContentSize; /* content size field was present in frame header (including 0) */
     size_t nextSrcSizeHint;  /* hint returned by the last call (read-only query by LZ4F_getFrameInfo()) */
     BYTE   header[LZ4F_HEADER_SIZE_MAX];
 };  /* typedef'd to LZ4F_dctx in lz4frame.h */
@@ -2946,6 +2947,7 @@ void LZ4F_resetDecompressionContext(LZ4F_dctx* dctx)
     dctx->skipBlockChecksum = 0;
     dctx->skipContentChecksum = 0;
     dctx->frameRemainingSize = 0;
+    dctx->hasContentSize = 0;
     dctx->frameEnded = 0;
 }
 
@@ -2979,6 +2981,8 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
     /* special case : skippable frames */
     if ((LZ4F_readLE32(srcPtr) & 0xFFFFFFF0U) == LZ4F_MAGIC_SKIPPABLE_START) {
         dctx->frameInfo.frameType = LZ4F_skippableFrame;
+        dctx->hasContentSize = 0;
+        dctx->frameRemainingSize = 0;
         dctx->dStage = dstage_getSFrameSize;
         if (src == (void*)(dctx->header)) {
             /* the beginning of the frame size field is already gathered in header+4 */
@@ -3047,9 +3051,9 @@ static size_t LZ4F_decodeHeader(LZ4F_dctx* dctx, const void* src, size_t srcSize
     dctx->frameInfo.contentChecksumFlag = (LZ4F_contentChecksum_t)contentChecksumFlag;
     dctx->frameInfo.blockSizeID = (LZ4F_blockSizeID_t)blockSizeID;
     dctx->maxBlockSize = LZ4F_blockSize((LZ4F_blockSizeID_t)blockSizeID);
-    if (contentSizeFlag) {
-        dctx->frameRemainingSize = dctx->frameInfo.contentSize = LZ4F_readLE64(srcPtr+6);
-    }
+    dctx->hasContentSize = contentSizeFlag;
+    dctx->frameRemainingSize = contentSizeFlag ? LZ4F_readLE64(srcPtr+6) : 0;
+    dctx->frameInfo.contentSize = dctx->frameRemainingSize;
     if (dictIDFlag)
         dctx->frameInfo.dictID = LZ4F_readLE32(srcPtr + frameHeaderSize - 5);
 
@@ -3320,10 +3324,10 @@ static size_t LZ4F_decodeBlock(LZ4F_dctx* dctx, const BYTE* src, size_t srcSize,
                 dict, (int)dictSize);
     }
     RETURN_ERROR_IF(decodedSize < 0, decompressionFailed);
-    RETURN_ERROR_IF(dctx->frameInfo.contentSize && (U64)decodedSize > dctx->frameRemainingSize, frameSize_wrong);
+    RETURN_ERROR_IF(dctx->hasContentSize && (U64)decodedSize > dctx->frameRemainingSize, frameSize_wrong);
     if (dctx->frameInfo.contentChecksumFlag && !dctx->skipContentChecksum)
         XXH32_update(&(dctx->xxh), dst, (size_t)decodedSize);
-    if (dctx->frameInfo.contentSize)
+    if (dctx->hasContentSize)
         dctx->frameRemainingSize -= (size_t)decodedSize;
     return (size_t)decodedSize;
 }
@@ -3534,7 +3538,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                 }
                 if (blockHeader & LZ4F_BLOCKUNCOMPRESSED_FLAG) {
                     /* next block is uncompressed */
-                    if (dctx->frameInfo.contentSize && nextCBlockSize > dctx->frameRemainingSize) {
+                    if (dctx->hasContentSize && nextCBlockSize > dctx->frameRemainingSize) {
                         nextSrcSizeHint = LZ4F_encodeError_internal(LZ4F_ERROR_frameSize_wrong);
                         goto _error;
                     }
@@ -3570,7 +3574,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
                         (void)XXH32_update(&dctx->blockChecksum, srcPtr, sizeToCopy);
                     if (dctx->frameInfo.contentChecksumFlag && !dctx->skipContentChecksum)
                         (void)XXH32_update(&dctx->xxh, srcPtr, sizeToCopy);
-                    if (dctx->frameInfo.contentSize)
+                    if (dctx->hasContentSize)
                         dctx->frameRemainingSize -= sizeToCopy;
 
                     /* history management (linked blocks only), unless the frame ends with this block */
@@ -3685,7 +3689,7 @@ size_t LZ4F_decompress(LZ4F_dctx* dctx,
 
                 /* decode directly into destination buffer if there is enough room */
                 {   size_t const maxRemain = dctx->maxBlockSize - dctx->blockDecoded;
-                    size_t const directCap = (dctx->frameInfo.contentSize && dctx->frameRemainingSize && dctx->frameRemainingSize < maxRemain)
+                    size_t const directCap = (dctx->hasContentSize && dctx->frameRemainingSize && dctx->frameRemainingSize < maxRemain)
                                            ? (size_t)dctx->frameRemainingSize : maxRemain;
                     if ((dstPtr != NULL) && ((size_t)(dstEnd - dstPtr) >= directCap)) {
                         size_t const decodedSize = LZ4F_decodeBlock(dctx,
@@ -3913,7 +3917,8 @@ size_t LZ4F_resumeFrame(LZ4F_dctx* dctx, const LZ4F_frameInfo_t* frameInfo,
     LZ4F_resetDecompressionContext(dctx);
     dctx->frameInfo = *frameInfo;
     dctx->maxBlockSize = LZ4F_blockSize(frameInfo->blockSizeID);
-    if (frameInfo->contentSize)
+    dctx->hasContentSize = (frameInfo->contentSize != 0);
+    if (dctx->hasContentSize)
         dctx->frameRemainingSize = frameInfo->contentSize - decodedPos;
     dctx->dict = (const BYTE*)dict;
     dctx->dictSize = dictSize;
