@@ -395,7 +395,7 @@ TEST(frameHeader_contentSize64)
     ASSERT_EQ(frameInfo.contentSize, contentSize);
 }
 
-/* a declared content size of 0 declares an empty frame : any block contradicts it */
+/* declared content size 0 means an empty frame, so any block contradicts it */
 TEST(decompress_declaredContentSizeZero)
 {
     static const BYTE header[] = { 0x04, 0x22, 0x4D, 0x18, 0x48, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0x67 };
