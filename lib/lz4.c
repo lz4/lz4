@@ -1586,7 +1586,13 @@ LZ4_FORCE_INLINE int LZ4_compress_fastReset_generic(
             return LZ4_compress_generic(ctx, src, dst, srcSize, NULL, dstCapacity, outputDirective, byU16, noDict, noDictIssue, acceleration, 0);
         }
     } else {
-        const tableType_t tableType = LZ4_largeInputTableType(src);
+        /* On 32-bit targets, byPtr also requires src + srcSize + LZ4_DISTANCE_MAX
+         * to stay within the address space so match + LZ4_DISTANCE_MAX and
+         * prev + 1 + LZ4_DISTANCE_MAX cannot wrap around 2^32. */
+        const tableType_t tableType =
+            ((sizeof(void*)==4) && ((size_t)0 - (uptrval)src <= (size_t)srcSize + LZ4_DISTANCE_MAX))
+            ? byU32
+            : LZ4_largeInputTableType(src);
         LZ4_prepareTable(ctx, srcSize, tableType);
         return LZ4_compress_generic(ctx, src, dst, srcSize, NULL, dstCapacity, outputDirective, tableType, noDict, noDictIssue, acceleration, 0);
     }
@@ -1708,7 +1714,11 @@ static int LZ4_compress_destSize_extState_internal(LZ4_stream_t* state, const ch
         if (*srcSizePtr < LZ4_64Klimit) {
             return LZ4_compress_generic(&state->internal_donotuse, src, dst, *srcSizePtr, srcSizePtr, targetDstSize, fillOutput, byU16, noDict, noDictIssue, acceleration, 0);
         } else {
-            return LZ4_compress_generic(&state->internal_donotuse, src, dst, *srcSizePtr, srcSizePtr, targetDstSize, fillOutput, LZ4_largeInputTableType(src), noDict, noDictIssue, acceleration, 0);
+            const tableType_t tableType =
+                ((sizeof(void*)==4) && ((size_t)0 - (uptrval)src <= (size_t)(*srcSizePtr) + LZ4_DISTANCE_MAX))
+                ? byU32
+                : LZ4_largeInputTableType(src);
+            return LZ4_compress_generic(&state->internal_donotuse, src, dst, *srcSizePtr, srcSizePtr, targetDstSize, fillOutput, tableType, noDict, noDictIssue, acceleration, 0);
     }   }
 }
 

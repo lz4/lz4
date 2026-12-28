@@ -1324,6 +1324,80 @@ TEST(compress_srcNearAddressSpaceEnd)
     }
 }
 
+/* On 32-bit targets, byPtr compares (match + LZ4_DISTANCE_MAX < ip) and
+ * (prev + 1 + LZ4_DISTANCE_MAX >= ip). If a large (>= 64 KB) source extends
+ * into the last LZ4_DISTANCE_MAX bytes of the 32-bit address space, those
+ * additions wrap around 2^32 (pointer-overflow UB) and reject valid matches.
+ * LZ4_largeInputTableType() must fall back to byU32 when the source ends
+ * within LZ4_DISTANCE_MAX + 1 bytes of the address-space limit. */
+TEST(compress_byPtr_nearAddressSpaceEnd)
+{
+    enum { highInputSize = 96 KB };
+    char* const mapping = (char*)UT_allocNearAddressSpaceEnd(highInputSize);
+    char* refSrc;
+    char* refCompressed;
+    char* compressed;
+    char* decoded;
+    LZ4_stream_t* stream;
+    uintptr_t const wrapBoundary = (uintptr_t)0 - (uintptr_t)LZ4_DISTANCE_MAX;
+    size_t split = 0;
+    size_t i;
+    int const bound = LZ4_COMPRESSBOUND(highInputSize);
+    int refSize, highSize, limitedCap, limitedSize;
+    if (mapping == NULL) return;   /* 64-bit or unable to map near 4 GB */
+
+    /* Place incompressible data before the wrap boundary and repeating
+     * compressible data strictly inside the top LZ4_DISTANCE_MAX window, so
+     * matches in that tail would wrap (match + LZ4_DISTANCE_MAX) under byPtr. */
+    if ((uintptr_t)mapping < wrapBoundary) {
+        split = (size_t)(wrapBoundary - (uintptr_t)mapping) + 16;
+        if (split > highInputSize - (4 KB)) split = 0;
+    }
+    if (split > 0)
+        memcpy(mapping, UT_noMatch(split), split);
+    for (i = split; i < highInputSize; i++)
+        mapping[i] = (char)('A' + (i & 15));
+
+    refSrc = (char*)UT_malloc(highInputSize);
+    memcpy(refSrc, mapping, highInputSize);
+    refCompressed = (char*)UT_malloc((size_t)bound);
+    compressed = (char*)UT_malloc((size_t)bound);
+    decoded = (char*)UT_malloc(highInputSize);
+    stream = newStream();
+
+    /* Reference compression from a normal heap address */
+    refSize = LZ4_compress_default(refSrc, refCompressed, highInputSize, bound);
+    ASSERT(refSize > 0);
+    ASSERT(refSize < (int)(highInputSize - (16 KB)));   /* tail must actually compress */
+
+    /* One-shot default and fast_extState_fastReset paths (notLimited & limitedOutput) */
+    highSize = LZ4_compress_default(mapping, compressed, highInputSize, bound);
+    ASSERT_EQ(highSize, refSize);
+    ASSERT_EQ(LZ4_decompress_safe(compressed, decoded, highSize, highInputSize), highInputSize);
+    ASSERT_MEMEQ(decoded, mapping, highInputSize);
+
+    limitedCap = refSize + 4096;
+    if (limitedCap < bound) {
+        limitedSize = LZ4_compress_default(mapping, compressed, highInputSize, limitedCap);
+        ASSERT_EQ(limitedSize, refSize);
+        ASSERT(LZ4_initStream(stream, sizeof(*stream)) != NULL);
+        limitedSize = LZ4_compress_fast_extState_fastReset(stream, mapping, compressed, highInputSize, limitedCap, 1);
+        ASSERT_EQ(limitedSize, refSize);
+    }
+
+    /* destSize path (fillOutput) */
+    {   int refConsumed = highInputSize;
+        int highConsumed = highInputSize;
+        int const refDest = LZ4_compress_destSize(refSrc, refCompressed, &refConsumed, refSize + 64);
+        int const highDest = LZ4_compress_destSize(mapping, compressed, &highConsumed, refSize + 64);
+        ASSERT(refDest > 0);
+        ASSERT_EQ(highDest, refDest);
+        ASSERT_EQ(highConsumed, refConsumed);
+        ASSERT_EQ(LZ4_decompress_safe(compressed, decoded, highDest, highConsumed), highConsumed);
+        ASSERT_MEMEQ(decoded, mapping, (size_t)highConsumed);
+    }
+}
+
 /* A source in the last address-space window cannot use the normal extDict path.
  * Small attached inputs use the dictionary context ; larger ones copy it.
  * The following block must still be able to use the preceding input. */
