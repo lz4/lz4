@@ -893,6 +893,7 @@ LZ4_FORCE_INLINE U32 LZ4_hashPosition(const void* const p, tableType_t const tab
  * for byU16 tables on 64-bit platforms (used for 8-64 KB inputs when MU >= 14). */
 LZ4_FORCE_INLINE U32 LZ4_hashPosition_ex(const void* const p, tableType_t const tableType, int const useHash5)
 {
+    (void)useHash5;   /* unused on 32-bit systems (MSVC C4100) */
     if ((sizeof(reg_t)==8) && useHash5) return LZ4_hash5(LZ4_read_ARCH(p), tableType);
     return LZ4_hashPosition(p, tableType);
 }
@@ -1570,6 +1571,7 @@ LZ4_FORCE_INLINE int LZ4_compress_generic(
  * and reused tables (dictSmall, < LZ4_CLEAR_TABLE_THRESHOLD). */
 LZ4_FORCE_INLINE int LZ4_useU16Hash5(int srcSize)
 {
+    (void)srcSize;   /* unused on 32-bit systems or MU < 14 (MSVC C4100) */
     return (sizeof(reg_t)==8) && (LZ4_MEMORY_USAGE >= 14)
         && (srcSize >= 8 KB) && (srcSize >= LZ4_CLEAR_TABLE_THRESHOLD);
 }
