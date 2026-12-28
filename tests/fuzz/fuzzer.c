@@ -488,49 +488,54 @@ static int FUZ_test(U32 seed, U32 nbCycles, const U32 startCycle, const double c
                 FUZ_CHECKTEST(r>=0, "LZ4_decompress_fast should have failed, due to negative Output Size");
             }
 
+            {   char* const safeDst = ((block != (const char*)lowAddrBuffer)
+                                    && ((FUZ_rand(&randState) & 7) == 0)
+                                    && ((size_t)blockSize + 2 + sizeof(U32) <= labSize))
+                                    ? (char*)lowAddrBuffer : decodedBuffer;
+
             /* Test decoding with output size exactly what's necessary => must work */
             FUZ_DISPLAYTEST();
-            decodedBuffer[blockSize] = 0;
-            {   int const r = LZ4_decompress_safe(cBuffer_exact, decodedBuffer, compressedSize, blockSize);
+            safeDst[blockSize] = 0;
+            {   int const r = LZ4_decompress_safe(cBuffer_exact, safeDst, compressedSize, blockSize);
                 FUZ_CHECKTEST(r<0, "LZ4_decompress_safe failed despite sufficient space");
                 FUZ_CHECKTEST(r!=blockSize, "LZ4_decompress_safe did not regenerate original data");
             }
-            FUZ_CHECKTEST(decodedBuffer[blockSize], "LZ4_decompress_safe overrun specified output buffer size");
-            {   U32 const crcCheck = XXH32(decodedBuffer, (size_t)blockSize, 0);
+            FUZ_CHECKTEST(safeDst[blockSize], "LZ4_decompress_safe overrun specified output buffer size");
+            {   U32 const crcCheck = XXH32(safeDst, (size_t)blockSize, 0);
                 FUZ_CHECKTEST(crcCheck!=crcOrig, "LZ4_decompress_safe corrupted decoded data");
             }
 
             /* Test decoding with more than enough output size => must work */
             FUZ_DISPLAYTEST();
-            decodedBuffer[blockSize] = 0;
-            decodedBuffer[blockSize+1] = 0;
-            {   int const r = LZ4_decompress_safe(cBuffer_exact, decodedBuffer, compressedSize, blockSize+1);
+            safeDst[blockSize] = 0;
+            safeDst[blockSize+1] = 0;
+            {   int const r = LZ4_decompress_safe(cBuffer_exact, safeDst, compressedSize, blockSize+1);
                 FUZ_CHECKTEST(r<0, "LZ4_decompress_safe failed despite amply sufficient space");
                 FUZ_CHECKTEST(r!=blockSize, "LZ4_decompress_safe did not regenerate original data");
             }
-            FUZ_CHECKTEST(decodedBuffer[blockSize+1], "LZ4_decompress_safe overrun specified output buffer size");
-            {   U32 const crcCheck = XXH32(decodedBuffer, (size_t)blockSize, 0);
+            FUZ_CHECKTEST(safeDst[blockSize+1], "LZ4_decompress_safe overrun specified output buffer size");
+            {   U32 const crcCheck = XXH32(safeDst, (size_t)blockSize, 0);
                 FUZ_CHECKTEST(crcCheck!=crcOrig, "LZ4_decompress_safe corrupted decoded data");
             }
 
             /* Test decoding with output size being one byte too short => must fail */
             if (blockSize >= 1) {
                 FUZ_DISPLAYTEST();
-                decodedBuffer[blockSize-1] = 0;
-                {   int const r = LZ4_decompress_safe(cBuffer_exact, decodedBuffer, compressedSize, blockSize-1);
+                safeDst[blockSize-1] = 0;
+                {   int const r = LZ4_decompress_safe(cBuffer_exact, safeDst, compressedSize, blockSize-1);
                     FUZ_CHECKTEST(r>=0, "LZ4_decompress_safe should have failed, due to Output Size being one byte too short");
                 }
-                FUZ_CHECKTEST(decodedBuffer[blockSize-1], "LZ4_decompress_safe overrun specified output buffer size");
+                FUZ_CHECKTEST(safeDst[blockSize-1], "LZ4_decompress_safe overrun specified output buffer size");
             }
 
             /* Test decoding with output size being 10 bytes too short => must fail */
             FUZ_DISPLAYTEST();
             if (blockSize>10) {
-                decodedBuffer[blockSize-10] = 0;
-                {   int const r = LZ4_decompress_safe(cBuffer_exact, decodedBuffer, compressedSize, blockSize-10);
+                safeDst[blockSize-10] = 0;
+                {   int const r = LZ4_decompress_safe(cBuffer_exact, safeDst, compressedSize, blockSize-10);
                     FUZ_CHECKTEST(r>=0, "LZ4_decompress_safe should have failed, due to Output Size being 10 bytes too short");
                 }
-                FUZ_CHECKTEST(decodedBuffer[blockSize-10], "LZ4_decompress_safe overrun specified output buffer size");
+                FUZ_CHECKTEST(safeDst[blockSize-10], "LZ4_decompress_safe overrun specified output buffer size");
             }
 
             /* noisy src decompression test */
@@ -560,15 +565,25 @@ static int FUZ_test(U32 seed, U32 nbCycles, const U32 startCycle, const double c
             /* decompress noisy source */
             FUZ_DISPLAYTEST("decompress noisy source ");
             {   U32 const endMark = 0xA9B1C3D6;
-                memcpy(decodedBuffer+blockSize, &endMark, sizeof(endMark));
-                {   int const decompressResult = LZ4_decompress_safe(cBuffer_exact, decodedBuffer, compressedSize, blockSize);
+                memcpy(safeDst+blockSize, &endMark, sizeof(endMark));
+                {   int const decompressResult = LZ4_decompress_safe(cBuffer_exact, safeDst, compressedSize, blockSize);
                     /* result *may* be an unlikely success, but even then, it must strictly respect dst buffer boundaries */
                     FUZ_CHECKTEST(decompressResult > blockSize, "LZ4_decompress_safe on noisy src : result is too large : %u > %u (dst buffer)", (unsigned)decompressResult, (unsigned)blockSize);
                 }
-                {   U32 endCheck; memcpy(&endCheck, decodedBuffer+blockSize, sizeof(endCheck));
+                {   U32 endCheck; memcpy(&endCheck, safeDst+blockSize, sizeof(endCheck));
                     FUZ_CHECKTEST(endMark!=endCheck, "LZ4_decompress_safe on noisy src : dst buffer overflow");
-            }   }   /* noisy src decompression test */
+                }
+                if (blockSize > 0) {
+                    int const targetSize = (int)(FUZ_rand(&randState) % ((U32)blockSize + 1));
+                    memcpy(safeDst+blockSize, &endMark, sizeof(endMark));
+                    {   int const r = LZ4_decompress_safe_partial(cBuffer_exact, safeDst, compressedSize, targetSize, blockSize);
+                        FUZ_CHECKTEST(r > targetSize, "LZ4_decompress_safe_partial on noisy src : result is too large : %i > %i", r, targetSize);
+                    }
+                    {   U32 endCheck; memcpy(&endCheck, safeDst+blockSize, sizeof(endCheck));
+                        FUZ_CHECKTEST(endMark!=endCheck, "LZ4_decompress_safe_partial on noisy src : dst buffer overflow");
+            }   }   }   /* noisy src decompression test */
 
+            }
             free(cBuffer_exact);
         }
 
@@ -595,16 +610,20 @@ static int FUZ_test(U32 seed, U32 nbCycles, const U32 startCycle, const double c
 
             /* Test partial decoding => must work */
             FUZ_DISPLAYTEST("test LZ4_decompress_safe_partial");
-            {   size_t const missingOutBytes = FUZ_rand(&randState) % (unsigned)blockSize;
+            {   char* const partialDst = ((block != (const char*)lowAddrBuffer)
+                                       && ((FUZ_rand(&randState) & 7) == 0)
+                                       && ((size_t)blockSize + 1 <= labSize))
+                                       ? (char*)lowAddrBuffer : decodedBuffer;
+                size_t const missingOutBytes = FUZ_rand(&randState) % (unsigned)blockSize;
                 int const targetSize = (int)((size_t)blockSize - missingOutBytes);
                 size_t const extraneousInBytes = FUZ_rand(&randState) % 2;
                 int const inCSize = (int)((size_t)compressedSize + extraneousInBytes);
-                char const sentinel = decodedBuffer[targetSize] = block[targetSize] ^ 0x5A;
-                int const decResult = LZ4_decompress_safe_partial(compressedBuffer, decodedBuffer, inCSize, targetSize, blockSize);
+                char const sentinel = partialDst[targetSize] = block[targetSize] ^ 0x5A;
+                int const decResult = LZ4_decompress_safe_partial(compressedBuffer, partialDst, inCSize, targetSize, blockSize);
                 FUZ_CHECKTEST(decResult<0, "LZ4_decompress_safe_partial failed despite valid input data (error:%i)", decResult);
                 FUZ_CHECKTEST(decResult != targetSize, "LZ4_decompress_safe_partial did not regenerated required amount of data (%i < %i <= %i)", decResult, targetSize, blockSize);
-                FUZ_CHECKTEST(decodedBuffer[targetSize] != sentinel, "LZ4_decompress_safe_partial overwrite beyond requested size (though %i <= %i <= %i)", decResult, targetSize, blockSize);
-                FUZ_CHECKTEST(memcmp(block, decodedBuffer, (size_t)targetSize), "LZ4_decompress_safe_partial: corruption detected in regenerated data");
+                FUZ_CHECKTEST(partialDst[targetSize] != sentinel, "LZ4_decompress_safe_partial overwrite beyond requested size (though %i <= %i <= %i)", decResult, targetSize, blockSize);
+                FUZ_CHECKTEST(memcmp(block, partialDst, (size_t)targetSize), "LZ4_decompress_safe_partial: corruption detected in regenerated data");
             }
 
             /* Partial decompression using dictionary. */
