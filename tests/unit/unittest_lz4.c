@@ -401,6 +401,50 @@ TEST(compress_smallCapacity)
     ASSERT_EQ(LZ4_compress_destSize(src, dst, &srcSize, 0), 0);
 }
 
+/* Exercise byU16 hash4/hash5 transitions across 8 KB and 64 KB boundaries,
+ * including fastReset state reuse between 8-64 KB, < 1 KB (dictSmall), and > 64 KB. */
+TEST(compress_byU16_hash5_transitions)
+{
+    static const int sizes[] = { 8192, 256, 8191, 16384, 512, 65536, 65546, 65547, 70000, 256, 8192 };
+    int const maxSrc = 70000;
+    int const maxDst = LZ4_compressBound(maxSrc);
+    const char* const src = (const char*)UT_sample((size_t)maxSrc);
+    char* const ref = (char*)UT_malloc((size_t)maxDst);
+    char* const dst = (char*)UT_malloc((size_t)maxDst);
+    char* const dec = (char*)UT_malloc((size_t)maxSrc);
+    LZ4_stream_t* const st = newStream();
+    LZ4_stream_t* const stDest = newStream();
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(sizes); i++) {
+        int const sz = sizes[i];
+        int const bound = LZ4_compressBound(sz);
+        int const refSz = LZ4_compress_default(src, ref, sz, bound);
+        int cSz;
+        ASSERT(refSz > 0 && refSz <= bound);
+        /* Zero capacity must fail cleanly without touching the stream */
+        ASSERT_EQ(LZ4_compress_fast_extState_fastReset(st, src, dst, sz, 0, 1), 0);
+        /* Reused state (notLimited) must match fresh state byte-for-byte */
+        cSz = LZ4_compress_fast_extState_fastReset(st, src, dst, sz, bound, 1);
+        ASSERT_EQ(cSz, refSz);
+        ASSERT_MEMEQ(dst, ref, (size_t)refSz);
+        /* Exact capacity (limitedOutput) must also match; round-trip decode; exact-1 must fail */
+        cSz = LZ4_compress_fast_extState_fastReset(st, src, dst, sz, refSz, 1);
+        ASSERT_EQ(cSz, refSz);
+        ASSERT_MEMEQ(dst, ref, (size_t)refSz);
+        ASSERT_EQ(LZ4_decompress_safe(dst, dec, cSz, sz), sz);
+        ASSERT_MEMEQ(dec, src, (size_t)sz);
+        ASSERT_EQ(LZ4_compress_fast_extState_fastReset(st, src, dst, sz, refSz - 1, 1), 0);
+        /* destSize must agree on hash choice with fastReset */
+        {   int inSz = sz;
+            int const dSz = LZ4_compress_destSize_extState(stDest, src, dst, &inSz, refSz - 1, 1);
+            ASSERT(dSz > 0 && dSz < refSz && inSz < sz);
+            ASSERT_EQ(LZ4_decompress_safe(dst, dec, dSz, inSz), inSz);
+            ASSERT_MEMEQ(dec, src, (size_t)inSz);
+        }
+    }
+}
+
 /* a negative capacity is rejected, and nothing is written.
  * With 32-bit addresses, a heap buffer is usually below 2 GB : dst + INT_MIN wraps above dst */
 TEST(compress_negativeCapacity)

@@ -888,6 +888,15 @@ LZ4_FORCE_INLINE U32 LZ4_hashPosition(const void* const p, tableType_t const tab
 #endif
 }
 
+/* LZ4_hashPosition_ex() :
+ * Like LZ4_hashPosition(), with compile-time @useHash5 enabling 5-byte hashing
+ * for byU16 tables on 64-bit platforms (used for 8-64 KB inputs when MU >= 14). */
+LZ4_FORCE_INLINE U32 LZ4_hashPosition_ex(const void* const p, tableType_t const tableType, int const useHash5)
+{
+    if ((sizeof(reg_t)==8) && useHash5) return LZ4_hash5(LZ4_read_ARCH(p), tableType);
+    return LZ4_hashPosition(p, tableType);
+}
+
 LZ4_FORCE_INLINE void LZ4_clearHash(U32 h, void* tableBase, tableType_t const tableType)
 {
     switch (tableType)
@@ -1052,7 +1061,8 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
                  const int acceleration,
                  LZ4_resume_t* const suspend,      /* usingExtDict : stops when the dictionary is out of reach, saving its state */
                  const LZ4_resume_t* const resume, /* withPrefix64k : resumes such a compression */
-                 const int exact)                  /* see LZ4_EXCEEDS() */
+                 const int exact,                  /* see LZ4_EXCEEDS() */
+                 const int useHash5)               /* compile-time : 5-byte hash for byU16 on 64-bit */
 {
     int result;
     const BYTE* ip = resume ? resume->ip : (const BYTE*)source;
@@ -1127,8 +1137,13 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
     if (resume) goto _resume;
 
     /* First Byte */
-    LZ4_putPosition(ip, cctx->hashTable, tableType, base);
-    ip++; forwardH = LZ4_hashPosition(ip, tableType);
+    if (useHash5) {
+        U32 const h0 = LZ4_hashPosition_ex(ip, tableType, 1);
+        LZ4_putIndexOnHash((U32)(ip - base), h0, cctx->hashTable, tableType);
+    } else {
+        LZ4_putPosition(ip, cctx->hashTable, tableType, base);
+    }
+    ip++; forwardH = LZ4_hashPosition_ex(ip, tableType, useHash5);
 
     /* Main Loop */
     for ( ; ; ) {
@@ -1152,7 +1167,7 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
                 assert(ip < mflimitPlusOne);
 
                 match = LZ4_getPositionOnHash(h, cctx->hashTable, tableType);
-                forwardH = LZ4_hashPosition(forwardIp, tableType);
+                forwardH = LZ4_hashPosition_ex(forwardIp, tableType, useHash5);
                 LZ4_putPositionOnHash(ip, h, cctx->hashTable, tableType);
 
             } while ( (match+LZ4_DISTANCE_MAX < ip)
@@ -1197,7 +1212,7 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
                 } else {   /* single continuous memory segment */
                     match = base + matchIndex;
                 }
-                forwardH = LZ4_hashPosition(forwardIp, tableType);
+                forwardH = LZ4_hashPosition_ex(forwardIp, tableType, useHash5);
                 LZ4_putIndexOnHash(curIndex, h, cctx->hashTable, tableType);
 
                 DEBUGLOG(7, "candidate at pos=%u  (offset=%u \n", matchIndex, curIndex - matchIndex);
@@ -1328,7 +1343,7 @@ _next_match:
                         const BYTE* ptr;
                         DEBUGLOG(5, "Clearing %u positions", (U32)(filledIp - (ip - 1) + 1));
                         for (ptr = ip - 1; ptr <= filledIp; ++ptr) {
-                            U32 const h = LZ4_hashPosition(ptr, tableType);
+                            U32 const h = LZ4_hashPosition_ex(ptr, tableType, useHash5);
                             LZ4_clearHash(h, cctx->hashTable, tableType);
                         }
                     }
@@ -1373,9 +1388,9 @@ _resume:
          * it breaks chains of short matches, which the table alone can produce on periodic data. */
         if (tableType == byPtr) {
 
-            U32 const hPrev = LZ4_hashPosition(ip-1, tableType);
+            U32 const hPrev = LZ4_hashPosition_ex(ip-1, tableType, useHash5);
             const BYTE* const prev = LZ4_getPositionOnHash(hPrev, cctx->hashTable, tableType);
-            U32 const h = LZ4_hashPosition(ip, tableType);
+            U32 const h = LZ4_hashPosition_ex(ip, tableType, useHash5);
             LZ4_putPositionOnHash(ip-1, hPrev, cctx->hashTable, tableType);
             match = LZ4_getPositionOnHash(h, cctx->hashTable, tableType);
             if ((prev+1+LZ4_DISTANCE_MAX >= ip) && LZ4_match8(prev+1, ip)) match = prev+1;
@@ -1386,9 +1401,9 @@ _resume:
 
         } else {   /* byU32, byU16 */
 
-            U32 const h = LZ4_hashPosition(ip, tableType);
+            U32 const h = LZ4_hashPosition_ex(ip, tableType, useHash5);
             U32 const curIndex = (U32)(ip-base);
-            U32 const hPrev = LZ4_hashPosition(ip-1, tableType);
+            U32 const hPrev = LZ4_hashPosition_ex(ip-1, tableType, useHash5);
             U32 prevIndex = LZ4_getIndexOnHash(hPrev, cctx->hashTable, tableType);
             U32 matchIndex;
             LZ4_putIndexOnHash(curIndex-1, hPrev, cctx->hashTable, tableType);
@@ -1441,7 +1456,7 @@ _resume:
         }
 
         /* Prepare next loop */
-        forwardH = LZ4_hashPosition(++ip, tableType);
+        forwardH = LZ4_hashPosition_ex(++ip, tableType, useHash5);
 
     }
 
@@ -1490,7 +1505,7 @@ LZ4_FORCE_NOINLINE int LZ4_compress_resumeWithPrefix(LZ4_stream_t_internal* cctx
                  const LZ4_resume_t* state)
 {
     return LZ4_compress_generic_validated(cctx, src, dst, srcSize, NULL, dstCapacity, limitedOutput,
-                byU32, withPrefix64k, noDictIssue, acceleration, NULL, state, 0);
+                byU32, withPrefix64k, noDictIssue, acceleration, NULL, state, 0, 0);
 }
 
 /** LZ4_compress_generic() :
@@ -1536,7 +1551,7 @@ LZ4_FORCE_INLINE int LZ4_compress_generic(
         assert(outputDirective != fillOutput);
         state.ip = NULL;
         result = LZ4_compress_generic_validated(cctx, src, dst, srcSize, inputConsumed, dstCapacity, outputDirective,
-                    tableType, usingExtDict, noDictIssue, acceleration, &state, NULL, exact);
+                    tableType, usingExtDict, noDictIssue, acceleration, &state, NULL, exact, 0);
         if (state.ip == NULL) return result;   /* completed (or failed) in extDict mode */
         /* notLimited : dst is presumed large enough for LZ4_compressBound() */
         return LZ4_compress_resumeWithPrefix(cctx, src, dst, srcSize,
@@ -1547,7 +1562,16 @@ LZ4_FORCE_INLINE int LZ4_compress_generic(
     return LZ4_compress_generic_validated(cctx, src, dst, srcSize,
                 inputConsumed, /* only written into if outputDirective == fillOutput */
                 dstCapacity, outputDirective,
-                tableType, dictDirective, dictIssue, acceleration, NULL, NULL, exact);
+                tableType, dictDirective, dictIssue, acceleration, NULL, NULL, exact, 0);
+}
+
+/* 5-byte hashing in byU16 (64-bit, >= 8K slots) improves speed and ratio for
+ * 8-64 KB independent blocks while keeping hash4 on small inputs (< 8 KB)
+ * and reused tables (dictSmall, < LZ4_CLEAR_TABLE_THRESHOLD). */
+LZ4_FORCE_INLINE int LZ4_useU16Hash5(int srcSize)
+{
+    return (sizeof(reg_t)==8) && (LZ4_MEMORY_USAGE >= 14)
+        && (srcSize >= 8 KB) && (srcSize >= LZ4_CLEAR_TABLE_THRESHOLD);
 }
 
 
@@ -1579,6 +1603,13 @@ LZ4_FORCE_INLINE int LZ4_compress_fastReset_generic(
                  const int acceleration)
 {
     if (srcSize < LZ4_64Klimit) {
+        if (LZ4_useU16Hash5(srcSize)) {
+            if (outputDirective != notLimited && dstCapacity <= 0) return 0;
+            assert(src != NULL);
+            LZ4_prepareTable(ctx, srcSize, byU16);
+            assert(ctx->currentOffset == 0);
+            return LZ4_compress_generic_validated(ctx, src, dst, srcSize, NULL, dstCapacity, outputDirective, byU16, noDict, noDictIssue, acceleration, NULL, NULL, 0, 1);
+        }
         LZ4_prepareTable(ctx, srcSize, byU16);
         if (ctx->currentOffset) {  /* table re-used : stale entries must be rejected */
             return LZ4_compress_generic(ctx, src, dst, srcSize, NULL, dstCapacity, outputDirective, byU16, noDict, dictSmall, acceleration, 0);
@@ -1706,6 +1737,11 @@ static int LZ4_compress_destSize_extState_internal(LZ4_stream_t* state, const ch
         return LZ4_compress_fastReset_unguarded(state, src, dst, *srcSizePtr, targetDstSize, acceleration);   /* dst holds LZ4_compressBound(srcSize) : no guard needed */
     } else {
         if (*srcSizePtr < LZ4_64Klimit) {
+            if (LZ4_useU16Hash5(*srcSizePtr)) {
+                if (targetDstSize <= 0) return 0;
+                assert(src != NULL);
+                return LZ4_compress_generic_validated(&state->internal_donotuse, src, dst, *srcSizePtr, srcSizePtr, targetDstSize, fillOutput, byU16, noDict, noDictIssue, acceleration, NULL, NULL, 0, 1);
+            }
             return LZ4_compress_generic(&state->internal_donotuse, src, dst, *srcSizePtr, srcSizePtr, targetDstSize, fillOutput, byU16, noDict, noDictIssue, acceleration, 0);
         } else {
             return LZ4_compress_generic(&state->internal_donotuse, src, dst, *srcSizePtr, srcSizePtr, targetDstSize, fillOutput, LZ4_largeInputTableType(src), noDict, noDictIssue, acceleration, 0);
