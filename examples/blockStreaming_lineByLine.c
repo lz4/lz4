@@ -95,7 +95,8 @@ static void test_decompress(
     assert(outFp != NULL); assert(inpFp != NULL);
 
     LZ4_streamDecode_t* const lz4StreamDecode = LZ4_createStreamDecode();
-    char* const cmpBuf = (char*) malloc(LZ4_COMPRESSBOUND(messageMaxBytes));
+    const size_t cmpBufBytes = LZ4_COMPRESSBOUND(messageMaxBytes);
+    char* const cmpBuf = (char*) malloc(cmpBufBytes);
     char* const decBuf = (char*) malloc(ringBufferBytes);
     int decOffset = 0;
 
@@ -104,7 +105,8 @@ static void test_decompress(
         uint16_t cmpBytes = 0;
 
         if (read_uint16(inpFp, &cmpBytes) != 1) break;
-        if (cmpBytes == 0) break;
+        /* the block size comes from the stream : it must fit in cmpBuf */
+        if (cmpBytes == 0 || (size_t) cmpBytes > cmpBufBytes) break;
         if (read_bin(inpFp, cmpBuf, cmpBytes) != cmpBytes) break;
 
         {

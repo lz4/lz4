@@ -92,7 +92,8 @@ void test_decompress(FILE* outFp, FILE* inpFp)
 
         {
             const size_t readCount0 = read_int(inpFp, &cmpBytes);
-            if(readCount0 != 1 || cmpBytes <= 0) {
+            /* the block size comes from the stream : it must fit in cmpBuf */
+            if(readCount0 != 1 || cmpBytes <= 0 || (size_t) cmpBytes > sizeof(cmpBuf)) {
                 break;
             }
 

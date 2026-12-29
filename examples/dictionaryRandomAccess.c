@@ -152,6 +152,8 @@ void test_decompress(FILE* outFp, FILE* inpFp, void *dict, int dictSize, int off
         char cmpBuf[LZ4_COMPRESSBOUND(BLOCK_BYTES)];
         /* The difference in offsets is the size of the block */
         int  cmpBytes = offsets[currentBlock + 1] - offsets[currentBlock];
+        /* the offsets come from the stream : the block must fit in cmpBuf */
+        if(cmpBytes <= 0 || (size_t)cmpBytes > sizeof(cmpBuf)) { exit(4); }
         {
             const size_t read = read_bin(inpFp, cmpBuf, (size_t)cmpBytes);
             if(read != (size_t)cmpBytes) { exit(4); }
