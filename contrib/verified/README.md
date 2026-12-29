@@ -139,7 +139,7 @@ make test       # builds C reference tools + proof gate + unit tests + different
 make test-proofs
 make test-unit
 make test-differential
-make test-c-proof   # extracts lib/lz4.c and checks all 72 ProofCert theorems + leanchecker
+make test-c-proof   # extracts lib/lz4.c and checks all 78 ProofCert theorems + leanchecker
 ```
 
 Override toolchain paths if needed:
