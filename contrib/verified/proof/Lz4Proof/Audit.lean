@@ -5,6 +5,7 @@ import Lz4Proof.ReadLE16
 import Lz4Proof.WildCopy
 import Lz4Proof.MemcpyUsingOffset
 import Lz4Proof.Decompress64k.Entry
+import Lz4Proof.DecompressNoDict.Entry
 import Lz4Proof.PublicAPIs
 import Lz4Proof.SpecBridge
 import Lz4Proof.Compress.Scalar
@@ -58,6 +59,12 @@ open Lz4Proof in
   Decompress64k.LZ4_decompress_generic_64k_ok
   Decompress64k.LZ4_decompress_safe_withPrefix64k_ok
   Decompress64k.LZ4_decompress_safe_partial_withPrefix64k_ok
+  DecompressNoDict.LZ4_decompress_fastloop_noDict_ok
+  DecompressNoDict.LZ4_decompress_generic_noDict_ok
+  DecompressNoDict.LZ4_decompress_safe_ok
+  DecompressNoDict.LZ4_decompress_safe_partial_ok
+  DecompressNoDict.LZ4_decompress_safe_withSmallPrefix_ok
+  DecompressNoDict.LZ4_decompress_safe_partial_withSmallPrefix_ok
   LZ4_decoderRingBufferSize_ok
   LZ4_decompress_safe_usingDict_ok
   LZ4_decompress_safe_partial_usingDict_ok
@@ -68,6 +75,10 @@ open Lz4Proof in
   lz4DecodesPartialBlock_implies_decodeBlockPartial_loose
   LZ4_decompress_safe_withPrefix64k_ok_spec
   LZ4_decompress_safe_partial_withPrefix64k_ok_spec
+  LZ4_decompress_safe_ok_spec
+  LZ4_decompress_safe_partial_ok_spec
+  LZ4_decompress_safe_withSmallPrefix_ok_spec
+  LZ4_decompress_safe_partial_withSmallPrefix_ok_spec
   LZ4_decompress_safe_usingDict_ok_spec
   LZ4_decompress_safe_partial_usingDict_ok_spec
   LZ4_decompress_safe_continue_ok_spec

@@ -223,4 +223,152 @@ theorem lz4DecodesBlock_implies_partial {prefix_ src out : List UInt8} {maxOut :
     have hmin : min (min ll (src.length - ipAfterLL)) (maxOut - mid.length) = ll := by omega
     rw [hmin]; right; omega
 
+/-! ## Handoff from arbitrary prefix to 64 KB prefix (`noDict` → `withPrefix64k`) -/
+
+/-- Dropping an arbitrary prefix of `hist` beyond `offset` bytes from the end does not change `applyMatch`. -/
+theorem applyMatch_drop_prefix {hist : List UInt8} {k offset ml : Nat}
+    (hk : k + offset ≤ hist.length) :
+    applyMatch (hist.drop k) offset ml = applyMatch hist offset ml := by
+  unfold applyMatch
+  split
+  · rfl
+  · rw [List.length_drop, List.drop_drop]
+    have heq : k + (hist.length - k - offset) = hist.length - offset := by omega
+    rw [heq]
+
+/-- `DecodeLen` on `src.drop base` shifts directly to `src` at offset `base + i`. -/
+theorem decodeLen_of_drop {src : List UInt8} {base nib i len i' : Nat}
+    (h : DecodeLen (src.drop base) nib i len i') :
+    DecodeLen src nib (base + i) len (base + i') := by
+  unfold DecodeLen at h ⊢
+  by_cases hlt : nib < 15
+  · simp only [hlt, ite_true] at h ⊢
+    rcases h with ⟨rfl, rfl⟩
+    exact ⟨rfl, rfl⟩
+  · simp only [hlt, ite_false] at h ⊢
+    rcases h with ⟨addl, consumed, hrvl, hlen, hi'⟩
+    rw [List.drop_drop] at hrvl
+    exact ⟨addl, consumed, hrvl, hlen, by omega⟩
+
+/-- One `Lz4SeqStep` over the trailing 65535-byte window of `prefix_ ++ mid` and `src.drop base`
+    lifts directly to a `Lz4SeqStep` over `prefix_` and `src`. -/
+theorem lz4SeqStep_handoff64k {prefix_ src mid out out' : List UInt8} {base i i' : Nat}
+    (h64 : 65535 ≤ (prefix_ ++ mid).length)
+    (hstep : Lz4SeqStep ((prefix_ ++ mid).drop ((prefix_ ++ mid).length - 65535))
+      (src.drop base) i out i' out') :
+    Lz4SeqStep prefix_ src (base + i) (mid ++ out) (base + i') (mid ++ out') := by
+  rcases hstep with ⟨tok, ll, ipAfterLL, b0, b1, ml, ipAfterML,
+    hi, htok, hdecLL, hbo, hb0, hb1, hdecML, hml4, hipML, hoff, rfl, hout'⟩
+  have hdrop_len : (src.drop base).length = src.length - base := List.length_drop
+  have hbase_le : base ≤ src.length := by omega
+  have htok' : src[base + i]? = some tok := by simpa [List.getElem?_drop] using htok
+  have hb0' : src[base + ipAfterLL + ll]? = some b0 := by
+    simpa [List.getElem?_drop, Nat.add_assoc] using hb0
+  have hb1' : src[base + ipAfterLL + ll + 1]? = some b1 := by
+    simpa [List.getElem?_drop, Nat.add_assoc] using hb1
+  have hdecLL' : DecodeLen src (tok.toNat / 16) (base + i + 1) ll (base + ipAfterLL) := by
+    simpa [Nat.add_assoc] using decodeLen_of_drop hdecLL
+  have hdecML' : DecodeLen src (tok.toNat % 16) (base + ipAfterLL + ll + 2) (ml - 4) (base + i') := by
+    simpa [Nat.add_assoc] using decodeLen_of_drop hdecML
+  have hlits_eq : ((src.drop base).drop ipAfterLL).take ll = (src.drop (base + ipAfterLL)).take ll := by
+    rw [List.drop_drop]
+  let k := (prefix_ ++ mid).length - 65535
+  have hhist_eq : (prefix_ ++ mid).drop k ++ out ++ (src.drop (base + ipAfterLL)).take ll =
+      (prefix_ ++ (mid ++ out) ++ (src.drop (base + ipAfterLL)).take ll).drop k := by
+    have hk_le : k ≤ (prefix_ ++ mid).length := Nat.sub_le _ _
+    have h1 : (prefix_ ++ (mid ++ out) ++ (src.drop (base + ipAfterLL)).take ll) =
+        (prefix_ ++ mid) ++ (out ++ (src.drop (base + ipAfterLL)).take ll) := by
+      simp only [List.append_assoc]
+    rw [h1, List.drop_append_of_le_length hk_le, List.append_assoc]
+  have hoff_lt : readLE16Nat b0 b1 ≤ 65535 := by
+    unfold readLE16Nat
+    have h0 := b0.toNat_lt
+    have h1 := b1.toNat_lt
+    omega
+  have hk_off : k + readLE16Nat b0 b1 ≤
+      (prefix_ ++ (mid ++ out) ++ (src.drop (base + ipAfterLL)).take ll).length := by
+    dsimp only [k]
+    simp only [List.length_append] at h64 ⊢
+    omega
+  have ham : applyMatch ((prefix_ ++ mid).drop k ++ out ++ ((src.drop base).drop ipAfterLL).take ll)
+      (readLE16Nat b0 b1) ml =
+      applyMatch (prefix_ ++ (mid ++ out) ++ (src.drop (base + ipAfterLL)).take ll)
+        (readLE16Nat b0 b1) ml := by
+    rw [hlits_eq, hhist_eq]
+    exact applyMatch_drop_prefix hk_off
+  refine ⟨tok, ll, base + ipAfterLL, b0, b1, ml, base + i',
+    by omega, htok', hdecLL', by omega, hb0', hb1', hdecML', hml4, by omega, ?_, rfl, ?_⟩
+  · simp only [List.length_append] at h64 ⊢; omega
+  · rw [hout', ham, hlits_eq]
+    simp only [List.append_assoc]
+
+/-- Lift a sequence of `Lz4Steps` after a 64 KB handoff at `(base, mid)`. -/
+theorem lz4Steps_handoff64k {prefix_ src mid remOut : List UInt8} {base remIp : Nat}
+    (hpref : Lz4Steps prefix_ src 0 [] base mid)
+    (h64 : 65535 ≤ (prefix_ ++ mid).length)
+    (hrem : Lz4Steps ((prefix_ ++ mid).drop ((prefix_ ++ mid).length - 65535))
+      (src.drop base) 0 [] remIp remOut) :
+    Lz4Steps prefix_ src 0 [] (base + remIp) (mid ++ remOut) := by
+  induction hrem with
+  | refl => simpa using hpref
+  | @step ip₂ out₂ ip₃ out₃ _ hstep ih =>
+    exact .step ih (lz4SeqStep_handoff64k h64 hstep)
+
+/-- Lift a complete `Lz4DecodesBlock` after a 64 KB handoff at `(base, mid)`. -/
+theorem lz4DecodesBlock_handoff64k {prefix_ src mid remOut : List UInt8} {base : Nat}
+    (hpref : Lz4Steps prefix_ src 0 [] base mid)
+    (h64 : 65535 ≤ (prefix_ ++ mid).length)
+    (hrem : Lz4DecodesBlock ((prefix_ ++ mid).drop ((prefix_ ++ mid).length - 65535))
+      (src.drop base) remOut) :
+    Lz4DecodesBlock prefix_ src (mid ++ remOut) := by
+  rcases hrem with ⟨remIp, remMid, hsteps, tok, ll, ipAfterLL, hi, htok, hdecLL, hend, hout⟩
+  have hdrop_len : (src.drop base).length = src.length - base := List.length_drop
+  have hbase_le : base ≤ src.length := by omega
+  refine ⟨base + remIp, mid ++ remMid, lz4Steps_handoff64k hpref h64 hsteps,
+    tok, ll, base + ipAfterLL, by omega,
+    by simpa [List.getElem?_drop] using htok,
+    by simpa [Nat.add_assoc] using decodeLen_of_drop hdecLL,
+    by omega, ?_⟩
+  rw [hout, List.drop_drop, List.append_assoc]
+
+/-- Lift a partial `Lz4DecodesPartialBlock` after a 64 KB handoff at `(base, mid)` with remaining
+    capacity `maxOut - mid.length` (where `mid.length < maxOut`). -/
+theorem lz4DecodesPartialBlock_handoff64k {prefix_ src mid remOut : List UInt8}
+    {base maxOut : Nat}
+    (hpref : Lz4Steps prefix_ src 0 [] base mid)
+    (h64 : 65535 ≤ (prefix_ ++ mid).length)
+    (hcap : mid.length < maxOut)
+    (hrem : Lz4DecodesPartialBlock ((prefix_ ++ mid).drop ((prefix_ ++ mid).length - 65535))
+      (src.drop base) (maxOut - mid.length) remOut) :
+    Lz4DecodesPartialBlock prefix_ src maxOut (mid ++ remOut) := by
+  rcases hrem with ⟨hzero, _⟩ | ⟨remIp, remMid, hsteps, hlast⟩
+  · omega
+  · refine Or.inr ⟨base + remIp, mid ++ remMid, lz4Steps_handoff64k hpref h64 hsteps, ?_⟩
+    rcases hlast with ⟨tok, ll, ipAfterLL, hi, htok, hdecLL, hipLe, hout, hstop⟩ |
+      ⟨ip', fullOut, hstep, hge, hout⟩
+    · left
+      have hdrop_len : (src.drop base).length = src.length - base := List.length_drop
+      have hbase_le : base ≤ src.length := by omega
+      refine ⟨tok, ll, base + ipAfterLL, by omega,
+        by simpa [List.getElem?_drop] using htok,
+        by simpa [Nat.add_assoc] using decodeLen_of_drop hdecLL,
+        by omega, ?_, ?_⟩
+      · have hmin : min (min ll (src.length - (base + ipAfterLL))) (maxOut - (mid ++ remMid).length) =
+            min (min ll ((src.drop base).length - ipAfterLL)) (maxOut - mid.length - remMid.length) := by
+          simp only [List.length_append, hdrop_len]; omega
+        rw [hmin, hout, List.drop_drop, List.append_assoc]
+      · have hmin : min (min ll (src.length - (base + ipAfterLL))) (maxOut - (mid ++ remMid).length) =
+            min (min ll ((src.drop base).length - ipAfterLL)) (maxOut - mid.length - remMid.length) := by
+          simp only [List.length_append, hdrop_len]; omega
+        rw [hmin]
+        simp only [List.length_append, hdrop_len] at hstop ⊢
+        omega
+    · right
+      refine ⟨base + ip', mid ++ fullOut, lz4SeqStep_handoff64k h64 hstep, ?_, ?_⟩
+      · simp only [List.length_append]; omega
+      · rw [hout, List.take_append]
+        have hlen : maxOut - mid.length = maxOut - mid.length := rfl
+        have hmid_take : mid.take maxOut = mid := List.take_of_length_le (by omega)
+        rw [hmid_take]
+
 end Lz4Proof

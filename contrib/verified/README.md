@@ -120,7 +120,7 @@ Exit codes: `0` valid/decoded, `1` rejected (reason printed to stderr),
 | `tools/lz4_block_ref.c` | Minimal C90 driver calling `lib/lz4.c` and `lib/lz4hc.c` directly |
 | `scripts/check_axioms.*` | Proof gate: kernel check + theorem discovery + `#print axioms` + source scan |
 | `scripts/run_*_tests.sh` | Unit and differential test suites |
-| `proof/` | ProofCert formal verification of `lib/lz4.c` (`withPrefix64k` full & partial) bridged to `spec/Lz4/Block.lean` |
+| `proof/` | ProofCert formal verification of `lib/lz4.c` (`noDict`, `withSmallPrefix`, and `withPrefix64k`, full & partial) bridged to `spec/Lz4/Block.lean` |
 | `Makefile` | `make` builds `Lz4Decoder`; `make test` runs spec gates & differential tests; `make test-c-proof` runs the C proof |
 
 ## Dependencies
@@ -139,7 +139,7 @@ make test       # builds C reference tools + proof gate + unit tests + different
 make test-proofs
 make test-unit
 make test-differential
-make test-c-proof   # extracts lib/lz4.c and checks all 62 ProofCert theorems + leanchecker
+make test-c-proof   # extracts lib/lz4.c and checks all 72 ProofCert theorems + leanchecker
 ```
 
 Override toolchain paths if needed:
@@ -176,11 +176,11 @@ When updating `proof/` for a `lib/lz4.c` change, **do not weaken**:
 2. Run `make -C contrib/verified test-c-proof` to see which Lean modules fail.
    Typical mapping between `lib/lz4.c` and `proof/Lz4Proof/`:
    * Local variable additions/reordering in `LZ4_decompress_generic`:
-     `Decompress64k/State.lean` (frame slot count and `frame64k` indices) and
-     `Decompress64k/Safe{Match,Loop,Decode}.lean`.
-   * Fast-loop (`LZ4_FAST_DEC_LOOP`) changes: `Decompress64k/FastLoop.lean`
-     and `Decompress64k/Entry.lean`.
-   * Safe-loop changes: `Decompress64k/Safe{Match,Loop,Decode}.lean`.
+     `Decompress{64k,NoDict}/State.lean` (frame slot count and indices) and
+     `Decompress{64k,NoDict}/Safe{Match,Loop,Decode}.lean`.
+   * Fast-loop (`LZ4_FAST_DEC_LOOP`) changes: `Decompress{64k,NoDict}/FastLoop.lean`
+     and `Decompress{64k,NoDict}/Entry.lean`.
+   * Safe-loop changes: `Decompress{64k,NoDict}/Safe{Match,Loop,Decode}.lean`.
    * Decoder helpers: `ReadLE16.lean`, `ReadVarLen.lean`, `WildCopy.lean`,
      `MemcpyUsingOffset.lean`, `CopyMatchExact.lean`, `CopyExtDictMatch.lean`.
 3. Inspect the generated `proof/Lz4Proof/Program/Lz4Src.lean` to match exact
