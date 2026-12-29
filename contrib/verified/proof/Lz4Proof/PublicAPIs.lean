@@ -29,16 +29,16 @@ private theorem frameCheck_ringBufferSize :
 private theorem entryCheck_ringBufferSize :
     entryCheck ge.genvCenv fn_LZ4_decoderRingBufferSize = true := by with_unfolding_all rfl
 
-private theorem frameCheck_usingDict :
+theorem frameCheck_usingDict :
     frameCheck ge.genvCenv fn_LZ4_decompress_safe_usingDict = true := by with_unfolding_all rfl
 
-private theorem entryCheck_usingDict :
+theorem entryCheck_usingDict :
     entryCheck ge.genvCenv fn_LZ4_decompress_safe_usingDict = true := by with_unfolding_all rfl
 
-private theorem frameCheck_partial_usingDict :
+theorem frameCheck_partial_usingDict :
     frameCheck ge.genvCenv fn_LZ4_decompress_safe_partial_usingDict = true := by with_unfolding_all rfl
 
-private theorem entryCheck_partial_usingDict :
+theorem entryCheck_partial_usingDict :
     entryCheck ge.genvCenv fn_LZ4_decompress_safe_partial_usingDict = true := by with_unfolding_all rfl
 
 private theorem frameCheck_setStreamDecode :
@@ -47,10 +47,10 @@ private theorem frameCheck_setStreamDecode :
 private theorem entryCheck_setStreamDecode :
     entryCheck ge.genvCenv fn_LZ4_setStreamDecode = true := by with_unfolding_all rfl
 
-private theorem frameCheck_safe_continue :
+theorem frameCheck_safe_continue :
     frameCheck ge.genvCenv fn_LZ4_decompress_safe_continue = true := by with_unfolding_all rfl
 
-private theorem entryCheck_safe_continue :
+theorem entryCheck_safe_continue :
     entryCheck ge.genvCenv fn_LZ4_decompress_safe_continue = true := by with_unfolding_all rfl
 
 /-- Helper: preserve `Decompress64kValid` across a frame-entry allocation (`m₀ → m1`). -/
@@ -83,7 +83,7 @@ private theorem decompress64kValid_of_entry {f : CompCert.Function} {e : CEnv}
     exact ⟨hlink0.rangePerm hwf₀ hw fun _ _ _ => trivial, hbd⟩
 
 /-- Helper: `(void)0;` statement step. -/
-private theorem step_void_zero {c : Ctx} {Q : Trace → Val → Mem → Prop} {n : Nat}
+theorem step_void_zero {c : Ctx} {Q : Trace → Val → Mem → Prop} {n : Nat}
     {f : CompCert.Function} {k : Cont} {e : CEnv} {m : Mem}
     (hw : Wp c Q n E0 (.State f .Sskip k e m)) :
     Wp c Q n E0 (.State f (.Sdo (.Ecast (.Eval (.Vint (Wrd.repr 32 0)) T17) T12)) k e m) :=
@@ -92,7 +92,7 @@ private theorem step_void_zero {c : Ctx} {Q : Trace → Val → Mem → Prop} {n
       (hev := ev_cast (.esr_val _ _) rfl) (wp_det det_val_do hw))
 
 /-- Signed 32-bit comparison helper (`<`, `<=`, `==`, `>`, `>=`). -/
-private theorem sem_i32_cmp (ce : CompositeEnv) (op : BinaryOperation) (c : Comparison)
+theorem sem_i32_cmp (ce : CompositeEnv) (op : BinaryOperation) (c : Comparison)
     (hop : (op = .Olt ∧ c = .Clt) ∨ (op = .Ole ∧ c = .Cle) ∨
            (op = .Oeq ∧ c = .Ceq) ∨ (op = .Ogt ∧ c = .Cgt) ∨ (op = .Oge ∧ c = .Cge))
     {a b : Int} (ha : -2 ^ 31 ≤ a ∧ a < 2 ^ 31) (hb : -2 ^ 31 ≤ b ∧ b < 2 ^ 31) (m : Mem) :
@@ -140,7 +140,7 @@ private theorem sem_i32_cmp (ce : CompositeEnv) (op : BinaryOperation) (c : Comp
     · simp [h, show a < b by omega]
 
 /-- Pointer equality on `T19` (`char*`) for identical weakly valid pointers. -/
-private theorem semEq_T19_refl (ce : CompositeEnv) {m : Mem} {b : Block} {ofs : Nat}
+theorem semEq_T19_refl (ce : CompositeEnv) {m : Mem} {b : Block} {ofs : Nat}
     (hbound : (ofs : Int) < 2 ^ 64)
     (hw : Mem.weakValidPointer m b ofs = true) :
     semBinaryOperation ce .Oeq
@@ -155,7 +155,7 @@ private theorem semEq_T19_refl (ce : CompositeEnv) {m : Mem} {b : Block} {ofs : 
   exact h
 
 /-- Pointer addition `ptr + int32` on `T19` (`char*`, element size 1). -/
-private theorem semAdd_T19_i32 (ce : CompositeEnv) {m : Mem} {b : Block}
+theorem semAdd_T19_i32 (ce : CompositeEnv) {m : Mem} {b : Block}
     {base : Nat} {d : Int} (hd : -2 ^ 31 ≤ d ∧ d < 2 ^ 31) :
     semBinaryOperation ce .Oadd
       (.Vptr b (Ptrofs.repr base)) T19
@@ -749,19 +749,19 @@ private theorem uoff_sd_internal :
     unionFieldOffset ge.genvCenv 6215048161380034099522811057618 co_sd_union.coMembers = .OK (0, .Full) := by
   with_unfolding_all rfl
 
-private theorem foff_sd_extDict :
+theorem foff_sd_extDict :
     fieldOffset ge.genvCenv 6876359183243822094414 co_sd_internal.coMembers = .OK (0, .Full) := by
   with_unfolding_all rfl
 
-private theorem foff_sd_prefixEnd :
+theorem foff_sd_prefixEnd :
     fieldOffset ge.genvCenv 21777512795006681 co_sd_internal.coMembers = .OK (8, .Full) := by
   with_unfolding_all rfl
 
-private theorem foff_sd_extDictSize :
+theorem foff_sd_extDictSize :
     fieldOffset ge.genvCenv 90563687357320386638 co_sd_internal.coMembers = .OK (16, .Full) := by
   with_unfolding_all rfl
 
-private theorem foff_sd_prefixSize :
+theorem foff_sd_prefixSize :
     fieldOffset ge.genvCenv 1415057619352872665 co_sd_internal.coMembers = .OK (24, .Full) := by
   with_unfolding_all rfl
 
@@ -790,7 +790,7 @@ def StreamDecodeState (m : Mem) (bStream : Block) (sOff : Nat)
 
 /-- Helper: storing a 64-bit value (`Mptr` or `Mint64`) into one of the four 8-byte fields
     at `(sOff : Int) + delta` (`delta ∈ {0, 8, 16, 24}`) succeeds when `StreamWritable`. -/
-private theorem stream_store_exists {m : Mem} {bStream : Block} {sOff : Nat} {delta : Int}
+theorem stream_store_exists {m : Mem} {bStream : Block} {sOff : Nat} {delta : Int}
     {chunk : MemoryChunk} (hch : chunk = .Mptr ∨ chunk = .Mint64)
     (hdelta : delta = 0 ∨ delta = 8 ∨ delta = 16 ∨ delta = 24)
     (hW : StreamWritable m bStream sOff) (v : Val) :
@@ -819,7 +819,7 @@ private theorem stream_store_exists {m : Mem} {bStream : Block} {sOff : Nat} {de
 
 /-- Helper: a store into one 8-byte field at `(sOff : Int) + dStore` preserves any other
     8-byte field at `(sOff : Int) + dLoad` (`dLoad ≠ dStore`, both multiples of 8). -/
-private theorem stream_load_other {m m' : Mem} {bStream : Block} {sOff : Nat}
+theorem stream_load_other {m m' : Mem} {bStream : Block} {sOff : Nat}
     {dStore dLoad : Int} {cStore cLoad : MemoryChunk} {vStore vLoad : Val}
     (hcS : cStore = .Mptr ∨ cStore = .Mint64) (hcL : cLoad = .Mptr ∨ cLoad = .Mint64)
     (hdS : dStore = 0 ∨ dStore = 8 ∨ dStore = 16 ∨ dStore = 24)
@@ -837,13 +837,13 @@ private theorem stream_load_other {m m' : Mem} {bStream : Block} {sOff : Nat}
     (try exact absurd rfl hne) <;> first | exact Or.inl (by omega) | exact Or.inr (by omega)
 
 /-- Helper: `Ptrofs.unsigned (Ptrofs.repr ((sOff : Int) + delta)) = (sOff : Int) + delta`. -/
-private theorem ptrofs_unsigned_sd {sOff : Nat} {delta : Int}
+theorem ptrofs_unsigned_sd {sOff : Nat} {delta : Int}
     (hbd : (sOff : Int) + 32 < 2 ^ 64) (hd : 0 ≤ delta ∧ delta ≤ 24) :
     Ptrofs.unsigned (Ptrofs.repr ((sOff : Int) + delta)) = (sOff : Int) + delta :=
   LibMem.unsigned_repr64 (by omega) (by omega)
 
 /-- Helper: `StreamWritable` is preserved by any `Mem.store` on any block/chunk. -/
-private theorem streamWritable_of_store {m m' : Mem} {bStream : Block} {sOff : Nat}
+theorem streamWritable_of_store {m m' : Mem} {bStream : Block} {sOff : Nat}
     {chunk : MemoryChunk} {b : Block} {o : Int} {v : Val}
     (hW : StreamWritable m bStream sOff) (hst : Mem.store chunk m b o v = some m') :
     StreamWritable m' bStream sOff := by
@@ -852,7 +852,7 @@ private theorem streamWritable_of_store {m m' : Mem} {bStream : Block} {sOff : N
   rw [Mem.rangePerm_store hst]; exact hrp
 
 /-- Helper: `StreamWritable` is preserved by any `PermsGe (fun _ _ => True) m m'`. -/
-private theorem streamWritable_of_permsGe {m m' : Mem} {bStream : Block} {sOff : Nat}
+theorem streamWritable_of_permsGe {m m' : Mem} {bStream : Block} {sOff : Nat}
     (hW : StreamWritable m bStream sOff) (hK : PermsGe (fun _ _ => True) m m')
     (hnb : m.nextblock ≤ m'.nextblock) :
     StreamWritable m' bStream sOff := by
@@ -863,7 +863,7 @@ private theorem streamWritable_of_permsGe {m m' : Mem} {bStream : Block} {sOff :
   exact hK bStream o .Cur .Writable trivial (hrp o ho1 ho2)
 
 /-- Helper: lvalue evaluation of `&LZ4_streamDecode->internal_donotuse` (`T56`). -/
-private theorem ev_addrof_internal {e : CEnv} {m : Mem} {bStream : Block} {sOff : Nat}
+theorem ev_addrof_internal {e : CEnv} {m : Mem} {bStream : Block} {sOff : Nat}
     (hev_sd : Cstrategy.EvalSimpleRvalue ge e m
       (.Evalof (.Evar 96818090936435788305340583791 T53) T53)
       (.Vptr bStream (Ptrofs.repr sOff))) :
@@ -890,7 +890,7 @@ private theorem ev_addrof_internal {e : CEnv} {m : Mem} {bStream : Block} {sOff 
   exact ev_addrof hlv_field
 
 /-- Helper: lvalue evaluation of `lz4sd->field` at offset `delta`. -/
-private theorem lv_sd_field {e : CEnv} {m : Mem} {bStream : Block} {sOff : Nat} {delta : Int}
+theorem lv_sd_field {e : CEnv} {m : Mem} {bStream : Block} {sOff : Nat} {delta : Int}
     {fId : Ident} {fTy : CType}
     (hev_lz4sd : Cstrategy.EvalSimpleRvalue ge e m (.Evalof (.Evar 1299204309 T56) T56)
       (.Vptr bStream (Ptrofs.repr sOff)))
@@ -913,7 +913,7 @@ private theorem lv_sd_field {e : CEnv} {m : Mem} {bStream : Block} {sOff : Nat} 
   rwa [hadd] at h
 
 /-- Unsigned 64-bit vs signed 32-bit comparison (`==` and `>=`) for `size_t` vs non-negative `int32`. -/
-private theorem sem_u64_cmp_i32 (ce : CompositeEnv) (op : BinaryOperation) (c : Comparison)
+theorem sem_u64_cmp_i32 (ce : CompositeEnv) (op : BinaryOperation) (c : Comparison)
     (hop : (op = .Oeq ∧ c = .Ceq) ∨ (op = .Oge ∧ c = .Cge))
     {a b : Nat} (ha : (a : Int) < 2 ^ 64) (hb : (b : Int) < 2 ^ 31) (m : Mem) :
     semBinaryOperation ce op (.Vlong (Wrd.repr 64 a)) T8 (.Vint (Wrd.repr 32 b)) T17 m =
