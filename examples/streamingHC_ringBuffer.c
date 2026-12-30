@@ -106,7 +106,7 @@ void test_decompress(FILE* outFp, FILE* inpFp)
 
         {   const size_t r0 = read_int32(inpFp, &cmpBytes);
             size_t r1;
-            if(r0 != 1 || cmpBytes <= 0)
+            if(r0 != 1 || cmpBytes <= 0 || cmpBytes > (int) sizeof(cmpBuf))
                 break;
 
             r1 = read_bin(inpFp, cmpBuf, cmpBytes);
