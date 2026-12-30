@@ -752,6 +752,20 @@ unsigned LZ4_count(const BYTE* pIn, const BYTE* pMatch, const BYTE* pInLimit)
     }   }
 
     /* no `continue` : gcc predicts it unlikely, and moves the loop body out of line (#2145) */
+    while (likely(pIn < pInLimit-(2*STEPSIZE-1))) {
+        reg_t const diff = LZ4_read_ARCH(pMatch) ^ LZ4_read_ARCH(pIn);
+        if (diff) {
+            pIn += LZ4_NbCommonBytes(diff);
+            return (unsigned)(pIn - pStart);
+        }
+        {   reg_t const diff2 = LZ4_read_ARCH(pMatch+STEPSIZE) ^ LZ4_read_ARCH(pIn+STEPSIZE);
+            if (diff2) {
+                pIn += STEPSIZE + LZ4_NbCommonBytes(diff2);
+                return (unsigned)(pIn - pStart);
+            }
+        }
+        pIn+=2*STEPSIZE; pMatch+=2*STEPSIZE;
+    }
     while (likely(pIn < pInLimit-(STEPSIZE-1))) {
         reg_t const diff = LZ4_read_ARCH(pMatch) ^ LZ4_read_ARCH(pIn);
         if (diff) {
@@ -887,7 +901,15 @@ LZ4_FORCE_INLINE U32 LZ4_hash5(U64 sequence, tableType_t const tableType)
 
 LZ4_FORCE_INLINE U32 LZ4_hashPosition(const void* const p, tableType_t const tableType)
 {
-    if ((sizeof(reg_t)==8) && (tableType != byU16)) return LZ4_hash5(LZ4_read_ARCH(p), tableType);
+    if ((sizeof(reg_t)==8) && (tableType != byU16)) {
+        U64 const sequence = LZ4_read_ARCH(p);
+        if (LZ4_isLittleEndian()) {
+            const U32 hashLog = LZ4_HASHLOG;
+            const U64 prime8bytes = 11400714785074694791ULL;
+            return (U32)((sequence * prime8bytes) >> (64 - hashLog));
+        }
+        return LZ4_hash5(sequence, tableType);
+    }
 
 #ifdef LZ4_STATIC_LINKING_ONLY_ENDIANNESS_INDEPENDENT_OUTPUT
     return LZ4_hash4(LZ4_readLE32(p), tableType);
@@ -902,7 +924,15 @@ LZ4_FORCE_INLINE U32 LZ4_hashPosition(const void* const p, tableType_t const tab
 LZ4_FORCE_INLINE U32 LZ4_hashPosition_ex(const void* const p, tableType_t const tableType, int const useHash5)
 {
     (void)useHash5;   /* unused on 32-bit systems (MSVC C4100) */
-    if ((sizeof(reg_t)==8) && useHash5) return LZ4_hash5(LZ4_read_ARCH(p), tableType);
+    if ((sizeof(reg_t)==8) && useHash5) {
+        U64 const sequence = LZ4_read_ARCH(p);
+        if (LZ4_isLittleEndian()) {
+            const U32 hashLog = (tableType == byU16) ? LZ4_HASHLOG+1 : LZ4_HASHLOG;
+            const U64 prime8bytes = 11400714785074694791ULL;
+            return (U32)((sequence * prime8bytes) >> (64 - hashLog));
+        }
+        return LZ4_hash5(sequence, tableType);
+    }
     return LZ4_hashPosition(p, tableType);
 }
 
@@ -1410,57 +1440,93 @@ _resume:
 
         } else {   /* byU32, byU16 */
 
-            U32 const h = LZ4_hashPosition_ex(ip, tableType, useHash5);
-            U32 const curIndex = (U32)(ip-base);
-            U32 const hPrev = LZ4_hashPosition_ex(ip-1, tableType, useHash5);
-            U32 prevIndex = LZ4_getIndexOnHash(hPrev, cctx->hashTable, tableType);
-            U32 matchIndex;
-            LZ4_putIndexOnHash(curIndex-1, hPrev, cctx->hashTable, tableType);
-            if ((dictDirective == usingDictCtx) && (prevIndex < startIndex)) {
-                /* no occurrence in the current context : try the dictionary */
-                prevIndex = LZ4_getIndexOnHash(hPrev, dictCtx->hashTable, byU32) + dictDelta;
-            }
-            {   /* used table (small block, see LZ4_prepareTable()) : a stale entry yields the candidate of an empty slot
-                 * of a cleared table (0), the position after the first one : the output doesn't depend on the table's history */
-                int const usedTable = (dictDirective == noDict) && (dictIssue == dictSmall);
-                U32 const ctxIndex = ((usedTable && (prevIndex < startIndex)) ? startIndex : prevIndex) + 1;
-                int const inDict = (dictDirective == usingExtDict || dictDirective == usingDictCtx) && (ctxIndex < startIndex);
-                if ( ((dictIssue==dictSmall) ? (ctxIndex >= prefixIdxLimit) : 1)
-                  && (((tableType==byU16) && (LZ4_DISTANCE_MAX == LZ4_DISTANCE_ABSOLUTE_MAX)) ? 1 : (ctxIndex+LZ4_DISTANCE_MAX >= curIndex))
-                  && (!inDict || (ctxIndex + 8 <= startIndex))   /* the 8 compared bytes are within the dictionary */
-                  && LZ4_match8(inDict ? dictBase + (ctxIndex - dictDelta) : base + ctxIndex, ip) ) {
-                    matchIndex = ctxIndex;
-                } else {
-                    matchIndex = LZ4_getIndexOnHash(h, cctx->hashTable, tableType);
-                    if ((dictDirective == usingDictCtx) && (matchIndex < startIndex))
-                        matchIndex = LZ4_getIndexOnHash(h, dictCtx->hashTable, byU32) + dictDelta;
+            if ((dictDirective == noDict) || !((sizeof(reg_t)==8) && (useHash5 || (tableType != byU16)))) {
+                U32 const h = LZ4_hashPosition_ex(ip, tableType, useHash5);
+                U32 const curIndex = (U32)(ip-base);
+                U32 const hPrev = LZ4_hashPosition_ex(ip-1, tableType, useHash5);
+                U32 prevIndex = LZ4_getIndexOnHash(hPrev, cctx->hashTable, tableType);
+                U32 matchIndex;
+                LZ4_putIndexOnHash(curIndex-1, hPrev, cctx->hashTable, tableType);
+                if ((dictDirective == usingDictCtx) && (prevIndex < startIndex)) {
+                    /* no occurrence in the current context : try the dictionary */
+                    prevIndex = LZ4_getIndexOnHash(hPrev, dictCtx->hashTable, byU32) + dictDelta;
                 }
-            }
-            assert(matchIndex < curIndex);
-            if (dictDirective == usingExtDict) {   /* select without branch */
-                ptrdiff_t const relIdx = (ptrdiff_t)matchIndex - (ptrdiff_t)startIndex;   /* < 0 : within dictionary */
-                match = ((relIdx < 0) ? dictEnd : (const BYTE*)source) + relIdx;
-            } else if ((dictDirective == usingDictCtx) && (matchIndex < startIndex)) {
-                match = dictBase + (matchIndex - dictDelta);
-                lowLimit = dictionary;   /* required for match length counter */
+                {   /* used table (small block, see LZ4_prepareTable()) : a stale entry yields the candidate of an empty slot
+                     * of a cleared table (0), the position after the first one : the output doesn't depend on the table's history */
+                    int const usedTable = (dictDirective == noDict) && (dictIssue == dictSmall);
+                    U32 const ctxIndex = ((usedTable && (prevIndex < startIndex)) ? startIndex : prevIndex) + 1;
+                    int const inDict = (dictDirective == usingExtDict || dictDirective == usingDictCtx) && (ctxIndex < startIndex);
+                    if ( ((dictIssue==dictSmall) ? (ctxIndex >= prefixIdxLimit) : 1)
+                      && (((tableType==byU16) && (LZ4_DISTANCE_MAX == LZ4_DISTANCE_ABSOLUTE_MAX)) ? 1 : (ctxIndex+LZ4_DISTANCE_MAX >= curIndex))
+                      && (!inDict || (ctxIndex + 8 <= startIndex))   /* the 8 compared bytes are within the dictionary */
+                      && LZ4_match8(inDict ? dictBase + (ctxIndex - dictDelta) : base + ctxIndex, ip) ) {
+                        matchIndex = ctxIndex;
+                    } else {
+                        matchIndex = LZ4_getIndexOnHash(h, cctx->hashTable, tableType);
+                        if ((dictDirective == usingDictCtx) && (matchIndex < startIndex))
+                            matchIndex = LZ4_getIndexOnHash(h, dictCtx->hashTable, byU32) + dictDelta;
+                    }
+                }
+                assert(matchIndex < curIndex);
+                if (dictDirective == usingExtDict) {   /* select without branch */
+                    ptrdiff_t const relIdx = (ptrdiff_t)matchIndex - (ptrdiff_t)startIndex;   /* < 0 : within dictionary */
+                    match = ((relIdx < 0) ? dictEnd : (const BYTE*)source) + relIdx;
+                } else if ((dictDirective == usingDictCtx) && (matchIndex < startIndex)) {
+                    match = dictBase + (matchIndex - dictDelta);
+                    lowLimit = dictionary;   /* required for match length counter */
+                } else {
+                    match = base + matchIndex;
+                    if (dictDirective == usingDictCtx)
+                        lowLimit = (const BYTE*)source;   /* required for match length counter */
+                }
+                LZ4_putIndexOnHash(curIndex, h, cctx->hashTable, tableType);
+                assert(matchIndex < curIndex);
+                if ( ((dictIssue==dictSmall) ? (matchIndex >= prefixIdxLimit) : 1)
+                  && (((tableType==byU16) && (LZ4_DISTANCE_MAX == LZ4_DISTANCE_ABSOLUTE_MAX)) ? 1 : (matchIndex+LZ4_DISTANCE_MAX >= curIndex))
+                  && (LZ4_read32(match) == LZ4_read32(ip)) ) {
+                    token=op++;
+                    *token=0;
+                    if (maybe_extMem) offset = curIndex - matchIndex;
+                    if (dictDirective == usingExtDict)
+                        lowLimit = (matchIndex < startIndex) ? dictionary : (const BYTE*)source;   /* required for match length counter */
+                    DEBUGLOG(6, "seq.start:%i, literals=%u, match.start:%i",
+                                (int)(anchor-(const BYTE*)source), 0, (int)(ip-(const BYTE*)source));
+                    goto _next_match;
+                }
+
             } else {
-                match = base + matchIndex;
-                if (dictDirective == usingDictCtx)
-                    lowLimit = (const BYTE*)source;   /* required for match length counter */
-            }
-            LZ4_putIndexOnHash(curIndex, h, cctx->hashTable, tableType);
-            assert(matchIndex < curIndex);
-            if ( ((dictIssue==dictSmall) ? (matchIndex >= prefixIdxLimit) : 1)
-              && (((tableType==byU16) && (LZ4_DISTANCE_MAX == LZ4_DISTANCE_ABSOLUTE_MAX)) ? 1 : (matchIndex+LZ4_DISTANCE_MAX >= curIndex))
-              && (LZ4_read32(match) == LZ4_read32(ip)) ) {
-                token=op++;
-                *token=0;
-                if (maybe_extMem) offset = curIndex - matchIndex;
-                if (dictDirective == usingExtDict)
-                    lowLimit = (matchIndex < startIndex) ? dictionary : (const BYTE*)source;   /* required for match length counter */
-                DEBUGLOG(6, "seq.start:%i, literals=%u, match.start:%i",
-                            (int)(anchor-(const BYTE*)source), 0, (int)(ip-(const BYTE*)source));
-                goto _next_match;
+                U32 const h = LZ4_hashPosition_ex(ip, tableType, useHash5);
+                U32 const curIndex = (U32)(ip-base);
+                U32 matchIndex = LZ4_getIndexOnHash(h, cctx->hashTable, tableType);
+                if ((dictDirective == usingDictCtx) && (matchIndex < startIndex))
+                    matchIndex = LZ4_getIndexOnHash(h, dictCtx->hashTable, byU32) + dictDelta;
+                assert(matchIndex < curIndex);
+                if (dictDirective == usingExtDict) {   /* select without branch */
+                    ptrdiff_t const relIdx = (ptrdiff_t)matchIndex - (ptrdiff_t)startIndex;   /* < 0 : within dictionary */
+                    match = ((relIdx < 0) ? dictEnd : (const BYTE*)source) + relIdx;
+                } else if ((dictDirective == usingDictCtx) && (matchIndex < startIndex)) {
+                    match = dictBase + (matchIndex - dictDelta);
+                    lowLimit = dictionary;   /* required for match length counter */
+                } else {
+                    match = base + matchIndex;
+                    if (dictDirective == usingDictCtx)
+                        lowLimit = (const BYTE*)source;   /* required for match length counter */
+                }
+                LZ4_putIndexOnHash(curIndex, h, cctx->hashTable, tableType);
+                assert(matchIndex < curIndex);
+                if ( ((dictIssue==dictSmall) ? (matchIndex >= prefixIdxLimit) : 1)
+                  && (((tableType==byU16) && (LZ4_DISTANCE_MAX == LZ4_DISTANCE_ABSOLUTE_MAX)) ? 1 : (matchIndex+LZ4_DISTANCE_MAX >= curIndex))
+                  && (LZ4_read32(match) == LZ4_read32(ip)) ) {
+                    token=op++;
+                    *token=0;
+                    if (maybe_extMem) offset = curIndex - matchIndex;
+                    if (dictDirective == usingExtDict)
+                        lowLimit = (matchIndex < startIndex) ? dictionary : (const BYTE*)source;   /* required for match length counter */
+                    DEBUGLOG(6, "seq.start:%i, literals=%u, match.start:%i",
+                                (int)(anchor-(const BYTE*)source), 0, (int)(ip-(const BYTE*)source));
+                    goto _next_match;
+                }
+
             }
         }
 
